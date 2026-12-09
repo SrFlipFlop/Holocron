@@ -33,7 +33,50 @@ CREATE TABLE IF NOT EXISTS jobs (
     id INTEGER PRIMARY KEY,
     item_id INTEGER NOT NULL UNIQUE REFERENCES source_items(id),
     status TEXT NOT NULL DEFAULT 'waiting',
+    created_at TEXT NOT NULL,
+    lease_until TEXT,
+    last_error TEXT
+);
+CREATE TABLE IF NOT EXISTS source_versions (
+    id INTEGER PRIMARY KEY,
+    item_id INTEGER NOT NULL REFERENCES source_items(id),
+    title TEXT NOT NULL,
+    publisher TEXT NOT NULL,
+    published_at TEXT,
+    observed_at TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    extraction_version TEXT NOT NULL,
+    UNIQUE(item_id, fingerprint)
+);
+CREATE TABLE IF NOT EXISTS passages (
+    id INTEGER PRIMARY KEY,
+    version_id INTEGER NOT NULL REFERENCES source_versions(id),
+    ordinal INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    UNIQUE(version_id, ordinal)
+);
+CREATE TABLE IF NOT EXISTS analyses (
+    id INTEGER PRIMARY KEY,
+    version_id INTEGER NOT NULL UNIQUE REFERENCES source_versions(id),
+    brief_summary TEXT NOT NULL,
+    detailed_summary TEXT NOT NULL,
+    model TEXT NOT NULL,
+    prompt_version TEXT NOT NULL,
     created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS takeaways (
+    id INTEGER PRIMARY KEY,
+    analysis_id INTEGER NOT NULL REFERENCES analyses(id),
+    ordinal INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    text TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS claims (
+    id INTEGER PRIMARY KEY,
+    analysis_id INTEGER NOT NULL REFERENCES analyses(id),
+    text TEXT NOT NULL,
+    passage_ordinal INTEGER NOT NULL,
+    supported INTEGER NOT NULL
 );
 """
 
@@ -78,6 +121,11 @@ def initialize(database):
     with connect(database) as connection:
         connection.execute("PRAGMA journal_mode = WAL")
         connection.executescript(SCHEMA)
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(jobs)")}
+        if "lease_until" not in columns:
+            connection.execute("ALTER TABLE jobs ADD COLUMN lease_until TEXT")
+        if "last_error" not in columns:
+            connection.execute("ALTER TABLE jobs ADD COLUMN last_error TEXT")
 
 
 def capture(database, url, note):
@@ -174,12 +222,28 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     "SELECT original_url, status, created_at FROM source_items WHERE id = ?", (item_id,)
                 ).fetchone()
                 job = connection.execute(
-                    "SELECT status FROM jobs WHERE item_id = ?", (item_id,)
+                    "SELECT status, last_error FROM jobs WHERE item_id = ?", (item_id,)
                 ).fetchone()
                 captures = connection.execute(
                     "SELECT original_url, note, provenance, captured_at FROM captures WHERE item_id = ? ORDER BY id",
                     (item_id,),
                 ).fetchall()
+                version = connection.execute(
+                    "SELECT id, title, publisher, observed_at FROM source_versions WHERE item_id = ? ORDER BY id DESC LIMIT 1",
+                    (item_id,),
+                ).fetchone()
+                analysis = connection.execute(
+                    "SELECT id, brief_summary, detailed_summary FROM analyses WHERE version_id = ?",
+                    (version[0],),
+                ).fetchone() if version else None
+                takeaways = connection.execute(
+                    "SELECT kind, text FROM takeaways WHERE analysis_id = ? ORDER BY ordinal", (analysis[0],)
+                ).fetchall() if analysis else []
+                claims = connection.execute(
+                    "SELECT c.text, c.supported, p.text, p.id FROM claims c LEFT JOIN passages p "
+                    "ON p.version_id = ? AND p.ordinal = c.passage_ordinal WHERE c.analysis_id = ? ORDER BY c.id",
+                    (version[0], analysis[0]),
+                ).fetchall() if analysis else []
             if item is None:
                 self.respond(404, page("Not found", "<p>Source item not found.</p>"))
                 return
@@ -194,7 +258,27 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     f'<p><a href="{html.escape(original, quote=True)}">{html.escape(original)}</a></p>'
                     f'<p>Status: <strong>{html.escape(status.title())}</strong> · Captured {html.escape(created)}</p>'
                     f'<p>Work: {"Waiting for analysis" if job and job[0] == "waiting" else html.escape(job[0].capitalize()) if job else "No job"}</p>'
+                    f'{"<p>Worker issue: " + html.escape(job[1]) + "</p>" if job and job[1] else ""}'
                     f'<h3>Capture history</h3><ol>{events}</ol>')
+            if version:
+                body += (f'<h3>Retained source version #{version[0]}</h3><p>{html.escape(version[1])} · '
+                         f'{html.escape(version[2])} · Observed {html.escape(version[3])}</p>')
+            if analysis:
+                body += (f'<h3>Brief summary</h3><p>{html.escape(analysis[1])}</p>'
+                         f'<h3>Detailed summary</h3><p>{html.escape(analysis[2])}</p><h3>Takeaways</h3><ul>')
+                body += ''.join(f'<li>{html.escape(kind)}: {html.escape(text)}</li>' for kind, text in takeaways)
+                body += '</ul><h3>Claims and source passages</h3><ul>'
+                for claim, supported, passage, passage_id in claims:
+                    citation = (f'<a href="#passage-{passage_id}">Source version #{version[0]}, passage #{passage_id}</a>'
+                                if supported else 'Unsupported: passage missing')
+                    body += f'<li>{html.escape(claim)} · {citation}</li>'
+                body += '</ul><h3>Retained passages</h3><ol>'
+                with connect(self.server.database) as connection:
+                    passages = connection.execute(
+                        'SELECT id, text FROM passages WHERE version_id = ? ORDER BY ordinal', (version[0],)
+                    ).fetchall()
+                body += ''.join(f'<li id="passage-{pid}">{html.escape(text)}</li>' for pid, text in passages)
+                body += '</ol>'
             self.respond(200, page(f"Source item {item_id}", body))
             return
         self.respond(404, page("Not found", "<p>Page not found.</p>"))

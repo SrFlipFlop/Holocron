@@ -1,6 +1,6 @@
-# Verify the capture inbox
+# Verify capture and source analysis
 
-This guide checks the real browser route with isolated data. It requires Python 3.12 or newer and no analysis worker or model account.
+This guide checks the real browser route with isolated data. It requires Python 3.12 or newer. The deterministic analysis fixture needs no model account or external source.
 
 ## Automated path
 
@@ -10,7 +10,7 @@ From the repository root, run:
 python3 -m unittest discover -s tests -v
 ```
 
-The tests start a local HTTP server on an ephemeral port with a temporary SQLite database, submit the same form as the browser, restart the server, and read the item back. They check authentication, note and provenance retention, one item and job for repeated URLs, separate items for independent publishers, and input rejection. The temporary database is removed after each test.
+The tests start a local HTTP server on an ephemeral port with a temporary SQLite database, submit the same form as the browser, process a fixed source and model result through the durable worker, restart the server, and read the item back. They check authentication, note and provenance retention, one item and job for repeated URLs, separate items for independent publishers, input rejection, summaries, cited passages, missing support, private-note exclusion, provider failure, and retry. The fixture source contains an embedded instruction; the worker treats it as source text rather than a command. The temporary database is removed after each test.
 
 ## Manual browser path
 
@@ -31,3 +31,7 @@ The `Holocron listening` line is the readiness signal. Open `http://127.0.0.1:87
 5. In a private browser window, visit the inbox without credentials. It should request the owner password.
 
 Stop the app, then remove the isolated data with `rm -rf "$verify_dir"` after inspecting it. The SQLite database is the durable evidence; `source_items`, `captures`, and `jobs` hold the stored identity, provenance, and work state.
+
+## Owner live trial
+
+Follow the [analysis setup](../../README.md#analyse-a-captured-source) with one permitted public URL and an enabled OpenAI API project. Record the chosen route, model, observed account limits, source fidelity of summaries and claim citations, and usefulness. This is a separate owner judgment; the fixture proves the repeatable state transitions and visible evidence links.
