@@ -1,44 +1,54 @@
 # Holocron
 
-## Current direction and workflow
+Holocron is a private second brain for turning a stream of AI, security, and other useful sources into knowledge that can be checked and reused. The first release starts with links I choose. It saves each source, processes it when an AI worker is available, and proposes source-backed changes to topic pages for my review.
 
-The original blueprint below records the starting idea. Current product decisions live in the [vision](docs/vision.md), [glossary](GLOSSARY.md), and [first vertical-slice draft](docs/specs/0001-first-knowledge-slice.md). Research and the design grill are under [`docs/`](docs/).
+**Status:** product design and the [MVP spec](https://github.com/SrFlipFlop/Holocron/issues/1) are ready; the application has not been built yet. Start with [issue #2: capture a link into a durable private inbox](https://github.com/SrFlipFlop/Holocron/issues/2).
 
-Development follows a small-slice workflow: use `/grill-with-docs` to settle product decisions and update the glossary or ADRs, `/to-spec` to publish an agreed spec as a GitHub issue, and `/to-issues` to break it into verifiable implementation slices. Agents read [AGENTS.md](AGENTS.md) for issue-tracker and domain-document conventions. Each slice should have an observable user path and a repeatable check of its result.
+## The first useful loop
 
-## Original blueprint
+1. Capture a URL in a private browser UI, with an optional note. A link found on X or LinkedIn can be shared manually.
+2. Keep the source item and its work state in durable storage, even if the worker or AI provider is unavailable.
+3. Process selected items into a brief summary, a detailed summary, a few useful takeaways, and claims linked to source passages.
+4. Propose a change to an existing or new topic page. Review, correct, reject, or defer it before publication.
+5. Search and reopen the page with its supporting sources and earlier versions.
 
-In the ever-evolving field of cybersecurity, staying informed is essential, but the sheer volume of information can be overwhelming. This project aims to simplify the process by aggregating open data from various sources and utilizing AI to summarize, evaluate, and organize it based on relevant keywords. The objective is to make it easier and faster to find the most important and relevant information.
+Automatic discovery comes after this loop works. The planned first sources are one publisher RSS/Atom feed, an arXiv subject feed, CISA's KEV catalog, and a bounded Hacker News feed. Discovered items can remain metadata-only until selected for full analysis. The work queue should absorb bursts and pause around real provider limits.
 
-## Initial blueprint
-As it is a learning project, I think it is important that the different components are modular so that they can be modified without affecting the whole system. The main parts will be:
-- **Crawlers**: there will be multiple crawlers to ingest information from different sources and store the data into a shared bus like Kafka or RabbitMQ (they also will have to control repeated information from different sources).
-- **IA**: the artificial intelligence models will process the information from the bus and store it in the DB (I would like to use multiple local or remote models for different purposes).
-- **Database**: the database will contain metadata of the different blogs (source, date, tags, rating, ...) and a summary of the content in markdown format that could be consulted from a web application.
+## Build in phases
 
-![Diagram](https://github.com/user-attachments/assets/12703e93-02f6-40c4-be3f-fdc9e9fc3aaf)
+| Phase | Outcome |
+| --- | --- |
+| Walking skeleton | Private capture, durable inbox, and a runnable worker path. |
+| Useful MVP | Source-backed analysis, reviewed knowledge pages, search, a visible queue, and selected automatic sources. |
+| Later, if usage warrants it | A verifier calibrated against my review decisions, learning and application prompts, agent retrieval, and additional capture surfaces. |
 
-I'm still not sure if I'm going to use a workflow management platform for the crawlers or if the environment is going to be on-premise or in the cloud (for example using Lambda functions and RDS plus S3), but I want to start with the most basic functionality to make a proof of concept and keep moving forward little by little.
+The MVP is split into small, demonstrable [GitHub issues](https://github.com/SrFlipFlop/Holocron/issues/1):
 
-### Brain
-For the content analysis I want to test different options to see which is the most optimal in performance and cost. From using an online payment model, using a local model on the same machine or distributed (for cases of less powerful graphics), an hybrid solution that uses both models for different stages of the analysis, ... In any case I would like it to be modular and at the end it could be possible to use different options for each case.
+| Issue | User-visible slice |
+| --- | --- |
+| [#2](https://github.com/SrFlipFlop/Holocron/issues/2) | Capture a link into a durable private inbox. |
+| [#3](https://github.com/SrFlipFlop/Holocron/issues/3) | Turn one captured item into a reviewable analysis; the first provider sign-in needs owner participation. |
+| [#4](https://github.com/SrFlipFlop/Holocron/issues/4) | Review a cited topic-page change. |
+| [#5](https://github.com/SrFlipFlop/Holocron/issues/5) | Pause and resume an analysis job. |
+| [#6](https://github.com/SrFlipFlop/Holocron/issues/6) | Find a knowledge page with its evidence. |
+| [#7](https://github.com/SrFlipFlop/Holocron/issues/7) | Discover one publisher RSS/Atom feed. |
+| [#8](https://github.com/SrFlipFlop/Holocron/issues/8) | Discover one arXiv subject feed. |
+| [#9](https://github.com/SrFlipFlop/Holocron/issues/9) | Discover CISA KEV changes. |
+| [#10](https://github.com/SrFlipFlop/Holocron/issues/10) | Discover bounded Hacker News stories. |
 
-Daniel Miessler's [**fabric**](https://github.com/danielmiessler/fabric) project can be of great help as it contains a large number of prompts (*patterns*) and allows you to connect with different models. At first I'm going to manually test **fabric** to see if it can fit in the project, and then I'm going to see how it could interact programmatically with another language (either by creating a Python library or modifying the project to have an API).
+## Working in this repo
 
-### Crawlers
-The first approach to obtain information will be simple to program and will allow the whole system to process information. I will use a Telegram bot that will be in charge of obtaining the posts that I share through that channel (this way I will be able to manually filter the content). Another way I have considered is to create a simple web application that allows me to send URLs manually. I will start recolecting posts from the following sources:
-- LinkedIn
-- Telegram
-- X (Twitter)
-- Email newsletter
+Use `/grill-with-docs` to settle a product decision and update the docs, `/to-spec` to publish an agreed spec, and `/to-issues` to break it into verifiable slices. [AGENTS.md](AGENTS.md) tells coding agents where to find the issue-tracker and domain conventions. Each slice should include a user action, an observable result, and a repeatable read-back after restart where persistence matters. The [system design](docs/system-design.md) explains the durable queue, evidence checks, and review path.
 
-### Database
-For the database I think is best to split the content in a non-relational database (such as mongodb or elasticsearch), and use a relational database to control what content has been ingested and not repeat the analysis.
+The runtime, host, and AI route are still implementation choices. Local operation is sufficient for the first slice. ChatGPT Plus access needs a real account-level integration trial; an interactive subscription is not assumed to be API capacity. Deployment options, including Cloudflare and a Raspberry Pi, are [researched](docs/research/deployment.md) for a later decision.
 
-## Purpose
-1) Sumarize
-2) Categorize
-3) Extract keywords
-4) Extract take-aways
-5) Rate the content
-6) Relate with other content
+## Project documents
+
+- [Vision and phases](docs/vision.md)
+- [Domain glossary](GLOSSARY.md)
+- [System design](docs/system-design.md)
+- [First-slice draft](docs/specs/0001-first-knowledge-slice.md)
+- [Research notes](docs/research/)
+- [Design grill](docs/grill.md)
+
+The repository began as a cybersecurity news aggregation blueprint. Its original README remains available in Git history; the current direction is the reviewed, source-backed knowledge workflow above.
