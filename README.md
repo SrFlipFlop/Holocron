@@ -36,3 +36,20 @@ Open `http://127.0.0.1:8765/` and sign in with username `owner` and that passwor
 The app listens on loopback by default. For phone access, place it behind a private HTTPS reverse proxy or private network tunnel and use `--host` to bind the address the proxy reaches. Basic authentication must be carried over HTTPS outside the local machine. Do not expose the HTTP listener directly to the internet.
 
 The repeatable browser and restart checks are in [the verification guide](docs/agents/verification.md). Automated checks run with `python3 -m unittest discover -s tests -v`.
+
+## Analyse a captured source
+
+Analysis is opt-in. The worker uses the official [Sign in with ChatGPT open-source flow](https://developers.openai.com/siwc/token-sharing-open-source/) with its [Responses API preview requirements](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations). The owner must explicitly approve Holocron's use of their ChatGPT plan. [ChatGPT Plus does not include ordinary API credits](https://help.openai.com/en/articles/6950777-what-is-chatgpt-plus); this separate plan-usage route has its own eligibility and shared limits. No source text is sent until the owner runs the worker with `--provider chatgpt`.
+
+1. Install the sign-in dependency with `python3 -m pip install -r requirements.txt`. Run `python3 -m holocron.chatgpt_auth sign-in`. The command opens a browser for **Continue with ChatGPT** and plan-usage consent, then saves owner-only credentials in ignored `data/chatgpt-auth.json`. Run `python3 -m holocron.chatgpt_auth models` and choose a model slug shown for the signed-in account. The browser sign-in requires the owner at the same machine as the loopback callback.
+2. Select a public publisher that permits this use. Check its terms and retention rights, then add its exact hostname to `HOLOCRON_ALLOWED_HOSTS`. The worker also checks `robots.txt`; a missing or disallowing file stops processing. Start with one short HTML article.
+3. Capture the article through the browser. Run one job from the same directory and database:
+
+```bash
+export HOLOCRON_ALLOWED_HOSTS='example.org'
+python3 -m holocron.worker --provider chatgpt --model '<listed-model-slug>' --database data/holocron.sqlite3
+```
+
+Open the captured item again. It shows the retained source version, brief and detailed summaries, up to five takeaways, and each claim's passage link. Missing passages are marked unsupported. Private capture notes stay in Holocron and are excluded from model input. The source page is sent as untrusted data with instructions to ignore embedded commands. A provider or source failure leaves the item and job in the inbox with an error message; rerun the worker after resolving it.
+
+For the first live trial, record the chosen publisher and URL, the model and plan limits observed in ChatGPT Settings → Usage, whether each summary and claim faithfully represents its cited passage, and whether the result was useful. The deterministic fixture test in the [verification guide](docs/agents/verification.md) needs no account or external source.
