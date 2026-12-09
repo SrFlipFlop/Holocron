@@ -1,0 +1,33 @@
+# Verify the capture inbox
+
+This guide checks the real browser route with isolated data. It requires Python 3.12 or newer and no analysis worker or model account.
+
+## Automated path
+
+From the repository root, run:
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+The tests start a local HTTP server on an ephemeral port with a temporary SQLite database, submit the same form as the browser, restart the server, and read the item back. They check authentication, note and provenance retention, one item and job for repeated URLs, separate items for independent publishers, and input rejection. The temporary database is removed after each test.
+
+## Manual browser path
+
+From the repository root, use a temporary directory to keep the check separate from your own inbox:
+
+```bash
+verify_dir=$(mktemp -d)
+export HOLOCRON_PASSWORD='temporary-verification-password'
+python3 -m holocron --database "$verify_dir/inbox.sqlite3"
+```
+
+The `Holocron listening` line is the readiness signal. Open `http://127.0.0.1:8765/` in a browser and sign in as `owner`. The mobile layout can be checked with a phone through a private HTTPS proxy or with browser device emulation.
+
+1. Submit `https://example.com/first` with note `Check after restart`. Record the item URL (`/items/1`). The page should show the original URL, note, `Manual capture`, `Captured`, and `Waiting for analysis`.
+2. Stop the app with Ctrl-C. Start it again with the same `--database` argument and password. Open the recorded item URL. The same fields should still be there, and the inbox should show `1 waiting job`.
+3. Submit `https://EXAMPLE.com/first#heading` with note `Second context`. It should return to `/items/1`, with both notes in capture history. The inbox should still have one source item and one waiting job.
+4. Submit `https://other.example/first`. It should create `/items/2`; the inbox should show two source items and `2 waiting jobs`.
+5. In a private browser window, visit the inbox without credentials. It should request the owner password.
+
+Stop the app, then remove the isolated data with `rm -rf "$verify_dir"` after inspecting it. The SQLite database is the durable evidence; `source_items`, `captures`, and `jobs` hold the stored identity, provenance, and work state.

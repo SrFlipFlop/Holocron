@@ -1,0 +1,114 @@
+import base64
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+from holocron.app import create_server
+
+
+class CaptureFlowTest(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.database = Path(self.directory.name) / "inbox.sqlite3"
+        self.start_server()
+
+    def tearDown(self):
+        self.stop_server()
+        self.directory.cleanup()
+
+    def start_server(self):
+        self.server = create_server("127.0.0.1", 0, self.database, "test-secret")
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.base = f"http://127.0.0.1:{self.server.server_port}"
+
+    def stop_server(self):
+        self.server.shutdown()
+        self.thread.join()
+        self.server.server_close()
+
+    def request(self, path, *, data=None, password="test-secret"):
+        headers = {}
+        if password is not None:
+            credential = base64.b64encode(f"owner:{password}".encode()).decode()
+            headers["Authorization"] = f"Basic {credential}"
+        if data is not None:
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+            headers["Origin"] = self.base
+            data = urlencode(data).encode()
+        request = Request(self.base + path, data=data, headers=headers)
+        try:
+            with urlopen(request) as response:
+                return response.status, response.read().decode(), response.geturl()
+        except HTTPError as error:
+            return error.code, error.read().decode(), error.geturl()
+
+    def test_capture_is_private_and_survives_restart(self):
+        self.assertEqual(self.request("/", password=None)[0], 401)
+        self.assertEqual(self.request("/", password="wrong")[0], 401)
+        other_user = base64.b64encode(b"visitor:test-secret").decode()
+        with self.assertRaises(HTTPError) as error:
+            urlopen(Request(self.base + "/", headers={"Authorization": f"Basic {other_user}"}))
+        self.assertEqual(error.exception.code, 401)
+        self.assertEqual(self.request("/")[0], 200)
+        status, page, location = self.request(
+            "/capture", data={"url": "https://example.com/article", "note": "Read for work"}
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("https://example.com/article", page)
+        self.assertIn("Read for work", page)
+        self.assertIn("Captured", page)
+        self.assertIn("Waiting for analysis", page)
+        self.assertIn("Manual capture", page)
+        self.assertIn("1 waiting job", self.request("/")[1])
+        item_path = location.removeprefix(self.base)
+        self.assertRegex(item_path, r"^/items/\d+$")
+
+        self.stop_server()
+        self.start_server()
+        status, page, _ = self.request(item_path)
+        self.assertEqual(status, 200)
+        self.assertIn("Read for work", page)
+        self.assertIn("https://example.com/article", page)
+        self.assertIn("Captured", page)
+        self.assertIn("Waiting for analysis", page)
+        self.assertIn("Manual capture", page)
+        self.assertIn("1 waiting job", self.request("/")[1])
+
+    def test_repeated_url_reuses_item_and_preserves_capture_context(self):
+        first = self.request("/capture", data={"url": "https://example.com/story#section", "note": "First"})
+        second = self.request("/capture", data={"url": "https://EXAMPLE.com/story", "note": "Second"})
+        self.assertEqual(first[2], second[2])
+        self.assertIn("First", second[1])
+        self.assertIn("Second", second[1])
+        status, inbox, _ = self.request("/")
+        self.assertEqual(status, 200)
+        self.assertEqual(inbox.count("https://example.com/story"), 1)
+        self.assertIn("1 waiting job", inbox)
+
+        other = self.request("/capture", data={"url": "https://publisher.test/story"})
+        self.assertNotEqual(first[2], other[2])
+        self.assertIn("2 waiting jobs", self.request("/")[1])
+
+    def test_invalid_urls_and_cross_site_posts_are_rejected(self):
+        self.assertEqual(self.request("/capture", data={"url": "file:///etc/passwd"})[0], 400)
+        self.assertEqual(self.request("/capture", data={"url": "http://localhost/private"})[0], 400)
+        self.assertEqual(self.request("/capture", data={"url": "https://example.com /bad"})[0], 400)
+        self.assertEqual(self.request("/capture", data={"url": "https://example.com", "note": "x" * 5000})[0], 400)
+        credential = base64.b64encode(b"owner:test-secret").decode()
+        request = Request(
+            self.base + "/capture",
+            data=urlencode({"url": "https://example.com"}).encode(),
+            headers={"Authorization": f"Basic {credential}", "Origin": "https://attacker.test", "Content-Type": "application/x-www-form-urlencoded"},
+        )
+        with self.assertRaises(HTTPError) as error:
+            urlopen(request)
+        self.assertEqual(error.exception.code, 403)
+
+
+if __name__ == "__main__":
+    unittest.main()

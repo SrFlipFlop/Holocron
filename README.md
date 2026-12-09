@@ -21,3 +21,18 @@ Holocron is a private tool for me. I want to capture something quickly from a br
 The first useful experience is simple: save a source, turn it into a source-backed explanation, review a proposed addition to a knowledge page, and find that page again when it matters. I want to use that experience before adding more sources or interfaces. Browser access comes first; Telegram, Discord, and other ways to capture or receive information may follow if they prove useful.
 
 The longer-term ambition is a second brain that helps me keep up with fast-moving fields and turn what I encounter into things I can remember, check, and act on.
+
+## Run the capture inbox
+
+Python 3.12 or newer is the only runtime requirement. Set an owner password and start the local app:
+
+```bash
+export HOLOCRON_PASSWORD='choose-a-long-private-password'
+python3 -m holocron
+```
+
+Open `http://127.0.0.1:8765/` and sign in with username `owner` and that password. Submit a public HTTP or HTTPS link and an optional private note. The resulting source item page shows its ID, original URL, capture history, and waiting work state. Capture does not require an analysis worker. SQLite data is stored in `data/holocron.sqlite3` by default; set `--database` to choose another path.
+
+The app listens on loopback by default. For phone access, place it behind a private HTTPS reverse proxy or private network tunnel and use `--host` to bind the address the proxy reaches. Basic authentication must be carried over HTTPS outside the local machine. Do not expose the HTTP listener directly to the internet.
+
+The repeatable browser and restart checks are in [the verification guide](docs/agents/verification.md). Automated checks run with `python3 -m unittest discover -s tests -v`.
