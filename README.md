@@ -1,4 +1,13 @@
 # Holocron
+
+## Current direction and workflow
+
+The original blueprint below records the starting idea. Current product decisions live in the [vision](docs/vision.md), [glossary](GLOSSARY.md), and [first vertical-slice draft](docs/specs/0001-first-knowledge-slice.md). Research and the design grill are under [`docs/`](docs/).
+
+Development follows a small-slice workflow: use `/grill-with-docs` to settle product decisions and update the glossary or ADRs, `/to-spec` to publish an agreed spec as a GitHub issue, and `/to-issues` to break it into verifiable implementation slices. Agents read [AGENTS.md](AGENTS.md) for issue-tracker and domain-document conventions. Each slice should have an observable user path and a repeatable check of its result.
+
+## Original blueprint
+
 In the ever-evolving field of cybersecurity, staying informed is essential, but the sheer volume of information can be overwhelming. This project aims to simplify the process by aggregating open data from various sources and utilizing AI to summarize, evaluate, and organize it based on relevant keywords. The objective is to make it easier and faster to find the most important and relevant information.
 
 ## Initial blueprint
