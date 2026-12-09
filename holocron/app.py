@@ -1,0 +1,263 @@
+"""Private browser capture backed by a durable SQLite inbox."""
+
+import argparse
+import base64
+import hmac
+import html
+import ipaddress
+import os
+import sqlite3
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit, urlunsplit
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS source_items (
+    id INTEGER PRIMARY KEY,
+    canonical_url TEXT NOT NULL UNIQUE,
+    original_url TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'captured',
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS captures (
+    id INTEGER PRIMARY KEY,
+    item_id INTEGER NOT NULL REFERENCES source_items(id),
+    original_url TEXT NOT NULL,
+    note TEXT NOT NULL,
+    provenance TEXT NOT NULL DEFAULT 'manual capture',
+    captured_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS jobs (
+    id INTEGER PRIMARY KEY,
+    item_id INTEGER NOT NULL UNIQUE REFERENCES source_items(id),
+    status TEXT NOT NULL DEFAULT 'waiting',
+    created_at TEXT NOT NULL
+);
+"""
+
+
+def canonical_url(value):
+    if not value or len(value) > 2048 or any(char.isspace() for char in value):
+        raise ValueError("Enter a public HTTP or HTTPS URL (up to 2048 characters).")
+    try:
+        parts = urlsplit(value)
+        host = parts.hostname
+        port = parts.port
+    except ValueError as error:
+        raise ValueError("Enter a valid public URL.") from error
+    if parts.scheme.lower() not in ("http", "https") or not host or parts.username or parts.password:
+        raise ValueError("Enter a public HTTP or HTTPS URL without credentials.")
+    host = host.lower().rstrip(".")
+    if host == "localhost" or host.endswith(".localhost") or host.endswith(".local"):
+        raise ValueError("Enter a public URL.")
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        if "." not in host or any(not part for part in host.split(".")):
+            raise ValueError("Enter a public URL.") from None
+    else:
+        if not address.is_global:
+            raise ValueError("Enter a public URL.")
+    default_port = 80 if parts.scheme.lower() == "http" else 443
+    authority = host if port in (None, default_port) else f"{host}:{port}"
+    if ":" in host:
+        authority = f"[{host}]" if port in (None, default_port) else f"[{host}]:{port}"
+    return urlunsplit((parts.scheme.lower(), authority, parts.path or "/", parts.query, ""))
+
+
+def connect(database):
+    connection = sqlite3.connect(database, timeout=10)
+    connection.execute("PRAGMA foreign_keys = ON")
+    return connection
+
+
+def initialize(database):
+    database.parent.mkdir(parents=True, exist_ok=True)
+    with connect(database) as connection:
+        connection.execute("PRAGMA journal_mode = WAL")
+        connection.executescript(SCHEMA)
+
+
+def capture(database, url, note):
+    if len(note) > 4096:
+        raise ValueError("Note must be 4096 characters or fewer.")
+    identity = canonical_url(url)
+    now = datetime.now(timezone.utc).isoformat()
+    with connect(database) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        connection.execute(
+            "INSERT OR IGNORE INTO source_items (canonical_url, original_url, created_at) VALUES (?, ?, ?)",
+            (identity, url, now),
+        )
+        item_id = connection.execute(
+            "SELECT id FROM source_items WHERE canonical_url = ?", (identity,)
+        ).fetchone()[0]
+        connection.execute(
+            "INSERT INTO captures (item_id, original_url, note, captured_at) VALUES (?, ?, ?, ?)",
+            (item_id, url, note, now),
+        )
+        connection.execute(
+            "INSERT OR IGNORE INTO jobs (item_id, created_at) VALUES (?, ?)", (item_id, now)
+        )
+    return item_id
+
+
+def page(title, body):
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{html.escape(title)} · Holocron</title><style>
+body{{font:1rem/1.5 system-ui,sans-serif;max-width:42rem;margin:0 auto;padding:1rem;color:#1b2634;background:#f7f9fc}}
+main{{background:white;padding:1.2rem;border-radius:.75rem;box-shadow:0 1px 5px #ccd3de}}
+input,textarea,button{{box-sizing:border-box;font:inherit;width:100%;padding:.7rem;margin:.3rem 0 1rem;border:1px solid #76879a;border-radius:.4rem}}
+button{{background:#174a78;color:white;border:0;cursor:pointer}}a{{overflow-wrap:anywhere}}li{{margin:.7rem 0}}small{{color:#485467}}
+</style></head><body><main><h1>Holocron</h1>{body}</main></body></html>"""
+
+
+class CaptureHandler(BaseHTTPRequestHandler):
+    def authenticated(self):
+        header = self.headers.get("Authorization", "")
+        try:
+            scheme, encoded = header.split(" ", 1)
+            decoded = base64.b64decode(encoded, validate=True).decode("utf-8")
+            username, password = decoded.split(":", 1)
+        except (ValueError, UnicodeError):
+            password = ""
+            scheme = ""
+            username = ""
+        if scheme.lower() == "basic" and username == "owner" and hmac.compare_digest(password, self.server.password):
+            return True
+        self.respond(401, page("Sign in", "<p>Sign in as owner to view your private inbox.</p>"), {"WWW-Authenticate": 'Basic realm="Holocron"'})
+        return False
+
+    def respond(self, status, body, extra=None):
+        content = body.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(content)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        for key, value in (extra or {}).items():
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(content)
+
+    def do_GET(self):
+        if not self.authenticated():
+            return
+        if self.path == "/":
+            with connect(self.server.database) as connection:
+                items = connection.execute(
+                    "SELECT id, original_url, status FROM source_items ORDER BY id DESC LIMIT 100"
+                ).fetchall()
+                waiting = connection.execute("SELECT COUNT(*) FROM jobs WHERE status = 'waiting'").fetchone()[0]
+            links = "".join(
+                f'<li><a href="/items/{item_id}">{html.escape(url)}</a> · {html.escape(status.title())}</li>'
+                for item_id, url, status in items
+            )
+            body = ('<p>Private source item inbox</p><form method="post" action="/capture">'
+                    '<label for="url">Public URL</label><input id="url" name="url" type="url" required maxlength="2048" '
+                    'placeholder="https://publisher.example/article">'
+                    '<label for="note">Private note (optional)</label><textarea id="note" name="note" maxlength="4096"></textarea>'
+                    '<button type="submit">Capture link</button></form>'
+                    f'<p>{waiting} waiting {"job" if waiting == 1 else "jobs"}</p><h2>Source items</h2><ul>{links}</ul>')
+            self.respond(200, page("Inbox", body))
+            return
+        if self.path.startswith("/items/") and self.path[7:].isdigit():
+            item_id = int(self.path[7:])
+            with connect(self.server.database) as connection:
+                item = connection.execute(
+                    "SELECT original_url, status, created_at FROM source_items WHERE id = ?", (item_id,)
+                ).fetchone()
+                job = connection.execute(
+                    "SELECT status FROM jobs WHERE item_id = ?", (item_id,)
+                ).fetchone()
+                captures = connection.execute(
+                    "SELECT original_url, note, provenance, captured_at FROM captures WHERE item_id = ? ORDER BY id",
+                    (item_id,),
+                ).fetchall()
+            if item is None:
+                self.respond(404, page("Not found", "<p>Source item not found.</p>"))
+                return
+            original, status, created = item
+            events = "".join(
+                f'<li><strong>{html.escape(provenance.capitalize())}</strong> · {html.escape(at)}<br>'
+                f'<a href="{html.escape(url, quote=True)}">{html.escape(url)}</a>'
+                f'{"<p>Note: " + html.escape(note) + "</p>" if note else ""}</li>'
+                for url, note, provenance, at in captures
+            )
+            body = (f'<p><a href="/">← Inbox</a></p><h2>Source item #{item_id}</h2>'
+                    f'<p><a href="{html.escape(original, quote=True)}">{html.escape(original)}</a></p>'
+                    f'<p>Status: <strong>{html.escape(status.title())}</strong> · Captured {html.escape(created)}</p>'
+                    f'<p>Work: {"Waiting for analysis" if job and job[0] == "waiting" else html.escape(job[0].capitalize()) if job else "No job"}</p>'
+                    f'<h3>Capture history</h3><ol>{events}</ol>')
+            self.respond(200, page(f"Source item {item_id}", body))
+            return
+        self.respond(404, page("Not found", "<p>Page not found.</p>"))
+
+    def do_POST(self):
+        if not self.authenticated():
+            return
+        if self.path != "/capture":
+            self.respond(404, page("Not found", "<p>Page not found.</p>"))
+            return
+        origin = self.headers.get("Origin")
+        host = self.headers.get("Host")
+        if (origin and origin not in (f"http://{host}", f"https://{host}")) or self.headers.get("Sec-Fetch-Site") == "cross-site":
+            self.respond(403, page("Forbidden", "<p>Cross-site capture rejected.</p>"))
+            return
+        if self.headers.get("Content-Type", "").split(";", 1)[0] != "application/x-www-form-urlencoded":
+            self.respond(415, page("Unsupported form", "<p>Submit the capture form.</p>"))
+            return
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if size < 1 or size > 8192:
+                raise ValueError("Form is too large.")
+            fields = parse_qs(self.rfile.read(size).decode("utf-8"), keep_blank_values=True, strict_parsing=True)
+            if set(fields) - {"url", "note"} or len(fields.get("url", [])) != 1 or len(fields.get("note", [""])) != 1:
+                raise ValueError("Enter one URL and one optional note.")
+            item_id = capture(self.server.database, fields["url"][0].strip(), fields.get("note", [""])[0])
+        except (ValueError, UnicodeError) as error:
+            self.respond(400, page("Invalid capture", f'<p>{html.escape(str(error))}</p><p><a href="/">Back to inbox</a></p>'))
+            return
+        self.send_response(303)
+        self.send_header("Location", f"/items/{item_id}")
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+
+def create_server(host, port, database, password):
+    if not password:
+        raise ValueError("Set a nonempty owner password.")
+    database = Path(database)
+    initialize(database)
+    server = ThreadingHTTPServer((host, port), CaptureHandler)
+    server.database = database
+    server.password = password
+    return server
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Run the private Holocron capture inbox")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--database", type=Path, default=Path("data/holocron.sqlite3"))
+    args = parser.parse_args()
+    password = os.environ.get("HOLOCRON_PASSWORD")
+    if not password:
+        parser.error("set HOLOCRON_PASSWORD before starting")
+    with create_server(args.host, args.port, args.database, password) as server:
+        print(f"Holocron listening on http://{args.host}:{server.server_port}", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__ == "__main__":
+    main()
