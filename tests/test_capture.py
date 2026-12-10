@@ -108,6 +108,19 @@ class CaptureFlowTest(unittest.TestCase):
         with self.assertRaises(HTTPError) as error:
             urlopen(request)
         self.assertEqual(error.exception.code, 403)
+        null_origin = Request(
+            self.base + "/capture",
+            data=urlencode({"url": "https://example.com"}).encode(),
+            headers={"Authorization": f"Basic {credential}", "Origin": "null", "Content-Type": "application/x-www-form-urlencoded"},
+        )
+        with self.assertRaises(HTTPError) as null_error:
+            urlopen(null_origin)
+        self.assertEqual(null_error.exception.code, 403)
+
+    def test_referrer_policy_preserves_same_origin_post_origin_header(self):
+        credential = base64.b64encode(b"owner:test-secret").decode()
+        with urlopen(Request(self.base + "/", headers={"Authorization": f"Basic {credential}"})) as response:
+            self.assertEqual(response.headers.get("Referrer-Policy"), "same-origin")
 
 
 if __name__ == "__main__":
