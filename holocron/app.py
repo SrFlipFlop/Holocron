@@ -349,7 +349,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
         review_post = self.path.startswith("/proposals/") and self.path.endswith("/review") and self.path.split("/")[2].isdigit()
         refresh_post = self.path.startswith("/items/") and self.path.endswith("/refresh") and self.path.split("/")[2].isdigit()
         promote_post = re.fullmatch(r"/items/(\d+)/promote", self.path)
-        if self.path != "/capture" and not review_post and not refresh_post and not control and self.path != "/sources/register" and not promote_post:
+        if self.path != "/capture" and not review_post and not refresh_post and not control and self.path not in ("/sources/register", "/sources/arxiv") and not promote_post:
             self.respond(404, page("Not found", "<p>Page not found.</p>"))
             return
         origin = self.headers.get("Origin")

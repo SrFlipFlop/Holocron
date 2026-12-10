@@ -35,6 +35,8 @@ def render(connection, path):
             '<label>Relevance keywords (comma separated; empty means owner review)<input name="keywords" maxlength="500"></label>'
             '<label><input type="checkbox" name="approved" value="yes" required>I approve this publisher feed after checking its terms and polling rules.</label>'
             '<button>Register approved feed</button></form>')
+    from . import arxiv
+    body += arxiv.registration_form()
     for row in connection.execute('SELECT name,url,terms_url,interval,keywords,last_success,next_poll,cursor,last_error FROM discovery_sources ORDER BY id'):
         name, url, terms, interval, keywords, success, next_poll, cursor, error = row
         body += (f'<article><h3>{html.escape(name)}</h3><p>{html.escape(url)}</p>'
@@ -48,6 +50,9 @@ def render(connection, path):
 def post(connection, path, fields):
     from datetime import datetime, timezone
     from .app import canonical_url
+    if path == '/sources/arxiv':
+        from . import arxiv
+        return arxiv.post(connection, fields)
     if path != '/sources/register':
         return None
     if set(fields) != {'name', 'url', 'terms_url', 'interval', 'keywords', 'approved'} or any(len(v) != 1 for v in fields.values()):
