@@ -60,3 +60,52 @@ class ArxivFlowTest(CaptureFlowTest):
         self.assertIn('The revision improves planning further.', second)
         self.assertEqual(self.request('/items/3')[0], 404)
         self.assertIn('0 waiting jobs', self.request('/')[1])
+
+    def test_selected_paper_uses_retained_abstract_for_cited_proposal_and_owner_review(self):
+        from holocron.arxiv import poll_next
+        from holocron.worker import process_next
+        self.register()
+        poll_next(self.database, lambda *_: (200, {}, self.feed()))
+        self.assertEqual(process_next(self.database, analyzer=lambda _: self.fail('Metadata must not queue analysis')), 'idle')
+        self.request('/items/1/promote', data={})
+        self.stop_server()
+        self.start_server()
+        def analyze(source):
+            self.assertIn('A model improves planning.', str(source))
+            return {'brief_summary': 'Planning result', 'detailed_summary': 'The abstract reports improved planning.',
+                    'takeaways': [], 'claims': [{'text': 'A model improves planning.', 'passage_id': 1}],
+                    'topic': 'Planning', 'page_change': 'A model improves planning.'}
+        self.assertEqual(process_next(self.database,
+            fetcher=lambda _: self.fail('Use retained abstract, not an unrestricted paper fetch'),
+            analyzer=analyze), 'proposed')
+        proposal = self.request('/proposals/1')[1]
+        self.assertIn('A model improves planning.', proposal)
+        self.assertIn('/sources/1#passage-1', proposal)
+        self.assertIn('https://arxiv.org/abs/2612.01234v1', self.request('/sources/1')[1])
+        self.assertEqual(self.request('/proposals/1/review', data={'decision': 'accept'})[0], 200)
+        self.stop_server()
+        self.start_server()
+        page = self.request('/pages/1')[1]
+        self.assertIn('A model improves planning.', page)
+        self.assertIn('/sources/1#passage-1', page)
+
+    def test_rate_limit_and_ambiguous_revision_preserve_last_good_cursor(self):
+        from datetime import datetime, timedelta, timezone
+        from holocron.arxiv import poll_next
+        self.register()
+        now = datetime.now(timezone.utc)
+        poll_next(self.database, lambda *_: (200, {'ETag': '"good"'}, self.feed()), now=now)
+        self.assertEqual(poll_next(self.database, lambda *_: (429, {'Retry-After': '172800'}, b''), now=now+timedelta(days=1)), 'retry scheduled')
+        self.assertEqual(poll_next(self.database, lambda *_: self.fail('Honor server retry time'), now=now+timedelta(days=2)), 'idle')
+        ambiguous = self.feed(2).replace(b'oai:arXiv.org:2612.01234v2', b'oai:arXiv.org:2612.01234')
+        self.assertEqual(poll_next(self.database, lambda *_: (200, {'ETag': '"bad"'}, ambiguous), now=now+timedelta(days=3)), 'retry scheduled')
+        self.stop_server()
+        self.start_server()
+        self.assertIn('explicit paper version', self.request('/sources')[1])
+        self.assertIn('2612.01234v1', self.request('/sources')[1])
+        self.assertEqual(self.request('/items/2')[0], 404)
+        def recover(url, headers):
+            self.assertEqual(headers['If-None-Match'], '"good"')
+            return 200, {}, self.feed(2)
+        self.assertEqual(poll_next(self.database, recover, now=now+timedelta(days=4)), 'polled')
+        self.assertIn('2612.01234v2', self.request('/items/2')[1])

@@ -231,7 +231,11 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                                                                (version_id,))]
                 source = {"title": title, "publisher": publisher}
         if not retained:
-            source = fetcher(url)
+            from .arxiv import retained_source
+            with connect(database) as connection:
+                source = retained_source(connection, item_id)
+            if source is None:
+                source = fetcher(url)
             text = source["text"]
             if not isinstance(text, str) or not text.strip():
                 raise ValueError("No source text was extracted.")
@@ -243,8 +247,8 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                     return "superseded"
                 connection.execute("INSERT OR IGNORE INTO source_versions "
                                    "(item_id, title, publisher, published_at, observed_at, fingerprint, extraction_version) "
-                                   "VALUES (?, ?, ?, ?, ?, ?, 'html-v1')",
-                                   (item_id, source["title"], source["publisher"], source.get("published_at"), now, fingerprint))
+                                   "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                                   (item_id, source["title"], source["publisher"], source.get("published_at"), now, fingerprint, source.get("extraction_version", "html-v1")))
                 version_id = connection.execute(
                     "SELECT id FROM source_versions WHERE item_id = ? AND fingerprint = ?", (item_id, fingerprint)
                 ).fetchone()[0]

@@ -59,7 +59,9 @@ def ingest(connection, source_id, entries, observed_at):
         'SELECT 1 FROM discoveries WHERE source_id=? AND native_id=?',
         (source_id, entry['native_id'])).fetchone()]
     # Feeds can contain a paper twice under distinct announcement types.
-    unique = {entry['native_id']: entry for entry in reversed(new)}
+    unique = {}
+    for entry in new:
+        unique.setdefault(entry['native_id'], entry)
     discovery.ingest(connection, source_id, list(unique.values()), observed_at)
 
 
@@ -68,6 +70,23 @@ def poll_next(database, fetcher=None, *, now=None):
     from . import discovery
     return discovery.poll_next(database, fetcher=fetcher or discovery.fetch_feed,
                                now=now, kind='arxiv', parser=parse_feed, ingester=ingest)
+
+
+def retained_source(connection, item_id):
+    """The approved descriptive abstract is evidence, never assumed full paper text."""
+    row = connection.execute(
+        "SELECT d.title,d.excerpt,d.published_at,s.name FROM discoveries d "
+        "JOIN discovery_sources s ON s.id=d.source_id WHERE d.item_id=? AND s.kind='arxiv' "
+        "ORDER BY d.id LIMIT 1", (item_id,)).fetchone()
+    if row is None:
+        return None
+    title, excerpt, published, publisher = row
+    # Official subject summaries prefix the abstract with ID and announcement type.
+    text = excerpt.partition('Abstract:')[2].strip() if 'Abstract:' in excerpt else excerpt.strip()
+    if not text:
+        raise ValueError('This paper has no retained abstract; keep metadata and retry after owner action.')
+    return {'title': title, 'text': text, 'publisher': publisher + ' · abstract metadata',
+            'published_at': published, 'extraction_version': 'arxiv-abstract-v1'}
 
 
 def main():
