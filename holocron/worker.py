@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 from .app import canonical_url, connect, initialize
 from .review import propose
+from .preparation import prepare_source
 
 
 class ProviderPause(RuntimeError):
@@ -221,21 +222,13 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
 
     try:
         with connect(database) as connection:
-            retained = connection.execute("SELECT id, title, publisher, extraction_version FROM source_versions WHERE item_id = ? ORDER BY id DESC LIMIT 1",
-                                          (item_id,)).fetchone()
-            if refresh_requested and (not retained or retained[3] != "cisa-kev-json-v1"):
-                retained = None
-            if retained:
-                version_id, title, publisher = retained[:3]
-                passages = [row[0] for row in connection.execute("SELECT text FROM passages WHERE version_id = ? ORDER BY ordinal",
-                                                               (version_id,))]
-                source = {"title": title, "publisher": publisher}
-        if not retained:
-            from .arxiv import retained_source
-            with connect(database) as connection:
-                source = retained_source(connection, item_id)
-            if source is None:
-                source = fetcher(url)
+            source = prepare_source(connection, item_id, refresh_requested)
+        if source is None:
+            source = fetcher(url)
+        version_id = source.get("version_id")
+        if version_id:
+            passages = source["passages"]
+        else:
             text = source["text"]
             if not isinstance(text, str) or not text.strip():
                 raise ValueError("No source text was extracted.")
@@ -245,13 +238,20 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                 connection.execute("BEGIN IMMEDIATE")
                 if not owns(connection):
                     return "superseded"
-                connection.execute("INSERT OR IGNORE INTO source_versions "
-                                   "(item_id, title, publisher, published_at, observed_at, fingerprint, extraction_version) "
-                                   "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                                   (item_id, source["title"], source["publisher"], source.get("published_at"), now, fingerprint, source.get("extraction_version", "html-v1")))
-                version_id = connection.execute(
-                    "SELECT id FROM source_versions WHERE item_id = ? AND fingerprint = ?", (item_id, fingerprint)
-                ).fetchone()[0]
+                latest = connection.execute(
+                    "SELECT id,content_fingerprint FROM source_versions WHERE item_id=? ORDER BY id DESC LIMIT 1",
+                    (item_id,)).fetchone()
+                if latest and latest[1] == fingerprint:
+                    version_id = latest[0]
+                else:
+                    # Content equality deduplicates consecutive observations only. A return
+                    # to older content is a new revision with its own analysis and review.
+                    revision = hashlib.sha256(f"{fingerprint}:{latest[0]}".encode()).hexdigest() if latest else fingerprint
+                    version_id = connection.execute("INSERT INTO source_versions "
+                        "(item_id,title,publisher,published_at,observed_at,fingerprint,extraction_version,content_fingerprint) "
+                        "VALUES (?,?,?,?,?,?,?,?)",
+                        (item_id, source["title"], source["publisher"], source.get("published_at"), now,
+                         revision, source.get("extraction_version", "html-v1"), fingerprint)).lastrowid
                 for ordinal, passage in enumerate(passages, 1):
                     connection.execute("INSERT OR IGNORE INTO passages (version_id, ordinal, text) VALUES (?, ?, ?)",
                                        (version_id, ordinal, passage))
@@ -284,17 +284,24 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                     connection.execute("INSERT INTO claims (analysis_id, text, passage_ordinal, supported) VALUES (?, ?, ?, ?)",
                                        (analysis_id, claim["text"], passage_id, 1 <= passage_id <= len(passages)))
             propose(connection, analysis_id, version_id, result)
-            connection.execute("UPDATE jobs SET status = 'proposed', lease_until = NULL, claim_token = NULL, last_error = NULL, retry_at = NULL WHERE id = ?", (job_id,))
+            connection.execute("UPDATE jobs SET status = 'proposed', refresh_requested = 0, lease_until = NULL, claim_token = NULL, last_error = NULL, retry_at = NULL WHERE id = ?", (job_id,))
             connection.execute("UPDATE source_items SET status = 'proposed' WHERE id = ?", (item_id,))
         return "proposed"
     except Exception as error:
-        retry_at = None
-        state = "waiting"
+        retry_at = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()
+        state = "retry_at"
         reason = str(error)[:500]
         provider_error = stage == "inference" and (isinstance(error, ProviderPause) or
                          isinstance(error, urllib.error.HTTPError) and error.code in (401, 403, 429))
+        if stage == "prepare":
+            permanent = isinstance(error, ValueError) or (isinstance(error, urllib.error.HTTPError)
+                        and 400 <= error.code < 500 and error.code not in (408, 429))
+            state = "needs_owner_action" if permanent else "retry_at"
+            if permanent:
+                retry_at = None
         if provider_error:
             state = "needs_owner_action"
+            retry_at = None
             reason = str(error) if isinstance(error, ProviderPause) else f"Provider HTTP {error.code}; owner retry required unless reset supplied."
             reset = error.headers.get("Retry-After") if isinstance(error, urllib.error.HTTPError) and error.headers else None
             if reset:

@@ -49,6 +49,8 @@ def propose(connection, analysis_id, version_id, result):
             findings.append('Missing passage: claim cannot be published with supported evidence.')
         elif claim['text'].strip().rstrip('.') not in passage[1]:
             findings.append('Possible mismatched passage: wording differs; compare claim with retained passage.')
+    if body.strip() != '\n'.join(c['text'] for c in evidence).strip():
+        findings.append('Uncited draft prose is excluded from publication. Only retained claims publish; explicit owner text is labeled separately.')
     before = current(connection, topic.strip())
     if before:
         findings.append('Possible conflicting claims: compare prior evidence with this source; both will be retained.')
@@ -73,6 +75,7 @@ def decide(connection, proposal_id, fields):
         raise ValueError('Choose accept, correct, reject, or defer.')
     if status in ('accept', 'correct', 'reject'):
         raise ValueError('This proposal already has a final decision.')
+    draft_body = body
     corrected_citations = json.loads(citations)
     if decision == 'correct':
         topic = fields.get('topic', topic).strip()
@@ -89,6 +92,11 @@ def decide(connection, proposal_id, fields):
     if (before[0] if before else None) != base:
         observed.append('Page changed since proposal: prior versions and human edits will be retained.')
     if decision in ('accept', 'correct'):
+        owner_text = body if decision == 'correct' and body != draft_body.strip() else ''
+        cited_text = '\n'.join(c['text'] for c in corrected_citations)
+        body = cited_text + ('\n\nOwner contribution (uncited):\n' + owner_text if owner_text else '')
+        if not body.strip():
+            raise ValueError('No cited claims remain. Enter an explicit owner contribution or reject the proposal.')
         if any(c['passage'] is None for c in corrected_citations):
             raise ValueError('Missing passage: reject or defer this proposal; unsupported claims cannot be published.')
         if len(observed) > 1 and fields.get('acknowledge') != 'yes':
@@ -110,6 +118,18 @@ def render(connection, path):
     location = urlsplit(path)
     path = location.path
     parts = path.strip('/').split('/')
+    if len(parts) == 2 and parts[0] == 'analyses' and parts[1].isdigit():
+        aid = int(parts[1])
+        row = connection.execute('SELECT a.brief_summary,a.detailed_summary,v.id,v.item_id,v.title '
+                                 'FROM analyses a JOIN source_versions v ON v.id=a.version_id WHERE a.id=?', (aid,)).fetchone()
+        if not row:
+            return None
+        brief, detailed, version_id, item_id, title = row
+        takeaways = connection.execute('SELECT kind,text FROM takeaways WHERE analysis_id=? ORDER BY ordinal', (aid,)).fetchall()
+        return (f'<h2>Analysis #{aid}: {esc(title)}</h2><p><a href="/items/{item_id}">Current source item and capture history</a> · '
+                f'<a href="/sources/{version_id}">Retained source version #{version_id}</a></p>'
+                f'<h3>Brief summary</h3><p>{esc(brief)}</p><h3>Detailed summary</h3><p>{esc(detailed)}</p><h3>Takeaways</h3><ul>' +
+                ''.join(f'<li>{esc(kind)}: {esc(text)}</li>' for kind,text in takeaways) + '</ul>')
     if path == '/search':
         query = parse_qs(location.query).get('q', [''])[0].strip()
         body = ('<h2>Find knowledge pages</h2><form method="get" action="/search">'
@@ -169,10 +189,13 @@ def render(connection, path):
             checks.append('Page changed since proposal: inspect current evidence and protected human edits before publishing.')
         base_row = connection.execute('SELECT body FROM page_versions WHERE id=?', (base,)).fetchone()
         old = base_row[0] if base_row else ''
-        diff = '\n'.join(difflib.unified_diff(old.splitlines(), (old + '\n\n' + draft).strip().splitlines(), fromfile='Published page', tofile='Proposed page', lineterm=''))
+        supported_draft = '\n'.join(c['text'] for c in json.loads(citations))
+        diff = '\n'.join(difflib.unified_diff(old.splitlines(), (old + '\n\n' + supported_draft).strip().splitlines(), fromfile='Published page', tofile='Proposed page', lineterm=''))
         item = connection.execute('SELECT v.item_id FROM analyses a JOIN source_versions v ON v.id=a.version_id WHERE a.id=?', (aid,)).fetchone()[0]
-        body = f'<p><a href="/items/{item}">Source item, summaries and takeaways</a></p><h2>Topic proposal: {esc(topic)}</h2><p>Status: {esc(status)}</p><h3>Proposed diff</h3><pre>{esc(diff)}</pre><h3>Verifier findings</h3>'
+        body = f'<p><a href="/analyses/{aid}">Source version summaries and takeaways</a> · <a href="/items/{item}">Current source item</a></p><h2>Topic proposal: {esc(topic)}</h2><p>Status: {esc(status)}</p><h3>Proposed diff</h3><pre>{esc(diff)}</pre><h3>Verifier findings</h3>'
         body += ''.join(f'<p>{esc(f)}</p>' for f in checks)
+        if draft.strip() != supported_draft.strip():
+            body += '<h3>Model prose (excluded from publication)</h3><pre>' + esc(draft) + '</pre>'
         body += '<h3>Cited claims</h3>'
         for c in json.loads(citations):
             body += f'<p>{esc(c["text"])} · <a href="/sources/{c["version"]}#passage-{c["passage"]}">Source version #{c["version"]}, passage #{c["passage"]}</a></p>'
@@ -185,7 +208,7 @@ def render(connection, path):
                 body += f'<p>{esc(c["text"])} · <a href="/sources/{c["version"]}#passage-{c["passage"]}">Prior source version #{c["version"]}</a></p>'
         correction_inputs = ''.join(f'<label>Claim {i + 1} (correct wording; clear to omit)<textarea name="claim_{i}" maxlength="12000">{esc(c["text"])}</textarea></label>' for i,c in enumerate(json.loads(citations)))
         body += (f'<form method="post" action="/proposals/{pid}/review"><label>Topic (for correction)<input name="topic" maxlength="160" value="{esc(topic, quote=True)}"></label>'
-                 f'<label>Change (for correction; appended to preserve earlier evidence)<textarea name="body" maxlength="12000">{esc(draft)}</textarea></label>'
+                 f'<label>Owner contribution (for correction; changed text is uncited and labeled separately; publication includes only retained claims plus this explicit contribution)<textarea name="body" maxlength="12000">{esc(draft)}</textarea></label>'
                  + correction_inputs + '<label><input type="checkbox" name="acknowledge" value="yes">I reviewed the evidence concerns and prior human edits.</label>' +
                  ''.join(f'<button name="decision" value="{d}">{d.capitalize()}</button>' for d in ('accept', 'correct', 'reject', 'defer')) + '</form>')
         decisions = connection.execute('SELECT decision,topic,body,findings,citations,created_at FROM review_decisions WHERE proposal_id=? ORDER BY id', (pid,)).fetchall()

@@ -129,6 +129,10 @@ def initialize(database):
     with connect(database) as connection:
         connection.execute("PRAGMA journal_mode = WAL")
         connection.executescript(SCHEMA + review.SCHEMA + discovery.SCHEMA + kev.SCHEMA)
+        version_columns = {row[1] for row in connection.execute("PRAGMA table_info(source_versions)")}
+        if "content_fingerprint" not in version_columns:
+            connection.execute("ALTER TABLE source_versions ADD COLUMN content_fingerprint TEXT")
+            connection.execute("UPDATE source_versions SET content_fingerprint=fingerprint")
         review_columns = {row[1] for row in connection.execute("PRAGMA table_info(review_decisions)")}
         if "citations" not in review_columns:
             connection.execute("ALTER TABLE review_decisions ADD COLUMN citations TEXT NOT NULL DEFAULT '[]'")
@@ -384,7 +388,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         raise ValueError("Discovered source item not found.")
                     now = datetime.now(timezone.utc).isoformat()
                     connection.execute("INSERT OR IGNORE INTO jobs (item_id,created_at) VALUES (?,?)", (item_id,now))
-                    connection.execute("UPDATE jobs SET status='waiting' WHERE item_id=? AND status='proposed' AND EXISTS (SELECT 1 FROM source_versions v WHERE v.item_id=? AND v.extraction_version='cisa-kev-json-v1' AND NOT EXISTS (SELECT 1 FROM analyses a WHERE a.version_id=v.id))", (item_id,item_id))
+                    connection.execute("UPDATE jobs SET status='waiting' WHERE item_id=? AND status='proposed' AND EXISTS (SELECT 1 FROM source_versions v WHERE v.item_id=? AND v.id=(SELECT MAX(id) FROM source_versions WHERE item_id=v.item_id) AND NOT EXISTS (SELECT 1 FROM analyses a WHERE a.version_id=v.id))", (item_id,item_id))
                     connection.execute("UPDATE source_items SET status='waiting' WHERE id=? AND EXISTS (SELECT 1 FROM jobs WHERE item_id=? AND status='waiting')", (item_id,item_id))
                 self.respond(303, "", {"Location": f"/items/{item_id}"})
                 return

@@ -104,3 +104,70 @@ class ReviewFlowTest(unittest.TestCase):
         self.start_server()
         self.assertNotIn('Unverifiable', self.request('/pages/1')[1])
         self.assertIn('Unverifiable', self.request('/proposals/3')[1])
+
+    def test_uncited_model_text_cannot_publish_or_survive_omitted_claim(self):
+        self.request('/capture', data={'url': 'https://example.com/uncited'})
+        process_next(self.database, lambda _: {'title': 'Report', 'publisher': 'Example', 'text': 'Retained text.'},
+                     lambda _: {'brief_summary': 'Summary', 'detailed_summary': 'Detailed', 'takeaways': [],
+                                'claims': [], 'topic': 'Security', 'page_change': 'Uncited model assertion.'})
+        self.assertEqual(self.request('/proposals/1/review', data={'decision': 'accept', 'acknowledge': 'yes'})[0], 400)
+        self.assertEqual(self.request('/pages/1')[0], 404)
+        self.assertEqual(self.request('/proposals/1/review', data={'decision': 'correct',
+                         'body': 'My own observation.', 'acknowledge': 'yes'})[0], 200)
+        self.propose('https://example.com/missing', claim='Unverifiable model assertion.')
+        self.assertEqual(self.request('/proposals/2/review', data={'decision': 'correct',
+                         'claim_0': '', 'acknowledge': 'yes'})[0], 400)
+        self.assertEqual(self.request('/proposals/2/review', data={'decision': 'correct',
+                         'claim_0': '', 'body': 'An explicit personal note.', 'acknowledge': 'yes'})[0], 200)
+        self.stop_server()
+        self.start_server()
+        published = self.request('/pages/1')[1]
+        self.assertNotIn('Uncited model assertion.', published)
+        self.assertNotIn('Unverifiable model assertion.', published)
+        self.assertIn('Owner contribution', published)
+        self.assertIn('An explicit personal note.', published)
+
+    def test_returning_source_content_is_a_new_reviewable_revision(self):
+        def analyze(payload):
+            text = payload['passages'][0]['text']
+            return {'brief_summary': text, 'detailed_summary': 'Details: ' + text, 'takeaways': [],
+                    'claims': [{'text': text, 'passage_id': 1}], 'topic': 'Security', 'page_change': text}
+        self.propose(text='Original advisory A.')
+        self.request('/proposals/1/review', data={'decision': 'accept'})
+        for text in ['Revised advisory B.', 'Original advisory A.']:
+            self.request('/items/1/refresh', data={})
+            self.assertEqual(process_next(self.database, lambda _, text=text: {
+                'title': 'Advisory', 'publisher': 'Example', 'text': text}, analyze), 'proposed')
+        self.stop_server()
+        self.start_server()
+        latest = self.request('/items/1')[1]
+        self.assertIn('Retained source version #3', latest)
+        self.assertIn('Details: Original advisory A.', latest)
+        self.assertEqual(self.request('/proposals/3/review', data={'decision': 'accept', 'acknowledge': 'yes'})[0], 200)
+        self.assertIn('Revised advisory B.', self.request('/sources/2')[1])
+        self.assertIn('Original advisory A.', self.request('/sources/1')[1])
+        self.request('/items/1/refresh', data={})
+        process_next(self.database, lambda _: {'title': 'Advisory', 'publisher': 'Example',
+                     'text': 'Original advisory A.'}, analyze)
+        self.assertEqual(self.request('/proposals/4')[0], 404)
+
+    def test_old_proposal_opens_its_own_summaries_and_takeaways_after_revision(self):
+        def analyze(payload):
+            text = payload['passages'][0]['text']
+            return {'brief_summary': 'Brief ' + text, 'detailed_summary': 'Detailed ' + text,
+                    'takeaways': [{'kind': 'interpretation', 'text': 'Takeaway ' + text}],
+                    'claims': [{'text': text, 'passage_id': 1}], 'topic': 'Security'}
+        self.request('/capture', data={'url': 'https://example.com/history'})
+        for text in ['Earlier source', 'Latest source']:
+            if text == 'Latest source':
+                self.request('/items/1/refresh', data={})
+            process_next(self.database, lambda _, text=text: {'title': text, 'publisher': 'Example', 'text': text}, analyze)
+        self.stop_server()
+        self.start_server()
+        self.assertIn('href="/analyses/1"', self.request('/proposals/1')[1])
+        old = self.request('/analyses/1')[1]
+        for text in ['Brief Earlier source', 'Detailed Earlier source', 'Takeaway Earlier source', '/sources/1']:
+            self.assertIn(text, old)
+        self.assertNotIn('Latest source', old)
+        self.assertIn('Brief Latest source', self.request('/items/1')[1])
+        self.assertEqual(self.request('/analyses/999')[0], 404)

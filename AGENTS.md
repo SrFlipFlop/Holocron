@@ -1,5 +1,9 @@
 # Agent guidance
 
+## Shared development
+
+When implementing multiple issues or resuming after a usage limit, follow [the Codex and Antigravity workflow](docs/agents/dual-subscription.md).
+
 ## Agent skills
 
 ### Issue tracker
