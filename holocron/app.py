@@ -13,6 +13,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
+from . import review
+
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS provider_pause (
@@ -126,10 +128,13 @@ def initialize(database):
     database.parent.mkdir(parents=True, exist_ok=True)
     with connect(database) as connection:
         connection.execute("PRAGMA journal_mode = WAL")
-        connection.executescript(SCHEMA)
+        connection.executescript(SCHEMA + review.SCHEMA)
+        review_columns = {row[1] for row in connection.execute("PRAGMA table_info(review_decisions)")}
+        if "citations" not in review_columns:
+            connection.execute("ALTER TABLE review_decisions ADD COLUMN citations TEXT NOT NULL DEFAULT '[]'")
         columns = {row[1] for row in connection.execute("PRAGMA table_info(jobs)")}
         for name, declaration in {"priority": "INTEGER NOT NULL DEFAULT 0", "attempts": "INTEGER NOT NULL DEFAULT 0",
-                                  "retry_at": "TEXT", "claim_token": "TEXT"}.items():
+                                  "retry_at": "TEXT", "claim_token": "TEXT", "refresh_requested": "INTEGER NOT NULL DEFAULT 0"}.items():
             if name not in columns:
                 connection.execute(f"ALTER TABLE jobs ADD COLUMN {name} {declaration}")
         if "lease_until" not in columns:
@@ -237,6 +242,11 @@ class CaptureHandler(BaseHTTPRequestHandler):
                          f'<form method="post" action="/jobs/{jid}/retry"><button>Retry job</button></form></article>')
             self.respond(200, page("Work backlog", body))
             return
+        with connect(self.server.database) as connection:
+            review_body = review.render(connection, self.path)
+        if review_body is not None:
+            self.respond(200, page("Knowledge review", '<p><a href="/">Inbox</a> · <a href="/review">Review proposals</a></p>' + review_body))
+            return
         if self.path == "/":
             with connect(self.server.database) as connection:
                 items = connection.execute(
@@ -247,7 +257,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 f'<li><a href="/items/{item_id}">{html.escape(url)}</a> · {html.escape(status.title())}</li>'
                 for item_id, url, status in items
             )
-            body = ('<p>Private source item inbox · <a href="/backlog">Work backlog</a></p><form method="post" action="/capture">'
+            body = ('<p>Private source item inbox · <a href="/backlog">Work backlog</a> · <a href="/review">Review proposals</a></p><form method="post" action="/capture">'
                     '<label for="url">Public URL</label><input id="url" name="url" type="url" required maxlength="2048" '
                     'placeholder="https://publisher.example/article">'
                     '<label for="note">Private note (optional)</label><textarea id="note" name="note" maxlength="4096"></textarea>'
@@ -319,6 +329,10 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     ).fetchall()
                 body += ''.join(f'<li id="passage-{pid}">{html.escape(text)}</li>' for pid, text in passages)
                 body += '</ol>'
+            with connect(self.server.database) as connection:
+                proposals = connection.execute("SELECT p.id,p.status FROM proposals p JOIN analyses a ON a.id=p.analysis_id JOIN source_versions v ON v.id=a.version_id WHERE v.item_id=? ORDER BY p.id", (item_id,)).fetchall()
+            body += '<h3>Page proposals</h3>' + ''.join(f'<p><a href="/proposals/{pid}">Review proposal #{pid}</a> · {html.escape(state)}</p>' for pid,state in proposals)
+            body += f'<form method="post" action="/items/{item_id}/refresh"><button>Check source revision</button></form>'
             self.respond(200, page(f"Source item {item_id}", body))
             return
         self.respond(404, page("Not found", "<p>Page not found.</p>"))
@@ -327,7 +341,9 @@ class CaptureHandler(BaseHTTPRequestHandler):
         if not self.authenticated():
             return
         control = re.fullmatch(r"/jobs/(\d+)/(priority|retry)", self.path)
-        if self.path != "/capture" and not control:
+        review_post = self.path.startswith("/proposals/") and self.path.endswith("/review") and self.path.split("/")[2].isdigit()
+        refresh_post = self.path.startswith("/items/") and self.path.endswith("/refresh") and self.path.split("/")[2].isdigit()
+        if self.path != "/capture" and not review_post and not refresh_post and not control:
             self.respond(404, page("Not found", "<p>Page not found.</p>"))
             return
         origin = self.headers.get("Origin")
@@ -340,7 +356,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
             return
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            if size < (0 if control else 1) or size > 8192:
+            if size < 0 or size > 65536:
                 raise ValueError("Form is too large.")
             fields = parse_qs(self.rfile.read(size).decode("utf-8"), keep_blank_values=True, strict_parsing=True)
             if control:
@@ -366,6 +382,27 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         connection.execute("UPDATE jobs SET status = 'waiting', retry_at = NULL WHERE id = ?", (job_id,))
                         connection.execute("UPDATE source_items SET status = 'waiting' WHERE id = ?", (job[0],))
                 self.respond(303, "", {"Location": "/backlog"})
+                return
+            if review_post or refresh_post:
+                if any(len(values) != 1 for values in fields.values()):
+                    raise ValueError("Submit each field once.")
+                with connect(self.server.database) as connection:
+                    connection.execute("BEGIN IMMEDIATE")
+                    if review_post:
+                        if any(k not in {"decision", "topic", "body", "acknowledge"} and not (k.startswith("claim_") and k[6:].isdigit()) for k in fields):
+                            raise ValueError("Unknown review field.")
+                        location = review.decide(connection, int(self.path.split("/")[2]), {k: v[0] for k,v in fields.items()})
+                    else:
+                        item_id = int(self.path.split("/")[2])
+                        job = connection.execute("SELECT status FROM jobs WHERE item_id=?", (item_id,)).fetchone()
+                        if not job or job[0] == "running":
+                            raise ValueError("Source does not exist or is currently processing.")
+                        connection.execute("UPDATE jobs SET status='waiting', last_error=NULL, retry_at=NULL, refresh_requested=1 WHERE item_id=?", (item_id,))
+                        location = f"/items/{item_id}"
+                self.send_response(303)
+                self.send_header("Location", location)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
                 return
             if set(fields) - {"url", "note"} or len(fields.get("url", [])) != 1 or len(fields.get("note", [""])) != 1:
                 raise ValueError("Enter one URL and one optional note.")

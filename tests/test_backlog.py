@@ -52,6 +52,7 @@ class BacklogFlowTest(unittest.TestCase):
             self.assertIn('2026-12-10T10:01:00+00:00', backlog)
             self.assertIn('Attempts: 1', backlog)
             self.assertIn('provider', backlog.lower())
+            self.assertEqual(self.request('/jobs/1/retry', data={})[0], 200)
             self.assertEqual(process_next(self.database, lambda _: SOURCE, lambda _: RESULT), 'idle')
             clock.now.return_value = now + timedelta(seconds=61)
             self.assertEqual(process_next(self.database, lambda _: (_ for _ in ()).throw(RuntimeError('Publisher offline')), lambda _: RESULT), 'proposed')
