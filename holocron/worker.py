@@ -221,12 +221,12 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
 
     try:
         with connect(database) as connection:
-            retained = connection.execute("SELECT id, title, publisher FROM source_versions WHERE item_id = ? ORDER BY id DESC LIMIT 1",
+            retained = connection.execute("SELECT id, title, publisher, extraction_version FROM source_versions WHERE item_id = ? ORDER BY id DESC LIMIT 1",
                                           (item_id,)).fetchone()
-            if refresh_requested:
+            if refresh_requested and (not retained or retained[3] != "cisa-kev-json-v1"):
                 retained = None
             if retained:
-                version_id, title, publisher = retained
+                version_id, title, publisher = retained[:3]
                 passages = [row[0] for row in connection.execute("SELECT text FROM passages WHERE version_id = ? ORDER BY ordinal",
                                                                (version_id,))]
                 source = {"title": title, "publisher": publisher}
