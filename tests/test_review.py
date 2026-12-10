@@ -252,3 +252,36 @@ class ReviewFlowTest(unittest.TestCase):
         self.assertIn('Status: accept', self.request('/proposals/1')[1])
         self.assertIn('Status: accept', self.request('/proposals/2')[1])
         self.assertEqual(self.request('/proposals/3')[0], 404)
+
+    def test_owner_can_clear_optional_body_when_corrected_cited_claims_remain(self):
+        self.propose(claim='Versions 1.0–1.5 are affected.')
+        # Findings acknowledgment is still required.
+        self.assertEqual(self.request('/proposals/1/review', data={
+            'decision': 'correct', 'topic': 'Security', 'body': '',
+            'claim_0': 'Versions 1.0–1.4 are affected.'})[0], 400)
+        # Empty publication (no claims and no owner prose) is still blocked.
+        self.assertEqual(self.request('/proposals/1/review', data={
+            'decision': 'correct', 'topic': 'Security', 'body': '',
+            'claim_0': '', 'acknowledge': 'yes'})[0], 400)
+        # Clearing optional uncited body succeeds when corrected retained claims remain.
+        self.assertEqual(self.request('/proposals/1/review', data={
+            'decision': 'correct', 'topic': 'Security', 'body': '',
+            'claim_0': 'Versions 1.0–1.4 are affected.', 'acknowledge': 'yes'})[0], 200)
+        self.stop_server()
+        self.start_server()
+        page = self.request('/pages/1')[1]
+        self.assertIn('Versions 1.0–1.4 are affected.', page)
+        self.assertIn('/sources/1#passage-1', page)
+        self.assertNotIn('Versions 1.0–1.5', page)
+        self.assertNotIn('Owner contribution (uncited)', page)
+        audit = self.request('/proposals/1')[1]
+        self.assertIn('Reviewed example: correct', audit)
+        self.assertIn('Versions 1.0–1.4 are affected.', audit)
+        # Missing citation with empty body remains blocked.
+        self.request('/capture', data={'url': 'https://example.com/missing-empty-body'})
+        process_next(self.database, lambda _: {'title': 'Missing', 'publisher': 'Example', 'text': 'Retained evidence.'},
+                     lambda _: {'brief_summary': 'Missing', 'detailed_summary': 'Missing evidence.', 'takeaways': [],
+                                'claims': [{'text': 'Unsupported claim', 'passage_id': 99}], 'topic': 'Security'})
+        self.assertEqual(self.request('/proposals/2/review', data={
+            'decision': 'correct', 'topic': 'Security', 'body': '',
+            'claim_0': 'Edited unsupported claim', 'acknowledge': 'yes'})[0], 400)
