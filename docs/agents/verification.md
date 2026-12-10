@@ -35,3 +35,11 @@ Stop the app, then remove the isolated data with `rm -rf "$verify_dir"` after in
 ## Owner live trial
 
 Follow the [analysis setup](../../README.md#analyse-a-captured-source) with one permitted public URL and an enabled OpenAI API project. Record the chosen route, model, observed account limits, source fidelity of summaries and claim citations, and usefulness. This is a separate owner judgment; the fixture proves the repeatable state transitions and visible evidence links.
+
+## Review a knowledge-page proposal
+
+After analysis, follow **Review proposal** from the source item or **Review proposals** from the inbox. Inspect the proposed topic, additive diff, cited claims and retained passages, current page evidence, and verifier findings. Accept publishes only after this explicit owner action. Correct lets the owner change the topic, contribution, and cited claim wording; clearing a claim removes it from the published citations while its original remains in the audit. Missing passages block publication unless the owner removes those claims. A correction without citations is a personal contribution, not a supported source claim.
+
+When evidence concerns appear, explicitly acknowledge them before accepting or correcting. The checker verifies retained evidence and flags differing wording and possible conflicts conservatively; it does not prove semantic support or source truth. Publication appends contributions and preserves earlier evidence and human corrections. Follow **Published page**, **Previous versions**, and each **Source version** link to read the retained history. Each decision appears as a reviewed example with its evidence and findings. Reject and defer retain the proposal and decision without changing the page; a deferred proposal can be reviewed again.
+
+Use **Check source revision** on an item to queue another fetch. Run the worker again, then inspect its new proposal and the earlier source version links. An unchanged source creates no second proposal. The deterministic HTTP tests cover accept, correct, reject, defer, revision replay, missing and mismatched evidence, protected human edits, and read-back after server restart. No live semantic-quality claim is made by those fixtures.

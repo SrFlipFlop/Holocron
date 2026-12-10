@@ -1,0 +1,172 @@
+"""Durable, explicitly reviewed, additive topic-page publication."""
+import difflib
+import html
+import json
+from datetime import datetime, timezone
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS proposals (
+ id INTEGER PRIMARY KEY, analysis_id INTEGER NOT NULL UNIQUE REFERENCES analyses(id),
+ topic TEXT NOT NULL, body TEXT NOT NULL, base_version INTEGER,
+ claims TEXT NOT NULL, findings TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending'
+);
+CREATE TABLE IF NOT EXISTS knowledge_pages (id INTEGER PRIMARY KEY, topic TEXT NOT NULL UNIQUE);
+CREATE TABLE IF NOT EXISTS page_versions (
+ id INTEGER PRIMARY KEY, page_id INTEGER NOT NULL REFERENCES knowledge_pages(id),
+ body TEXT NOT NULL, citations TEXT NOT NULL, human_edited INTEGER NOT NULL,
+ proposal_id INTEGER NOT NULL UNIQUE REFERENCES proposals(id), created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS review_decisions (
+ id INTEGER PRIMARY KEY, proposal_id INTEGER NOT NULL REFERENCES proposals(id),
+ decision TEXT NOT NULL, topic TEXT NOT NULL, body TEXT NOT NULL,
+ findings TEXT NOT NULL, citations TEXT NOT NULL, created_at TEXT NOT NULL
+);
+"""
+
+
+def current(connection, topic):
+    return connection.execute('SELECT v.id, v.body, v.citations, v.human_edited, p.id FROM knowledge_pages p '
+                              'JOIN page_versions v ON v.page_id=p.id WHERE p.topic=? ORDER BY v.id DESC LIMIT 1',
+                              (topic,)).fetchone()
+
+
+def propose(connection, analysis_id, version_id, result):
+    topic = result.get('topic') or 'General knowledge'
+    body = result.get('page_change') or '\n'.join(c['text'] for c in result['claims']) or result['brief_summary']
+    if not isinstance(topic, str) or not topic.strip() or len(topic) > 160:
+        raise ValueError('Topic must be 1–160 characters.')
+    if not isinstance(body, str) or not body.strip() or len(body) > 12000:
+        raise ValueError('Page change must be 1–12000 characters.')
+    evidence = []
+    findings = []
+    for claim in result['claims']:
+        passage = connection.execute('SELECT id, text FROM passages WHERE version_id=? AND ordinal=?',
+                                     (version_id, claim['passage_id'])).fetchone()
+        evidence.append({'text': claim['text'], 'version': version_id,
+                         'passage': passage[0] if passage else None})
+        if not passage:
+            findings.append('Missing passage: claim cannot be published with supported evidence.')
+        elif claim['text'].strip().rstrip('.') not in passage[1]:
+            findings.append('Possible mismatched passage: wording differs; compare claim with retained passage.')
+    before = current(connection, topic.strip())
+    if before:
+        findings.append('Possible conflicting claims: compare prior evidence with this source; both will be retained.')
+        if before[3]:
+            findings.append('Threatened human edits: prior human correction is protected and will be retained.')
+    if connection.execute('SELECT COUNT(*) FROM source_versions WHERE item_id=(SELECT item_id FROM source_versions WHERE id=?)',
+                          (version_id,)).fetchone()[0] > 1:
+        findings.append('Revised source: earlier source versions remain retained; compare the changed evidence.')
+    findings.append('Mechanical evidence check only. Semantic support and source truth require owner review.')
+    connection.execute('INSERT OR IGNORE INTO proposals (analysis_id,topic,body,base_version,claims,findings) VALUES (?,?,?,?,?,?)',
+                       (analysis_id, topic.strip(), body, before[0] if before else None,
+                        json.dumps(evidence), json.dumps(findings)))
+
+
+def decide(connection, proposal_id, fields):
+    row = connection.execute('SELECT topic,body,claims,findings,status,base_version FROM proposals WHERE id=?', (proposal_id,)).fetchone()
+    if not row:
+        raise ValueError('Proposal not found.')
+    topic, body, citations, findings, status, base = row
+    decision = fields.get('decision', '')
+    if decision not in ('accept', 'correct', 'reject', 'defer'):
+        raise ValueError('Choose accept, correct, reject, or defer.')
+    if status in ('accept', 'correct', 'reject'):
+        raise ValueError('This proposal already has a final decision.')
+    corrected_citations = json.loads(citations)
+    if decision == 'correct':
+        topic = fields.get('topic', topic).strip()
+        body = fields.get('body', body).strip()
+        corrected_citations = [dict(c, text=fields.get(f'claim_{i}', c['text']).strip())
+                               for i, c in enumerate(corrected_citations)
+                               if fields.get(f'claim_{i}', c['text']).strip()]
+        if any(len(c['text']) > 12000 for c in corrected_citations):
+            raise ValueError('Corrected claim is too long.')
+    if not topic or len(topic) > 160 or not body or len(body) > 12000:
+        raise ValueError('Enter a topic (up to 160 characters) and change (up to 12000).')
+    before = current(connection, topic)
+    observed = json.loads(findings)
+    if (before[0] if before else None) != base:
+        observed.append('Page changed since proposal: prior versions and human edits will be retained.')
+    if decision in ('accept', 'correct'):
+        if any(c['passage'] is None for c in corrected_citations):
+            raise ValueError('Missing passage: reject or defer this proposal; unsupported claims cannot be published.')
+        if len(observed) > 1 and fields.get('acknowledge') != 'yes':
+            raise ValueError('Read the verifier findings and acknowledge the evidence concerns before publishing.')
+        connection.execute('INSERT OR IGNORE INTO knowledge_pages (topic) VALUES (?)', (topic,))
+        page_id = connection.execute('SELECT id FROM knowledge_pages WHERE topic=?', (topic,)).fetchone()[0]
+        all_citations = (json.loads(before[2]) if before else []) + corrected_citations
+        connection.execute('INSERT INTO page_versions (page_id,body,citations,human_edited,proposal_id,created_at) VALUES (?,?,?,?,?,?)',
+                           (page_id, (before[1] + '\n\n' if before else '') + ('Owner correction:\n' if decision == 'correct' else '') + body, json.dumps(all_citations),
+                            decision == 'correct' or bool(before and before[3]), proposal_id, datetime.now(timezone.utc).isoformat()))
+    connection.execute('INSERT INTO review_decisions (proposal_id,decision,topic,body,findings,citations,created_at) VALUES (?,?,?,?,?,?,?)',
+                       (proposal_id, decision, topic, body, json.dumps(observed), json.dumps(corrected_citations), datetime.now(timezone.utc).isoformat()))
+    connection.execute('UPDATE proposals SET status=? WHERE id=?', (decision, proposal_id))
+    return '/proposals/' + str(proposal_id)
+
+
+def render(connection, path):
+    esc = html.escape
+    parts = path.strip('/').split('/')
+    if path == '/review':
+        rows = connection.execute('SELECT id,topic,status FROM proposals ORDER BY id DESC').fetchall()
+        return '<h2>Review proposals</h2>' + ''.join(f'<p><a href="/proposals/{pid}">{esc(topic)}</a> · {esc(status)}</p>' for pid, topic, status in rows)
+    if len(parts) == 2 and parts[0] == 'sources' and parts[1].isdigit():
+        version_id = int(parts[1])
+        row = connection.execute('SELECT v.title,i.original_url,v.item_id FROM source_versions v JOIN source_items i ON i.id=v.item_id WHERE v.id=?', (version_id,)).fetchone()
+        if not row:
+            return None
+        versions = connection.execute('SELECT id FROM source_versions WHERE item_id=? ORDER BY id', (row[2],)).fetchall()
+        passages = connection.execute('SELECT id,text FROM passages WHERE version_id=? ORDER BY ordinal', (version_id,)).fetchall()
+        return (f'<h2>Source version #{version_id}: {esc(row[0])}</h2><a href="{esc(row[1], quote=True)}">Original source</a><h3>Source versions</h3>' +
+                ''.join(f'<a href="/sources/{v[0]}">Version #{v[0]}</a> ' for v in versions) +
+                ''.join(f'<p id="passage-{pid}">{esc(text)}</p>' for pid, text in passages))
+    if len(parts) in (2, 4) and parts[0] == 'pages' and parts[1].isdigit():
+        page_id = int(parts[1])
+        if len(parts) == 4 and (parts[2] != 'versions' or not parts[3].isdigit()):
+            return None
+        rows = connection.execute('SELECT v.id,v.body,v.citations,p.topic FROM page_versions v JOIN knowledge_pages p ON p.id=v.page_id WHERE p.id=? ORDER BY v.id DESC', (page_id,)).fetchall()
+        version = next((r for r in rows if len(parts) == 2 or r[0] == int(parts[3])), None)
+        if not version:
+            return None
+        body = f'<h2>{esc(version[3])}</h2><p>Page version #{version[0]}</p><pre>{esc(version[1])}</pre><h3>Cited claims</h3>'
+        for c in json.loads(version[2]):
+            body += f'<p>{esc(c["text"])} · <a href="/sources/{c["version"]}#passage-{c["passage"]}">Source version #{c["version"]}, passage #{c["passage"]}</a></p>'
+        return body + '<h3>Previous versions</h3>' + ''.join(f'<a href="/pages/{page_id}/versions/{v[0]}">Version #{v[0]}</a> ' for v in rows)
+    if len(parts) == 2 and parts[0] == 'proposals' and parts[1].isdigit():
+        pid = int(parts[1])
+        row = connection.execute('SELECT topic,body,claims,findings,status,analysis_id,base_version FROM proposals WHERE id=?', (pid,)).fetchone()
+        if not row:
+            return None
+        topic, draft, citations, findings, status, aid, base = row
+        before = current(connection, topic)
+        checks = json.loads(findings)
+        if (before[0] if before else None) != base:
+            checks.append('Page changed since proposal: inspect current evidence and protected human edits before publishing.')
+        base_row = connection.execute('SELECT body FROM page_versions WHERE id=?', (base,)).fetchone()
+        old = base_row[0] if base_row else ''
+        diff = '\n'.join(difflib.unified_diff(old.splitlines(), (old + '\n\n' + draft).strip().splitlines(), fromfile='Published page', tofile='Proposed page', lineterm=''))
+        item = connection.execute('SELECT v.item_id FROM analyses a JOIN source_versions v ON v.id=a.version_id WHERE a.id=?', (aid,)).fetchone()[0]
+        body = f'<p><a href="/items/{item}">Source item, summaries and takeaways</a></p><h2>Topic proposal: {esc(topic)}</h2><p>Status: {esc(status)}</p><h3>Proposed diff</h3><pre>{esc(diff)}</pre><h3>Verifier findings</h3>'
+        body += ''.join(f'<p>{esc(f)}</p>' for f in checks)
+        body += '<h3>Cited claims</h3>'
+        for c in json.loads(citations):
+            body += f'<p>{esc(c["text"])} · <a href="/sources/{c["version"]}#passage-{c["passage"]}">Source version #{c["version"]}, passage #{c["passage"]}</a></p>'
+        for c in json.loads(citations):
+            passage = connection.execute('SELECT text FROM passages WHERE id=? AND version_id=?', (c['passage'], c['version'])).fetchone()
+            body += '<blockquote>' + esc(passage[0] if passage else 'Missing retained passage') + '</blockquote>'
+        if before:
+            body += '<h3>Current page and prior evidence</h3>' + f'<pre>{esc(before[1])}</pre>'
+            for c in json.loads(before[2]):
+                body += f'<p>{esc(c["text"])} · <a href="/sources/{c["version"]}#passage-{c["passage"]}">Prior source version #{c["version"]}</a></p>'
+        correction_inputs = ''.join(f'<label>Claim {i + 1} (correct wording; clear to omit)<textarea name="claim_{i}" maxlength="12000">{esc(c["text"])}</textarea></label>' for i,c in enumerate(json.loads(citations)))
+        body += (f'<form method="post" action="/proposals/{pid}/review"><label>Topic (for correction)<input name="topic" maxlength="160" value="{esc(topic, quote=True)}"></label>'
+                 f'<label>Change (for correction; appended to preserve earlier evidence)<textarea name="body" maxlength="12000">{esc(draft)}</textarea></label>'
+                 + correction_inputs + '<label><input type="checkbox" name="acknowledge" value="yes">I reviewed the evidence concerns and prior human edits.</label>' +
+                 ''.join(f'<button name="decision" value="{d}">{d.capitalize()}</button>' for d in ('accept', 'correct', 'reject', 'defer')) + '</form>')
+        decisions = connection.execute('SELECT decision,topic,body,findings,citations,created_at FROM review_decisions WHERE proposal_id=? ORDER BY id', (pid,)).fetchall()
+        for d, t, b, fs, cs, at in decisions:
+            body += f'<h3>Reviewed example: {esc(d)}</h3><p>{esc(at)} · {esc(t)}</p><pre>{esc(b)}</pre><p>{esc(fs)}</p><p>Reviewed citations: {esc(cs)}</p>'
+        if before:
+            body += f'<p><a href="/pages/{before[4]}">Published page</a></p>'
+        return body
+    return None
