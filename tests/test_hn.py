@@ -101,3 +101,39 @@ class HackerNewsFlowTest(CaptureFlowTest):
         self.assertIn('item?id=102', item)
         self.assertEqual(self.request('/items/2')[0], 404)
         self.assertIn('0 waiting jobs', self.request('/')[1])
+
+    def test_invalid_or_non_public_linked_url_is_skipped_without_aborting_batch(self):
+        from holocron import hn
+        self.assertEqual(self.register_hn(limit='5')[0], 200)
+        stories = {
+            201: {'id': 201, 'type': 'story', 'title': 'Security valid one', 'url': 'https://publisher.example/valid-1'},
+            202: {'id': 202, 'type': 'story', 'title': 'Local link', 'url': 'http://127.0.0.1:8080/internal'},
+            203: {'id': 203, 'type': 'story', 'title': 'Bad scheme', 'url': 'javascript:alert(1)'},
+            204: {'id': 204, 'type': 'story', 'title': 'Ask HN: Security checklist', 'text': 'HN discussion only'},
+            205: {'id': 205, 'type': 'story', 'title': 'Security valid two', 'url': 'https://publisher.example/valid-2'},
+            206: {'id': 206, 'type': 'story', 'title': 'Beyond bound', 'url': 'https://publisher.example/beyond'},
+        }
+        fetched = []
+        def api(url):
+            fetched.append(url)
+            if url.endswith('/newstories.json'):
+                return [201, 202, 203, 204, 205, 206]
+            return stories[int(url.rsplit('/', 1)[1].split('.')[0])]
+        self.assertEqual(hn.poll_next(self.database, fetcher=api), 'polled')
+        self.assertEqual(len(fetched), 6)
+        self.assertNotIn('206', str(fetched))
+        self.stop_server()
+        self.start_server()
+        sources = self.request('/sources')[1]
+        self.assertIn('Cursor: [201, 202, 203, 204, 205]', sources)
+        self.assertIn('https://publisher.example/valid-1', self.request('/items/1')[1])
+        self.assertIn('item?id=201', self.request('/items/1')[1])
+        self.assertIn('https://news.ycombinator.com/item?id=204', self.request('/items/2')[1])
+        self.assertIn('HN discussion only', self.request('/items/2')[1])
+        self.assertIn('https://publisher.example/valid-2', self.request('/items/3')[1])
+        self.assertIn('item?id=205', self.request('/items/3')[1])
+        self.assertEqual(self.request('/items/4')[0], 404)
+        inbox = self.request('/')[1]
+        self.assertIn('0 waiting jobs', inbox)
+        self.assertNotIn('127.0.0.1', inbox)
+        self.assertNotIn('javascript:', inbox)

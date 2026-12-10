@@ -102,7 +102,12 @@ def poll_next(database, fetcher=fetch_json, *, now=None):
                 continue
             story_url = f'https://news.ycombinator.com/item?id={native_id}'
             linked = story.get('url') or None
-            target = canonical_url(linked or story_url)
+            if linked is not None and not isinstance(linked, str):
+                continue
+            try:
+                target = canonical_url(linked or story_url)
+            except ValueError:
+                continue
             title = html.unescape(str(story.get('title', '')))[:2000]
             context = str(story.get('text', ''))[:4000]
             published = datetime.fromtimestamp(story['time'], timezone.utc).isoformat() if 'time' in story else None
