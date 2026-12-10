@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
-from . import review, discovery
+from . import review, discovery, kev
 
 
 SCHEMA = """
@@ -128,7 +128,7 @@ def initialize(database):
     database.parent.mkdir(parents=True, exist_ok=True)
     with connect(database) as connection:
         connection.execute("PRAGMA journal_mode = WAL")
-        connection.executescript(SCHEMA + review.SCHEMA + discovery.SCHEMA)
+        connection.executescript(SCHEMA + review.SCHEMA + discovery.SCHEMA + kev.SCHEMA)
         review_columns = {row[1] for row in connection.execute("PRAGMA table_info(review_decisions)")}
         if "citations" not in review_columns:
             connection.execute("ALTER TABLE review_decisions ADD COLUMN citations TEXT NOT NULL DEFAULT '[]'")
@@ -245,6 +245,9 @@ class CaptureHandler(BaseHTTPRequestHandler):
             return
         with connect(self.server.database) as connection:
             review_body = discovery.render(connection, self.path)
+            kev_body = kev.render(connection, self.path)
+            if kev_body is not None:
+                review_body = (review_body or "") + kev_body
             if review_body is None:
                 review_body = review.render(connection, self.path)
         if review_body is not None:
@@ -315,6 +318,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     f'<h3>Capture history</h3><ol>{events}</ol>')
             with connect(self.server.database) as connection:
                 body += discovery.item_metadata(connection, item_id)
+                body += kev.item_metadata(connection, item_id)
             if version:
                 body += (f'<h3>Retained source version #{version[0]}</h3><p>{html.escape(version[1])} · '
                          f'{html.escape(version[2])} · Observed {html.escape(version[3])}</p>')
@@ -349,7 +353,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
         review_post = self.path.startswith("/proposals/") and self.path.endswith("/review") and self.path.split("/")[2].isdigit()
         refresh_post = self.path.startswith("/items/") and self.path.endswith("/refresh") and self.path.split("/")[2].isdigit()
         promote_post = re.fullmatch(r"/items/(\d+)/promote", self.path)
-        if self.path != "/capture" and not review_post and not refresh_post and not control and self.path != "/sources/register" and not promote_post:
+        if self.path != "/capture" and not review_post and not refresh_post and not control and self.path not in ("/sources/register", "/sources/kev/register") and not promote_post:
             self.respond(404, page("Not found", "<p>Page not found.</p>"))
             return
         origin = self.headers.get("Origin")
@@ -366,7 +370,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 raise ValueError("Form is too large.")
             fields = parse_qs(self.rfile.read(size).decode("utf-8"), keep_blank_values=True, strict_parsing=True)
             with connect(self.server.database) as connection:
-                location = discovery.post(connection, self.path, fields)
+                location = discovery.post(connection, self.path, fields) or kev.post(connection, self.path, fields)
             if location:
                 self.respond(303, "", {"Location": location})
                 return
@@ -380,7 +384,8 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         raise ValueError("Discovered source item not found.")
                     now = datetime.now(timezone.utc).isoformat()
                     connection.execute("INSERT OR IGNORE INTO jobs (item_id,created_at) VALUES (?,?)", (item_id,now))
-                    connection.execute("UPDATE source_items SET status='waiting' WHERE id=? AND status='discovered'", (item_id,))
+                    connection.execute("UPDATE jobs SET status='waiting' WHERE item_id=? AND status='proposed' AND EXISTS (SELECT 1 FROM source_versions v WHERE v.item_id=? AND v.extraction_version='cisa-kev-json-v1' AND NOT EXISTS (SELECT 1 FROM analyses a WHERE a.version_id=v.id))", (item_id,item_id))
+                    connection.execute("UPDATE source_items SET status='waiting' WHERE id=? AND EXISTS (SELECT 1 FROM jobs WHERE item_id=? AND status='waiting')", (item_id,item_id))
                 self.respond(303, "", {"Location": f"/items/{item_id}"})
                 return
             if control:
