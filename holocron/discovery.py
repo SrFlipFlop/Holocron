@@ -1,6 +1,5 @@
 """Metadata-only discovery, independent of the inference worker."""
 import html
-import re
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS discovery_sources (
@@ -179,7 +178,7 @@ def poll_next(database, fetcher=fetch_feed, *, now=None):
     stamp, token = now.isoformat(), uuid.uuid4().hex
     with connect(database) as connection:
         connection.execute('BEGIN IMMEDIATE')
-        source = connection.execute('SELECT id,url,interval,etag,last_modified,failures FROM discovery_sources WHERE next_poll<=? AND (lease_until IS NULL OR lease_until<=?) ORDER BY next_poll,id LIMIT 1', (stamp, stamp)).fetchone()
+        source = connection.execute("SELECT id,url,interval,etag,last_modified,failures FROM discovery_sources WHERE kind='feed' AND next_poll<=? AND (lease_until IS NULL OR lease_until<=?) ORDER BY next_poll,id LIMIT 1", (stamp, stamp)).fetchone()
         if not source:
             return 'idle'
         source_id, url, interval, etag, modified, failures = source
@@ -201,8 +200,8 @@ def poll_next(database, fetcher=fetch_feed, *, now=None):
                 return 'superseded'
             ingest(connection, source_id, entries, stamp)
             cursor = json.dumps([entry['native_id'] for entry in entries]) if status == 200 else None
-            connection.execute('UPDATE discovery_sources SET last_success=?, next_poll=?, etag=COALESCE(?,etag),last_modified=COALESCE(?,last_modified),cursor=COALESCE(?,cursor),failures=0,last_error=NULL,lease_until=NULL,claim_token=NULL WHERE id=?',
-                               (stamp, (now + timedelta(seconds=interval)).isoformat(), response_headers.get('ETag'), response_headers.get('Last-Modified'), cursor, source_id))
+            connection.execute('UPDATE discovery_sources SET last_success=?, next_poll=?, etag=?,last_modified=?,cursor=COALESCE(?,cursor),failures=0,last_error=NULL,lease_until=NULL,claim_token=NULL WHERE id=?',
+                               (stamp, (now + timedelta(seconds=interval)).isoformat(), response_headers.get('ETag', etag if status == 304 else None), response_headers.get('Last-Modified', modified if status == 304 else None), cursor, source_id))
         return 'not modified' if status == 304 else 'polled'
     except Exception as error:
         retry_at = now + timedelta(seconds=max(interval, min(86400, 900 * 2 ** min(failures, 7))))

@@ -96,3 +96,32 @@ class DiscoveryFlowTest(CaptureFlowTest):
         self.assertIn('Known URL; additional provenance', self.request('/items/2')[1])
         self.assertEqual(self.request('/items/2')[1].count('Publisher feed:'), 2)
         self.assertIn('0 waiting jobs', inbox)
+
+    def test_feed_failures_retain_cursor_and_retry_after_then_clear_obsolete_validators(self):
+        from datetime import datetime, timedelta, timezone
+        from holocron.discovery import poll_next
+        self.register()
+        now = datetime.now(timezone.utc)
+        rss = b'<rss><channel><item><guid>safe</guid><link>https://publisher.example/safe</link><title>Security safe</title></item></channel></rss>'
+        poll_next(self.database, lambda *_: (200, {'ETag': '"old"'}, rss), now=now)
+        self.assertEqual(poll_next(self.database, lambda *_: (429, {'Retry-After': '7200'}, b''), now=now+timedelta(hours=1)), 'retry scheduled')
+        self.stop_server()
+        self.start_server()
+        sources = self.request('/sources')[1]
+        self.assertIn('safe', sources)
+        self.assertIn('429', sources)
+        self.assertEqual(poll_next(self.database, lambda *_: self.fail('Respect Retry-After'), now=now+timedelta(hours=2)), 'idle')
+        too_many = b'<rss><channel>' + b'<item><guid>x</guid><link>https://publisher.example/x</link></item>' * 501 + b'</channel></rss>'
+        self.assertEqual(poll_next(self.database, lambda *_: (200, {'ETag': '"bad"'}, too_many), now=now+timedelta(hours=3)), 'retry scheduled')
+        self.assertEqual(self.request('/items/2')[0], 404)
+        self.assertIn('500 entries', self.request('/sources')[1])
+        def recover(url, headers):
+            self.assertEqual(headers['If-None-Match'], '"old"')
+            return 200, {}, rss
+        self.assertEqual(poll_next(self.database, recover, now=now+timedelta(hours=4)), 'polled')
+        def later(url, headers):
+            self.assertNotIn('If-None-Match', headers)
+            return 200, {}, rss
+        self.assertEqual(poll_next(self.database, later, now=now+timedelta(hours=5)), 'polled')
+        self.assertIn('Error: none', self.request('/sources')[1])
+        self.assertEqual(self.request('/items/2')[0], 404)

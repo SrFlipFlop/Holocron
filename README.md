@@ -55,3 +55,23 @@ Open the captured item again. It shows the retained source version, brief and de
 For the first live trial, record the chosen publisher and URL, the model and plan limits observed in ChatGPT Settings → Usage, whether each summary and claim faithfully represents its cited passage, and whether the result was useful. The deterministic fixture test in the [verification guide](docs/agents/verification.md) needs no account or external source.
 
 After processing, open **Review proposal** on the source item. Inspect the cited change and verifier findings, then accept, correct, reject, or defer. Corrections can change the topic and claim wording; earlier source evidence and human contributions remain retained. **Check source revision** queues a new fetch without replacing the earlier source version. See the [review verification path](docs/agents/verification.md#review-a-knowledge-page-proposal) for the full workflow and checker limitations.
+
+### Discover an approved publisher feed
+
+Open **Sources** from the private inbox. Register an actual publisher RSS 2.0 or Atom feed URL, its terms URL, a polling interval (15 minutes to seven days), and optional comma-separated relevance keywords. Check the approval box after reviewing the publisher's terms and polling rules. The source retains its owner, public/no-auth access method, validators, last success, cursor and next eligible poll. Only metadata is retained during discovery; feed content is never sent to inference automatically.
+
+Run one bounded discovery tick against the same database:
+
+```bash
+python3 -m holocron.discovery --database data/holocron.sqlite3
+```
+
+For continuous discovery, schedule that command every 15 minutes with the host's scheduler, using absolute paths and the repository as its working directory. For example, replace the paths in this crontab entry:
+
+```cron
+*/15 * * * * cd /absolute/path/to/Holocron && /absolute/path/to/python3 -m holocron.discovery --database /absolute/path/to/Holocron/data/holocron.sqlite3 >> /absolute/path/to/Holocron/data/discovery.log 2>&1
+```
+
+Each invocation polls at most one due source, with a five-minute durable lease, a 20-second HTTP timeout, a 2 MB response limit and at most 500 entries. Replays deduplicate native IDs and article URLs, retain provenance from distinct feed events, and update metadata for edited native records. A successful response saves all entries and its validators/cursor atomically; failures retain the previous cursor and back off, honoring a longer `Retry-After`. A stopped invocation becomes eligible again when its lease expires. Missed polls recover entries still present in the publisher's bounded feed; entries already removed upstream cannot be recovered from RSS alone. Oversized or invalid feeds show an error on Sources and retain the prior cursor instead of silently truncating entries.
+
+Open a discovered source item to see its title, excerpt, publisher/author, native ID, publication/update timestamps, relevance keyword reason and URL novelty. These are simple metadata heuristics for owner selection, not model judgments. **Promote for analysis** queues one job through the existing analysis and review path. The discovery event retains publisher provenance; manual captures continue to receive worker priority. Full article fetching still requires the separate `HOLOCRON_ALLOWED_HOSTS` permission and publisher access checks described above.
