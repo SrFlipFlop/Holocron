@@ -15,6 +15,11 @@ from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS provider_pause (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    reason TEXT NOT NULL,
+    retry_at TEXT
+);
 CREATE TABLE IF NOT EXISTS source_items (
     id INTEGER PRIMARY KEY,
     canonical_url TEXT NOT NULL UNIQUE,
@@ -204,12 +209,15 @@ class CaptureHandler(BaseHTTPRequestHandler):
             return
         if self.path == "/backlog":
             with connect(self.server.database) as connection:
+                pause = connection.execute("SELECT reason, retry_at FROM provider_pause WHERE id = 1").fetchone()
                 jobs = connection.execute(
                     "SELECT j.id, j.item_id, i.original_url, j.status, j.created_at, j.attempts, "
                     "j.retry_at, j.last_error, j.priority, j.lease_until FROM jobs j "
                     "JOIN source_items i ON i.id = j.item_id ORDER BY j.priority DESC, j.id"
                 ).fetchall()
             body = '<p><a href="/">← Inbox</a></p><p>Oldest jobs appear first within each priority.</p>'
+            if pause:
+                body += f'<p>Provider pause: {html.escape(pause[0])} · Next eligible: {html.escape(pause[1] or "owner retry required")}</p>'
             for jid, iid, url, status, created, attempts, retry, error, priority, lease in jobs:
                 reason = error or ('Worker has not claimed this job' if not attempts else 'No pause recorded')
                 body += (f'<article><h2><a href="/items/{iid}">{html.escape(url)}</a></h2>'
@@ -346,6 +354,8 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     if action == "priority":
                         connection.execute("UPDATE jobs SET priority = ? WHERE id = ?", (priority, job_id))
                     elif job[1] not in ("running", "proposed"):
+                        # Unknown reset/auth pauses require an explicit owner retry; a known reset cannot be bypassed.
+                        connection.execute("DELETE FROM provider_pause WHERE retry_at IS NULL")
                         connection.execute("UPDATE jobs SET status = 'waiting', retry_at = NULL WHERE id = ?", (job_id,))
                         connection.execute("UPDATE source_items SET status = 'waiting' WHERE id = ?", (job[0],))
                 self.respond(303, "", {"Location": "/backlog"})

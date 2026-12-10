@@ -1,5 +1,7 @@
 """Owner actions followed by durable backlog and source read-back."""
 import unittest
+from urllib.error import HTTPError
+from email.message import Message
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 from unittest.mock import patch
@@ -32,6 +34,31 @@ class BacklogFlowTest(unittest.TestCase):
         self.start_server()
         self.assertIn('Priority: 9', self.request('/backlog')[1])
         self.assertIn('Keep this', self.request('/items/1')[1])
+
+    def test_observed_provider_reset_survives_restart_and_resumes_once(self):
+        self.request('/capture', data={'url': 'https://example.com/quota', 'note': 'Never discard'})
+        headers = Message()
+        headers['Retry-After'] = '60'
+        now = datetime(2026, 12, 10, 10, 0, tzinfo=timezone.utc)
+        with patch('holocron.worker.datetime') as clock:
+            clock.now.return_value = now
+            with self.assertRaises(HTTPError):
+                process_next(self.database, lambda _: SOURCE,
+                             lambda _: (_ for _ in ()).throw(HTTPError('https://provider.test', 429, 'Limit', headers, None)))
+            self.stop_server()
+            self.start_server()
+            backlog = self.request('/backlog')[1]
+            self.assertIn('2026-12-10T10:01:00+00:00', backlog)
+            self.assertIn('Attempts: 1', backlog)
+            self.assertIn('provider', backlog.lower())
+            self.assertEqual(process_next(self.database, lambda _: SOURCE, lambda _: RESULT), 'idle')
+            clock.now.return_value = now + timedelta(seconds=61)
+            self.assertEqual(process_next(self.database, lambda _: SOURCE, lambda _: RESULT), 'proposed')
+            self.assertEqual(process_next(self.database, lambda _: SOURCE, lambda _: RESULT), 'idle')
+        page = self.request('/items/1')[1]
+        self.assertIn('Never discard', page)
+        self.assertEqual(page.count('One committed report.'), 1)
+        self.assertIn('Attempts: 2', self.request('/backlog')[1])
 
 
 if __name__ == '__main__':
