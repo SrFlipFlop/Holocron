@@ -62,3 +62,85 @@ inference attempt and is outside this completed one-attempt trial.
 Validation for this evidence-only change: inspected actual authenticated HTTP
 read-back and durable rows, checked Markdown links and `git diff --check`.
 No product changes or full-suite rerun.
+
+
+## Attempt 2: separately authorized follow-up after the contract fix
+
+This entry preserves attempt 1 above as the historical failure. The owner then
+separately authorized one follow-up after the tested schema/prompt correction
+([diagnosis](live-contract-diagnosis-2026-12-10.md)). **Attempt 2 succeeded in
+creating a reviewable draft; source fidelity and usefulness remain owner
+judgments.** No further inference was run.
+
+| Evidence | Follow-up observation |
+| --- | --- |
+| Date and code | 2026-12-10, worker started `15:49:35.812867 UTC`, completed/read back around `15:49:53–54 UTC`; code `cb1b399a16f73bb05d04e3ca8260fb372b19febf`. |
+| Preflight and retry route | Read-only checks confirmed exactly one prior job attempt, item 1 at the original SQLite URL, no analyses/proposals, one retained version and no refresh request. Authenticated `POST /jobs/1/retry` returned 303 to `/backlog`, then 200. No direct state writes, recapture or new source fetch. |
+| Provider/model/schema | One official worker invocation, `--provider chatgpt --model gpt-6.2-sol`, same application-handled credentials and DB as attempt 1. Public Responses API accepted the strict `holocron_analysis` JSON-schema request; response completed and local validation passed. Worker exit 0, stdout `proposed`. |
+| Durable result | Job 1 now has exactly **2 total attempts**, state `proposed`, no last error/retry time/lease; analysis 1, prompt `analysis-v3`, model `gpt-6.2-sol`; proposal 1, topic `SQLite Database File Format`, status `pending`. Four takeaways and eight cited claims persisted. |
+| Source identity | Same item 1/version 1, `html-v1`, 48 passages, observation time and fingerprints recorded above. Prepared evidence was reused; no replacement version or capture was created. |
+| Restart/read-back | New server instance, same DB: authenticated HTTP 200 on `/`, `/items/1`, `/backlog`, `/review`, `/search`, `/sources/1`, `/proposals/1`. Both summary texts, all four takeaways and eight claims were checked in returned item/proposal HTML; each citation target exists in source-version HTML. Unauthenticated `/` returned 401. |
+| Verifier findings | Eight “Possible mismatched passage: wording differs; compare claim with retained passage.” findings, plus “Uncited draft prose is excluded from publication. Only retained claims publish; explicit owner text is labeled separately.” and “Mechanical evidence check only. Semantic support and source truth require owner review.” No missing passages. |
+| Usage/reset signals | None observed; shared/app allowance, extra-credit setting and reset times remain pending owner confirmation. Provider-pause table empty. No quota conclusions drawn. |
+| Review/publication | No accept, correct, reject or defer action. Proposal remains pending; zero knowledge pages and page versions. Search has nothing published to return. Owner must decide fidelity/usefulness and the review outcome. |
+
+### Actual model summaries
+
+Brief:
+
+> An SQLite database is a single file in steady state. Its cross-platform format and SQLite 3’s backward compatibility make it suitable as an application file format and for long-term preservation.
+
+Detailed:
+
+> An SQLite database file can be copied between machines with different architectures, including 32-bit and 64-bit systems and systems with different byte orders (passages 19–28). All SQLite 3 releases can read and write files created by SQLite 3.0.0, released on June 18, 2004, and the developers commit to preserving backward compatibility in future SQLite 3 releases. Forward compatibility is less certain: older releases can usually, but not always, read and write files created by newer releases (passages 29–38). SQLite’s documentation recommends the format for application files and notes that the U.S. Library of Congress lists it as a recommended format for long-term preservation of digital content (passages 39–45). Transactions can create temporary journal files, which are not part of the steady-state database (passages 47–48).
+
+### Actual model takeaways
+
+| Kind | Text |
+| --- | --- |
+| claim | SQLite’s single-file description applies to the steady-state database; transaction control can create temporary journal files. |
+| claim | SQLite database files can move between machines with different word sizes and byte orders. |
+| claim | SQLite 3’s backward compatibility commitment does not imply full forward compatibility with older releases. |
+| application | Consider SQLite when choosing a portable application file format, and verify compatibility if older SQLite releases must open files written by newer ones. |
+
+### Actual model claims and provisional evidence check
+
+All citations point to retained source version 1. Passage IDs equal ordinals in
+this DB. `supported=1` records passage existence, not semantic verification.
+The assessment below is the agent’s provisional comparison; owner judgment is
+pending. Most claims need neighboring fragments to support their full wording.
+
+| Claim | Actual wording | Saved citation | Provisional assessment |
+| --- | --- | --- | --- |
+| 1 | An SQLite database is stored as a single disk file, apart from temporary transaction files. | `/sources/1#passage-19` | Cited passage states the single-file claim; the transaction-file qualification requires additional passages 47–48. |
+| 2 | The SQLite database file format is cross-platform. | `/sources/1#passage-20` | Cited passage supports the cross-platform paraphrase. |
+| 3 | SQLite database files are portable across 32-bit and 64-bit machines and between big-endian and little-endian architectures. | `/sources/1#passage-24` | Cited passage supports word sizes; byte-order wording requires additional passages 25–28. |
+| 4 | All SQLite 3 releases can read and write database files created by SQLite 3.0.0. | `/sources/1#passage-30` | Cited passage begins the statement; the SQLite 3.0.0 qualification requires passage 31, with date in 32. |
+| 5 | SQLite’s developers promise to maintain database file format backward compatibility in future SQLite 3 releases. | `/sources/1#passage-33` | Cited passage begins the promise; its future-SQLite-3 scope requires passage 34. |
+| 6 | SQLite is usually, but not completely, forward compatible. | `/sources/1#passage-37` | Cited passage is truncated; passage 38 completes it, and passages 35–36 define forwards compatibility. |
+| 7 | The U.S. Library of Congress lists SQLite as a recommended storage format for long-term preservation of digital content. | `/sources/1#passage-43` | Cited passage begins the publisher’s reported recommendation; passages 44–45 complete it. No independent Library of Congress verification. |
+| 8 | Temporary journal files are created for transaction control and are not part of the steady-state database. | `/sources/1#passage-47` | Cited passage supports temporary journals for transaction control; the steady-state qualification requires passage 48. |
+
+The summaries preserve the source’s distinction between backward and incomplete
+forward compatibility and its temporary-journal qualification. The application
+suggestion is labeled `application`. At the source-version level, the output
+appears consistent with the retained text; individual citation anchors often
+provide only part of the support. Owner review should address those incomplete
+anchors and publisher attribution before publication. This trial establishes
+successful authenticated analysis and durable draft read-back, not usefulness.
+
+### Actual proposal draft and owner action
+
+Proposal `/proposals/1`, topic **SQLite Database File Format**:
+
+> Document that SQLite stores its steady-state database in one portable file, while transactions can create temporary journal files (passages 19–28, 47–48). Distinguish SQLite 3’s backward compatibility commitment from its incomplete forward compatibility (passages 29–38), and note the format’s use for application files and its Library of Congress recommendation for long-term preservation (passages 39–45).
+
+Use the owner inspection command above with the same DB, then open
+`http://127.0.0.1:8765/proposals/1`. Judge the summaries, usefulness, claim wording
+and retained evidence before choosing a review action. No third attempt is
+part of this authorization.
+
+Evidence-only checks: all eight saved citation targets exist in restarted HTTP
+source read-back; all summary/takeaway/claim texts match the HTTP read-back;
+local documentation link resolves and `git diff --check` passes. No full-suite
+rerun or product-code changes for this report.
