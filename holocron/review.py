@@ -149,8 +149,12 @@ def render(connection, path):
         version = next((r for r in rows if len(parts) == 2 or r[0] == int(parts[3])), None)
         if not version:
             return None
-        body = f'<h2>{esc(version[3])}</h2><p>Page version #{version[0]}</p><pre>{esc(version[1])}</pre><h3>Cited claims</h3>'
-        for c in json.loads(version[2]):
+        citations = json.loads(version[2])
+        evidence_state = ('Retained citations are available for inspection. Semantic support has not been verified; '
+                          'citations do not establish source truth or support every sentence in this page.' if citations else
+                          'Insufficient evidence: No retained citations. Treat this page as an owner contribution, not a verified source claim.')
+        body = f'<h2>{esc(version[3])}</h2><p>Page version #{version[0]}</p><p><strong>{evidence_state}</strong></p><pre>{esc(version[1])}</pre><h3>Cited claims</h3>'
+        for c in citations:
             body += f'<p>{esc(c["text"])} · <a href="/sources/{c["version"]}#passage-{c["passage"]}">Source version #{c["version"]}, passage #{c["passage"]}</a></p>'
         return body + '<h3>Previous versions</h3>' + ''.join(f'<a href="/pages/{page_id}/versions/{v[0]}">Version #{v[0]}</a> ' for v in rows)
     if len(parts) == 2 and parts[0] == 'proposals' and parts[1].isdigit():

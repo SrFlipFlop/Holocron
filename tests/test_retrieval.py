@@ -38,3 +38,24 @@ class RetrievalFlowTest(unittest.TestCase):
         prior = self.request('/pages/1/versions/1')[1]
         self.assertIn('Versions 1.0–1.4', prior)
         self.assertNotIn('Owner correction: investigate', prior)
+        self.assertIn('No published pages found', self.request('/search?q=unrelated')[1])
+
+    def test_owner_contribution_without_citations_is_visibly_insufficient_after_restart(self):
+        self.propose(claim='Versions 1.0–1.5 are affected.')
+        self.request('/proposals/1/review', data={
+            'decision': 'correct', 'body': 'Owner note: investigate the affected range.',
+            'claim_0': '', 'acknowledge': 'yes'})
+        self.stop_server()
+        self.start_server()
+        page = self.request('/pages/1')[1]
+        self.assertIn('Insufficient evidence', page)
+        self.assertIn('No retained citations', page)
+        self.assertIn('Owner note: investigate', page)
+        self.assertNotIn('Source version #', page)
+
+    def test_cited_page_explains_the_limit_of_mechanical_evidence(self):
+        self.propose()
+        self.request('/proposals/1/review', data={'decision': 'accept'})
+        page = self.request('/pages/1')[1]
+        self.assertIn('Semantic support has not been verified', page)
+        self.assertIn('Retained citations', page)

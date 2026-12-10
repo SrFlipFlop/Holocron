@@ -165,6 +165,7 @@ body{{font:1rem/1.5 system-ui,sans-serif;max-width:42rem;margin:0 auto;padding:1
 main{{background:white;padding:1.2rem;border-radius:.75rem;box-shadow:0 1px 5px #ccd3de}}
 input,textarea,button{{box-sizing:border-box;font:inherit;width:100%;padding:.7rem;margin:.3rem 0 1rem;border:1px solid #76879a;border-radius:.4rem}}
 button{{background:#174a78;color:white;border:0;cursor:pointer}}a{{overflow-wrap:anywhere}}li{{margin:.7rem 0}}small{{color:#485467}}
+pre{{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}}main{{min-width:0;overflow-wrap:anywhere}}p:target{{background:#fff0ac;outline:2px solid #977b00}}
 </style></head><body><main><h1>Holocron</h1>{body}</main></body></html>"""
 
 
