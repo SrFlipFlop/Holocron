@@ -171,7 +171,7 @@ def fetch_feed(url, headers):
         raise
 
 
-def poll_next(database, fetcher=fetch_feed, *, now=None):
+def poll_next(database, fetcher=fetch_feed, *, now=None, kind="feed", parser=parse_feed, ingester=ingest):
     """Poll at most one due source; lease, metadata and validators survive restart."""
     import json
     import uuid
@@ -183,7 +183,7 @@ def poll_next(database, fetcher=fetch_feed, *, now=None):
     stamp, token = now.isoformat(), uuid.uuid4().hex
     with connect(database) as connection:
         connection.execute('BEGIN IMMEDIATE')
-        source = connection.execute("SELECT id,url,interval,etag,last_modified,failures FROM discovery_sources WHERE kind='feed' AND next_poll<=? AND (lease_until IS NULL OR lease_until<=?) ORDER BY next_poll,id LIMIT 1", (stamp, stamp)).fetchone()
+        source = connection.execute("SELECT id,url,interval,etag,last_modified,failures FROM discovery_sources WHERE kind=? AND next_poll<=? AND (lease_until IS NULL OR lease_until<=?) ORDER BY next_poll,id LIMIT 1", (kind, stamp, stamp)).fetchone()
         if not source:
             return 'idle'
         source_id, url, interval, etag, modified, failures = source
@@ -198,12 +198,12 @@ def poll_next(database, fetcher=fetch_feed, *, now=None):
         if status not in (200, 304):
             import urllib.error
             raise urllib.error.HTTPError(url, status, f'Feed HTTP {status}', response_headers, None)
-        entries = parse_feed(data, url) if status == 200 else []
+        entries = parser(data, url) if status == 200 else []
         with connect(database) as connection:
             connection.execute('BEGIN IMMEDIATE')
             if not connection.execute('SELECT 1 FROM discovery_sources WHERE id=? AND claim_token=?', (source_id, token)).fetchone():
                 return 'superseded'
-            ingest(connection, source_id, entries, stamp)
+            ingester(connection, source_id, entries, stamp)
             cursor = json.dumps([entry['native_id'] for entry in entries]) if status == 200 else None
             connection.execute('UPDATE discovery_sources SET last_success=?, next_poll=?, etag=?,last_modified=?,cursor=COALESCE(?,cursor),failures=0,last_error=NULL,lease_until=NULL,claim_token=NULL WHERE id=?',
                                (stamp, (now + timedelta(seconds=interval)).isoformat(), response_headers.get('ETag', etag if status == 304 else None), response_headers.get('Last-Modified', modified if status == 304 else None), cursor, source_id))

@@ -21,3 +21,42 @@ class ArxivFlowTest(CaptureFlowTest):
         self.assertIn('https://rss.arxiv.org/atom/cs.AI', body)
         self.assertIn('86400 seconds', body)
         self.assertIn('https://info.arxiv.org/help/api/tou.html', body)
+
+    @staticmethod
+    def feed(version=1, abstract='A model improves planning.'):
+        return f'''<feed xmlns="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/elements/1.1/">
+        <entry><id>oai:arXiv.org:2612.01234v{version}</id><title>Planning paper v{version}</title>
+        <link href="https://arxiv.org/abs/2612.01234" rel="alternate"/>
+        <summary>arXiv:2612.01234v{version} Announce Type: replace Abstract: {abstract}</summary>
+        <dc:creator>Ada, Grace</dc:creator><category term="cs.AI"/>
+        <published>2026-12-10T00:00:00-05:00</published><updated>2026-12-10T05:00:00Z</updated>
+        </entry></feed>'''.encode()
+
+    def test_bounded_poll_keeps_immutable_versions_and_no_analysis_jobs(self):
+        from datetime import datetime, timedelta, timezone
+        from holocron.arxiv import poll_next
+        self.register()
+        now = datetime.now(timezone.utc)
+        self.assertEqual(poll_next(self.database, lambda *_: (200, {'ETag': '"v1"'}, self.feed()), now=now), 'polled')
+        def unchanged(url, headers):
+            self.assertEqual(url, 'https://rss.arxiv.org/atom/cs.AI')
+            self.assertEqual(headers['If-None-Match'], '"v1"')
+            return 304, {}, b''
+        self.assertEqual(poll_next(self.database, unchanged, now=now+timedelta(days=1)), 'not modified')
+        self.assertEqual(poll_next(self.database, lambda *_: self.fail('Daily interval'), now=now+timedelta(days=1,seconds=2)), 'idle')
+        poll_next(self.database, lambda *_: (200, {}, self.feed(1, 'Changed replay')), now=now+timedelta(days=2))
+        poll_next(self.database, lambda *_: (200, {}, self.feed(2, 'The revision improves planning further.')), now=now+timedelta(days=3))
+        self.stop_server()
+        self.start_server()
+        first = self.request('/items/1')[1]
+        self.assertIn('2612.01234v1', first)
+        self.assertIn('A model improves planning.', first)
+        self.assertNotIn('Changed replay', first)
+        self.assertIn('Ada, Grace', first)
+        self.assertIn('arXiv cs.AI', first)
+        self.assertIn('https://arxiv.org/abs/2612.01234v1', first)
+        second = self.request('/items/2')[1]
+        self.assertIn('2612.01234v2', second)
+        self.assertIn('The revision improves planning further.', second)
+        self.assertEqual(self.request('/items/3')[0], 404)
+        self.assertIn('0 waiting jobs', self.request('/')[1])

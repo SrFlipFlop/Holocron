@@ -30,3 +30,53 @@ def post(connection, fields):
     connection.execute("INSERT OR IGNORE INTO discovery_sources (name,url,terms_url,kind,interval,keywords,approved_at,next_poll) VALUES (?,?,?,'arxiv',86400,'',?,?)",
                        (f'arXiv {subject}', url, TERMS, now, now))
     return '/sources'
+
+
+def parse_feed(data, url):
+    """Use official Atom version IDs, never the unversioned alternate link."""
+    import re
+    import xml.etree.ElementTree as ET
+    from . import discovery
+    entries = discovery.parse_feed(data, url)
+    root = ET.fromstring(data)
+    atom = '{http://www.w3.org/2005/Atom}'
+    if root.tag != atom + 'feed':
+        raise ValueError('Expected official arXiv Atom feed.')
+    for entry, node in zip(entries, root.findall(atom + 'entry')):
+        match = re.fullmatch(r'oai:arXiv.org:((?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?/\d{7})v[1-9]\d*)', entry['native_id'])
+        if not match:
+            raise ValueError('arXiv entry must include an explicit paper version ID.')
+        entry['native_id'] = match[1]
+        entry['url'] = 'https://arxiv.org/abs/' + match[1]
+        entry['author'] = node.findtext('{http://purl.org/dc/elements/1.1/}creator') or entry['author']
+    return entries
+
+
+def ingest(connection, source_id, entries, observed_at):
+    from . import discovery
+    # The first observation of each version remains immutable, including evidence.
+    new = [entry for entry in entries if not connection.execute(
+        'SELECT 1 FROM discoveries WHERE source_id=? AND native_id=?',
+        (source_id, entry['native_id'])).fetchone()]
+    # Feeds can contain a paper twice under distinct announcement types.
+    unique = {entry['native_id']: entry for entry in reversed(new)}
+    discovery.ingest(connection, source_id, list(unique.values()), observed_at)
+
+
+def poll_next(database, fetcher=None, *, now=None):
+    """One official subject request at most daily; conditional GET and durable retry."""
+    from . import discovery
+    return discovery.poll_next(database, fetcher=fetcher or discovery.fetch_feed,
+                               now=now, kind='arxiv', parser=parse_feed, ingester=ingest)
+
+
+def main():
+    import argparse
+    from pathlib import Path
+    parser = argparse.ArgumentParser(description='Poll the selected official arXiv subject without inference')
+    parser.add_argument('--database', type=Path, default=Path('data/holocron.sqlite3'))
+    print(poll_next(parser.parse_args().database), flush=True)
+
+
+if __name__ == '__main__':
+    main()
