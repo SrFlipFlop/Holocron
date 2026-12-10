@@ -6,6 +6,7 @@ import html.parser
 import ipaddress
 import json
 import os
+import re
 import socket
 import uuid
 from email.utils import parsedate_to_datetime
@@ -213,9 +214,23 @@ def _validate(result, passage_count):
     if not isinstance(takeaways, list) or len(takeaways) > 5 or not isinstance(claims, list) or len(claims) > 30:
         raise ValueError("Model result exceeds takeaway or claim bounds.")
     seen = set()
-    for takeaway in takeaways:
-        if not isinstance(takeaway, dict) or takeaway.get("kind") not in ("claim", "interpretation", "application") or not isinstance(takeaway.get("text"), str) or not takeaway["text"].strip():
-            raise ValueError("Invalid takeaway.")
+    for index, takeaway in enumerate(takeaways, 1):
+        if not isinstance(takeaway, dict):
+            raise ValueError(f"Invalid takeaway #{index}: expected object; got {type(takeaway).__name__}.")
+        kind = takeaway.get("kind")
+        if kind not in ("claim", "interpretation", "application"):
+            observed = type(kind).__name__ if "kind" in takeaway else "missing"
+            if isinstance(kind, str):
+                # Only expose short enum-like labels. Never retain arbitrary
+                # generated prose, nested values, markup, or control characters.
+                observed += f" {kind!r}" if re.fullmatch(r"[a-z_]{1,40}", kind) else f" ({len(kind)} chars)"
+            raise ValueError(f"Invalid takeaway #{index}.kind: expected claim, interpretation, or application; got {observed}.")
+        text = takeaway.get("text")
+        if not isinstance(text, str) or not text.strip():
+            observed = type(text).__name__ if "text" in takeaway else "missing"
+            if isinstance(text, str):
+                observed += " (blank)"
+            raise ValueError(f"Invalid takeaway #{index}.text: expected nonempty string; got {observed}.")
         normalized = takeaway["text"].casefold().strip()
         if normalized in seen:
             raise ValueError("Repeated takeaway.")
