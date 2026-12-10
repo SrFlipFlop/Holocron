@@ -41,7 +41,17 @@ The repeatable browser and restart checks are in [the verification guide](docs/a
 
 Analysis is opt-in. The worker uses the official [Sign in with ChatGPT open-source flow](https://developers.openai.com/siwc/token-sharing-open-source/) with its [Responses API preview requirements](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations). The owner must explicitly approve Holocron's use of their ChatGPT plan. [ChatGPT Plus does not include ordinary API credits](https://help.openai.com/en/articles/6950777-what-is-chatgpt-plus); this separate plan-usage route has its own eligibility and shared limits. No source text is sent until the owner runs the worker with `--provider chatgpt`.
 
-1. Install the sign-in dependency with `python3 -m pip install -r requirements.txt`. Run `python3 -m holocron.chatgpt_auth sign-in`. The command opens a browser for **Continue with ChatGPT** and plan-usage consent, then saves owner-only credentials in ignored `data/chatgpt-auth.json`. Run `python3 -m holocron.chatgpt_auth models` and choose a model slug shown for the signed-in account. The browser sign-in requires the owner at the same machine as the loopback callback.
+Use a Python environment that satisfies `requirements.txt`. If setup is needed, install the sign-in dependency in a local virtual environment:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python3 -m pip install -r requirements.txt
+```
+
+Keep that environment active for the app, sign-in and worker commands.
+
+1. Run `python3 -m holocron.chatgpt_auth sign-in`. The command opens a browser for **Continue with ChatGPT** and plan-usage consent, then saves owner-only credentials in ignored `data/chatgpt-auth.json`. Run `python3 -m holocron.chatgpt_auth models` and choose a model slug shown for the signed-in account. The browser sign-in requires the owner at the same machine as the loopback callback.
 2. Select a public publisher that permits this use. Check its terms and retention rights, then add its exact hostname to `HOLOCRON_ALLOWED_HOSTS`. The worker also checks `robots.txt`; a missing or disallowing file stops processing. Start with one short HTML article.
 3. Capture the article through the browser. Run one job from the same directory and database:
 
@@ -52,7 +62,7 @@ python3 -m holocron.worker --provider chatgpt --model '<listed-model-slug>' --da
 
 Open the captured item again. It shows the retained source version, brief and detailed summaries, up to five takeaways, and each claim's passage link. Missing passages are marked unsupported. Private capture notes stay in Holocron and are excluded from model input. The source page is sent as untrusted data with instructions to ignore embedded commands. A provider or source failure leaves the item and job in the inbox with an error message; rerun the worker after resolving it.
 
-For the first live trial, record the chosen publisher and URL, the model and plan limits observed in ChatGPT Settings → Usage, whether each summary and claim faithfully represents its cited passage, and whether the result was useful. The deterministic fixture test in the [verification guide](docs/agents/verification.md) needs no account or external source.
+For the first live trial, use the [evidence template](docs/agents/verification.md#live-trial-evidence-template) to record actual account eligibility, observed plan limits, retained source evidence, fidelity, usefulness and the review decision. The deterministic fixture test in the [verification guide](docs/agents/verification.md) needs no account or external source.
 
 After processing, open **Review proposal** on the source item. Inspect the cited change and verifier findings, then accept, correct, reject, or defer. Corrections can change the topic and claim wording; earlier source evidence and human contributions remain retained. **Check source revision** queues a new fetch without replacing the earlier source version. See the [review verification path](docs/agents/verification.md#review-a-knowledge-page-proposal) for the full workflow and checker limitations.
 
