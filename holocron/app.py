@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
-from . import review
+from . import review, discovery
 
 
 SCHEMA = """
@@ -128,7 +128,7 @@ def initialize(database):
     database.parent.mkdir(parents=True, exist_ok=True)
     with connect(database) as connection:
         connection.execute("PRAGMA journal_mode = WAL")
-        connection.executescript(SCHEMA + review.SCHEMA)
+        connection.executescript(SCHEMA + review.SCHEMA + discovery.SCHEMA)
         review_columns = {row[1] for row in connection.execute("PRAGMA table_info(review_decisions)")}
         if "citations" not in review_columns:
             connection.execute("ALTER TABLE review_decisions ADD COLUMN citations TEXT NOT NULL DEFAULT '[]'")
@@ -243,7 +243,9 @@ class CaptureHandler(BaseHTTPRequestHandler):
             self.respond(200, page("Work backlog", body))
             return
         with connect(self.server.database) as connection:
-            review_body = review.render(connection, self.path)
+            review_body = discovery.render(connection, self.path)
+            if review_body is None:
+                review_body = review.render(connection, self.path)
         if review_body is not None:
             self.respond(200, page("Knowledge review", '<p><a href="/">Inbox</a> · <a href="/review">Review proposals</a></p>' + review_body))
             return
@@ -257,7 +259,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 f'<li><a href="/items/{item_id}">{html.escape(url)}</a> · {html.escape(status.title())}</li>'
                 for item_id, url, status in items
             )
-            body = ('<p>Private source item inbox · <a href="/backlog">Work backlog</a> · <a href="/review">Review proposals</a></p><form method="post" action="/capture">'
+            body = ('<p>Private source item inbox · <a href="/sources">Sources</a> · <a href="/backlog">Work backlog</a> · <a href="/review">Review proposals</a></p><form method="post" action="/capture">'
                     '<label for="url">Public URL</label><input id="url" name="url" type="url" required maxlength="2048" '
                     'placeholder="https://publisher.example/article">'
                     '<label for="note">Private note (optional)</label><textarea id="note" name="note" maxlength="4096"></textarea>'
@@ -343,7 +345,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
         control = re.fullmatch(r"/jobs/(\d+)/(priority|retry)", self.path)
         review_post = self.path.startswith("/proposals/") and self.path.endswith("/review") and self.path.split("/")[2].isdigit()
         refresh_post = self.path.startswith("/items/") and self.path.endswith("/refresh") and self.path.split("/")[2].isdigit()
-        if self.path != "/capture" and not review_post and not refresh_post and not control:
+        if self.path != "/capture" and not review_post and not refresh_post and not control and self.path != "/sources/register":
             self.respond(404, page("Not found", "<p>Page not found.</p>"))
             return
         origin = self.headers.get("Origin")
@@ -359,6 +361,11 @@ class CaptureHandler(BaseHTTPRequestHandler):
             if size < 0 or size > 65536:
                 raise ValueError("Form is too large.")
             fields = parse_qs(self.rfile.read(size).decode("utf-8"), keep_blank_values=True, strict_parsing=True)
+            with connect(self.server.database) as connection:
+                location = discovery.post(connection, self.path, fields)
+            if location:
+                self.respond(303, "", {"Location": location})
+                return
             if control:
                 job_id, action = control.groups()
                 if action == "priority":
