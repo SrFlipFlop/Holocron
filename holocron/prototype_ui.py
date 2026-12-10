@@ -1,4 +1,4 @@
-"""THROWAWAY: five visual directions on /?variant=A. Verdict awaits owner feedback.
+"""THROWAWAY: Holocron D/E refinement on /?variant=D. Owner prefers workbench plus topic landscape.
 Run: python3 -m holocron.prototype_ui [--database PATH] [--access-file PATH]
 Reads the optional MVP database as a snapshot; browser actions never write to it.
 """
@@ -22,7 +22,7 @@ def snapshot(database):
         return []
     with sqlite3.connect(f'{Path(database).resolve().as_uri()}?mode=ro', uri=True) as db:
         db.row_factory = sqlite3.Row
-        rows = db.execute('''SELECT i.id, i.original_url, v.id AS version_id, v.title, v.publisher,
+        rows = db.execute('''SELECT i.id, i.original_url, v.id AS version_id, v.title, v.publisher, v.published_at,
             a.id AS analysis_id, a.brief_summary, a.detailed_summary, p.topic
             FROM source_items i JOIN source_versions v ON v.item_id=i.id
             JOIN analyses a ON a.version_id=v.id LEFT JOIN proposals p ON p.analysis_id=a.id
@@ -39,8 +39,8 @@ def snapshot(database):
                     (row['version_id'], max(1, claim['passage_ordinal']-1), claim['passage_ordinal']+2)).fetchall()
                 claims.append({'text': claim['text'], 'evidence': '\n'.join(f'[{p[0]}] {p[1]}' for p in evidence)})
             result.append(dict(id=str(row['id']), title=row['title'], publisher=row['publisher'], url=row['original_url'],
-                topic=row['topic'] or 'Unsorted', status='ready', summary=row['brief_summary'], detail=row['detailed_summary'],
-                claims=claims, tags=['Database design', 'Portability'], sample=False))
+                topic=row['topic'] or 'Unsorted', published_at=row['published_at'], status='ready', summary=row['brief_summary'], detail=row['detailed_summary'],
+                claims=claims, takeaways=[dict(kind=t[0], text=t[1]) for t in db.execute('SELECT kind,text FROM takeaways WHERE analysis_id=? ORDER BY ordinal', (row['analysis_id'],))], tags=['Database design', 'Portability'], sample=False))
         return result
 
 
@@ -87,7 +87,7 @@ def main():
             self.wfile.write(body)
 
     with ThreadingHTTPServer(('127.0.0.1', args.port), Handler) as server:
-        print(f'Prototype: http://localhost:{args.port}/?variant=A', flush=True)
+        print(f'Prototype: http://localhost:{args.port}/?variant=D&view=overview', flush=True)
         print(f'Local sign-in: owner / {password}', flush=True)
         server.serve_forever()
 
