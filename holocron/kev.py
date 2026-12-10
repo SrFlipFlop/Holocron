@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS kev_revisions (
  id INTEGER PRIMARY KEY, source_id INTEGER NOT NULL REFERENCES discovery_sources(id),
  cve TEXT NOT NULL, fingerprint TEXT NOT NULL, version_id INTEGER NOT NULL REFERENCES source_versions(id),
  catalog_version TEXT NOT NULL, released_at TEXT NOT NULL, observed_at TEXT NOT NULL,
- record TEXT NOT NULL, UNIQUE(source_id,cve,fingerprint)
+ record TEXT NOT NULL, UNIQUE(source_id,cve,observed_at)
 );
 '''
 
@@ -75,16 +75,21 @@ def ingest(connection, source_id, data, stamp):
         if len(text) > 40000:
             raise ValueError('KEV record exceeds 40000 characters.')
         fingerprint = hashlib.sha256(text.encode()).hexdigest()
-        if connection.execute('SELECT 1 FROM kev_revisions WHERE source_id=? AND cve=? AND fingerprint=?', (source_id,cve,fingerprint)).fetchone():
+        previous = connection.execute('SELECT fingerprint FROM kev_revisions WHERE source_id=? AND cve=? ORDER BY id DESC LIMIT 1', (source_id,cve)).fetchone()
+        if previous and previous[0] == fingerprint:
             continue
         title = cve + ' · ' + record['vulnerabilityName']
         discover(connection, source_id, [{'native_id': cve, 'url': CATALOG + '?search_api_fulltext=' + cve,
                  'title': title, 'excerpt': record['shortDescription'], 'author': 'CISA',
                  'published_at': record['dateAdded'], 'updated_at': catalog['dateReleased']}], stamp)
         item_id = connection.execute('SELECT item_id FROM discoveries WHERE source_id=? AND native_id=?', (source_id,cve)).fetchone()[0]
+        evidence = (f'CISA KEV · Catalog {catalog["catalogVersion"]} · Released {catalog["dateReleased"]} · Observed {stamp}\n' + text)
+        version_fingerprint = hashlib.sha256(evidence.encode()).hexdigest()
+        connection.execute('UPDATE captures SET provenance=? WHERE item_id=? AND provenance=?',
+                           ('CISA KEV catalog · ' + cve, item_id, 'Publisher feed: CISA KEV · ' + cve))
         version_id = connection.execute('INSERT INTO source_versions (item_id,title,publisher,published_at,observed_at,fingerprint,extraction_version) VALUES (?,?,?,?,?,?,?)',
-                          (item_id,title,'CISA KEV',record['dateAdded'],stamp,fingerprint,'cisa-kev-json-v1')).lastrowid
-        connection.execute('INSERT INTO passages (version_id,ordinal,text) VALUES (?,1,?)', (version_id,text))
+                          (item_id,title,'CISA KEV',record['dateAdded'],stamp,version_fingerprint,'cisa-kev-json-v1')).lastrowid
+        connection.execute('INSERT INTO passages (version_id,ordinal,text) VALUES (?,1,?)', (version_id,evidence))
         connection.execute('INSERT INTO kev_revisions (source_id,cve,fingerprint,version_id,catalog_version,released_at,observed_at,record) VALUES (?,?,?,?,?,?,?,?)',
                           (source_id,cve,fingerprint,version_id,catalog['catalogVersion'],catalog['dateReleased'],stamp,text))
     return catalog['catalogVersion']

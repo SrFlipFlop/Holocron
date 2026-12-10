@@ -90,3 +90,14 @@ class KevFlowTest(CaptureFlowTest):
         self.request('/items/1/refresh', data={})
         self.assertEqual(process_next(self.database, fetcher=lambda _: self.fail('Refresh must preserve structured record'), analyzer=analyze), 'proposed')
         self.assertNotIn('Review proposal #3', self.request('/items/1')[1])
+
+    def test_return_to_an_earlier_record_is_a_visible_revision(self):
+        from holocron.kev import poll_next
+        self.request('/sources/kev/register', data={'approved': 'yes'})
+        now = datetime.now(timezone.utc)
+        for day, action in enumerate(('Apply patch.', 'Isolate Widget.', 'Apply patch.')):
+            self.assertEqual(poll_next(self.database, lambda *_, action=action, day=day: (200, {}, self.catalog(action, str(day))), now=now+timedelta(days=day)), 'polled')
+        self.assertIn('Catalog 2', self.request('/kev/revisions/3')[1])
+        current = self.request('/items/1')[1]
+        self.assertIn('Apply patch.', current)
+        self.assertIn('/kev/revisions/3', current)
