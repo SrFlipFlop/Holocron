@@ -76,6 +76,14 @@ Each invocation polls at most one due source, with a five-minute durable lease, 
 
 Open a discovered source item to see its title, excerpt, publisher/author, native ID, publication/update timestamps, relevance keyword reason and URL novelty. These are simple metadata heuristics for owner selection, not model judgments. **Promote for analysis** queues one job through the existing analysis and review path. The discovery event retains publisher provenance; manual captures continue to receive worker priority. Full article fetching still requires the separate `HOLOCRON_ALLOWED_HOSTS` permission and publisher access checks described above.
 
+### Discover an arXiv subject
+
+On **Sources**, select one official arXiv subject (`cs.AI`, `cs.LG` or `cs.CR`) and approve its linked terms. Run `python3 -m holocron.arxiv --database data/holocron.sqlite3` from a scheduler using the same working directory/database as the app. Each tick requests at most one due subject, no more than daily, using the same response bounds, conditional requests, durable lease and retry rules as publisher discovery. Run one Holocron database for this connector; coordinate any other arXiv clients under your control with [arXiv's shared request limits](https://info.arxiv.org/help/api/tou.html).
+
+The inbox retains descriptive metadata only. Each explicit arXiv version becomes a separate source item with a stable versioned abstract URL, selected subject provenance, author and announcement/update timestamps. Replayed versions leave the first metadata observation intact; revisions retain earlier items and evidence. Daily feeds cannot recover announcements that disappeared before a missed poll. Unknown or absent version IDs stop the poll without advancing its cursor.
+
+Promote a selected paper to run the existing worker and review its cited knowledge-page proposal. For arXiv, the worker uses the retained abstract as source text and labels it **abstract metadata**; it fetches no PDF and makes no claim to analyse the full paper. This descriptive metadata, including abstracts, is reusable under arXiv's CC0 metadata terms. Claims and summaries must stay within the retained abstract's support. Owner review remains required.
+
 ### Discover Hacker News stories
 
 Open **Sources** and register a supported official HN list (`newstories`, `topstories` or `beststories`), a maximum of 1–50 story records, an interval of at least 900 seconds and optional relevance keywords. Approve the official API documentation before registration. Poll a single due list with:

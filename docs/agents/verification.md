@@ -68,6 +68,16 @@ After correcting another proposal for the same topic, restart the app with the s
 
 `python3 -m unittest discover -s tests -p test_retrieval.py` exercises these HTTP actions and restart read-back with deterministic worker results. For a mobile check, open the same path at a 390px viewport: search controls, page text, source links, and retained passages should wrap within the screen. Long page text uses wrapping rather than a horizontally scrolling preformatted block. Automated HTTP tests do not establish browser layout or knowledge quality.
 
+## Discover an arXiv paper and review its abstract evidence
+
+Use an isolated database and start the private app as above. Open **Sources**, select `cs.AI`, check the arXiv terms approval, and enable the subject. Restart the app: Sources must retain `https://rss.arxiv.org/atom/cs.AI`, the terms URL and 86400-second interval. A second different subject is rejected; repeated selection of the same subject is harmless.
+
+Run `python3 -m holocron.arxiv --database <isolated-database>`. The inbox must show paper metadata and zero newly waiting jobs. Repeating the command before the daily interval must return `idle`. The subject's current feed may be empty; the deterministic HTTP/worker fixture below covers papers and replacements without external access.
+
+Open a paper, inspect its arXiv version ID, versioned source URL and subject provenance, and select **Promote for analysis**. Run the normal configured worker against the same database. The retained abstract supplies evidence without a PDF request or publisher-host permission. Follow the proposal's source-version passage link, review and accept the supported change, then restart and read the knowledge page again. The abstract is the evidence boundary; this flow does not verify claims against the full paper.
+
+Run `PYTHONPATH=tests python3 -m unittest test_arxiv.ArxivFlowTest -v` for fixture verification of daily polling, conditional requests, replay deduplication, immutable revision metadata, retry preservation, restart/read-back, and selected paper → cited proposal → owner review. The only external fixtures are feed HTTP responses, time and analyzer output.
+
 ## Hacker News discovery
 
 On **Sources**, register one official HN list, 1–50 stories per poll, an interval of at least 900 seconds and relevance keywords after approving the API documentation. Run `python3 -m holocron.hn --database "$verify_dir/inbox.sqlite3"` once or on a conservative schedule. Each invocation polls one due list. Inspect the inbox and an item: title, HN story ID/discussion URL, linked publisher URL, author, publication time, relevance and novelty reasons remain available after restart. Low-interest entries remain metadata only; no analysis job exists until **Promote for analysis** is selected. Then use the existing permitted publisher fetch, analysis and owner review path. The page's citation should open the publisher's retained passage, while the HN story context remains on the source item.
