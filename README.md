@@ -85,3 +85,9 @@ python3 -m holocron.hn --database data/holocron.sqlite3
 ```
 
 Schedule that command conservatively alongside the publisher feed command. Each HN poll retains metadata only, without inference or comment traversal. Story identity/discussion context remains distinct from the original linked publisher URL. Keyword matches and URL novelty help owner selection; choose **Promote for analysis** to send a selected publisher source through the existing cited proposal and review path. HN context is not publisher claim evidence. Errors retain the last successful snapshot and use backoff; finite list windows and the configured bound cannot guarantee complete recovery of intervening stories.
+
+### Discover CISA KEV changes
+
+Open **Sources** and enable the official CISA Known Exploited Vulnerabilities catalog after reviewing its CC0 data terms. Run `python3 -m holocron.kev --database data/holocron.sqlite3` from a timer (for example hourly); each invocation polls at most one due KEV source, with a daily minimum interval, a five-minute lease, a 20-second timeout, and a 10 MB / 20,000-record bound. Failures retain the previous valid catalog and use bounded exponential backoff; a longer server `Retry-After` takes precedence. Validators avoid downloading unchanged catalogs.
+
+Each CVE has one source item. New or changed records appear in the inbox without creating analysis jobs. The item retains every observed distinct record as an immutable structured source version, linked to the CISA catalog and its catalog version, release time and observation time. **Promote for analysis** processes the latest retained record through the existing cited proposal and owner review path. A later changed record can be promoted again; its earlier evidence remains linked under retained revisions. The worker uses the selected structured record rather than fetching generic catalog HTML. Polling observes current snapshots; edits made and reverted between polls cannot be recovered.
