@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
-from . import review
+from . import review, discovery
 
 
 SCHEMA = """
@@ -128,7 +128,7 @@ def initialize(database):
     database.parent.mkdir(parents=True, exist_ok=True)
     with connect(database) as connection:
         connection.execute("PRAGMA journal_mode = WAL")
-        connection.executescript(SCHEMA + review.SCHEMA)
+        connection.executescript(SCHEMA + review.SCHEMA + discovery.SCHEMA)
         review_columns = {row[1] for row in connection.execute("PRAGMA table_info(review_decisions)")}
         if "citations" not in review_columns:
             connection.execute("ALTER TABLE review_decisions ADD COLUMN citations TEXT NOT NULL DEFAULT '[]'")
@@ -244,21 +244,23 @@ class CaptureHandler(BaseHTTPRequestHandler):
             self.respond(200, page("Work backlog", body))
             return
         with connect(self.server.database) as connection:
-            review_body = review.render(connection, self.path)
+            review_body = discovery.render(connection, self.path)
+            if review_body is None:
+                review_body = review.render(connection, self.path)
         if review_body is not None:
             self.respond(200, page("Knowledge review", '<p><a href="/">Inbox</a> · <a href="/search">Find knowledge</a> · <a href="/review">Review proposals</a></p>' + review_body))
             return
         if self.path == "/":
             with connect(self.server.database) as connection:
                 items = connection.execute(
-                    "SELECT id, original_url, status FROM source_items ORDER BY id DESC LIMIT 100"
+                    "SELECT i.id, COALESCE((SELECT title FROM discoveries WHERE item_id=i.id ORDER BY id LIMIT 1),i.original_url), i.status FROM source_items i ORDER BY i.id DESC LIMIT 100"
                 ).fetchall()
                 waiting = connection.execute("SELECT COUNT(*) FROM jobs WHERE status = 'waiting'").fetchone()[0]
             links = "".join(
                 f'<li><a href="/items/{item_id}">{html.escape(url)}</a> · {html.escape(status.title())}</li>'
                 for item_id, url, status in items
             )
-            body = ('<p>Private source item inbox · <a href="/backlog">Work backlog</a> · <a href="/search">Find knowledge</a> · <a href="/review">Review proposals</a></p><form method="post" action="/capture">'
+            body = ('<p>Private source item inbox · <a href="/sources">Sources</a> · <a href="/backlog">Work backlog</a> · <a href="/search">Find knowledge</a> · <a href="/review">Review proposals</a></p><form method="post" action="/capture">'
                     '<label for="url">Public URL</label><input id="url" name="url" type="url" required maxlength="2048" '
                     'placeholder="https://publisher.example/article">'
                     '<label for="note">Private note (optional)</label><textarea id="note" name="note" maxlength="4096"></textarea>'
@@ -300,7 +302,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 return
             original, status, created = item
             events = "".join(
-                f'<li><strong>{html.escape(provenance.capitalize())}</strong> · {html.escape(at)}<br>'
+                f'<li><strong>{html.escape(provenance[:1].upper() + provenance[1:])}</strong> · {html.escape(at)}<br>'
                 f'<a href="{html.escape(url, quote=True)}">{html.escape(url)}</a>'
                 f'{"<p>Note: " + html.escape(note) + "</p>" if note else ""}</li>'
                 for url, note, provenance, at in captures
@@ -311,6 +313,8 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     f'<p>Work: {"Waiting for analysis" if job and job[0] == "waiting" else html.escape(job[0].capitalize()) if job else "No job"}</p>'
                     f'{"<p>Worker issue: " + html.escape(job[1]) + "</p>" if job and job[1] else ""}'
                     f'<h3>Capture history</h3><ol>{events}</ol>')
+            with connect(self.server.database) as connection:
+                body += discovery.item_metadata(connection, item_id)
             if version:
                 body += (f'<h3>Retained source version #{version[0]}</h3><p>{html.escape(version[1])} · '
                          f'{html.escape(version[2])} · Observed {html.escape(version[3])}</p>')
@@ -344,7 +348,8 @@ class CaptureHandler(BaseHTTPRequestHandler):
         control = re.fullmatch(r"/jobs/(\d+)/(priority|retry)", self.path)
         review_post = self.path.startswith("/proposals/") and self.path.endswith("/review") and self.path.split("/")[2].isdigit()
         refresh_post = self.path.startswith("/items/") and self.path.endswith("/refresh") and self.path.split("/")[2].isdigit()
-        if self.path != "/capture" and not review_post and not refresh_post and not control:
+        promote_post = re.fullmatch(r"/items/(\d+)/promote", self.path)
+        if self.path != "/capture" and not review_post and not refresh_post and not control and self.path != "/sources/register" and not promote_post:
             self.respond(404, page("Not found", "<p>Page not found.</p>"))
             return
         origin = self.headers.get("Origin")
@@ -360,6 +365,24 @@ class CaptureHandler(BaseHTTPRequestHandler):
             if size < 0 or size > 65536:
                 raise ValueError("Form is too large.")
             fields = parse_qs(self.rfile.read(size).decode("utf-8"), keep_blank_values=True, strict_parsing=True)
+            with connect(self.server.database) as connection:
+                location = discovery.post(connection, self.path, fields)
+            if location:
+                self.respond(303, "", {"Location": location})
+                return
+            if promote_post:
+                if fields:
+                    raise ValueError("Promotion accepts no fields.")
+                item_id = int(promote_post[1])
+                with connect(self.server.database) as connection:
+                    connection.execute("BEGIN IMMEDIATE")
+                    if not connection.execute("SELECT 1 FROM discoveries WHERE item_id=?", (item_id,)).fetchone():
+                        raise ValueError("Discovered source item not found.")
+                    now = datetime.now(timezone.utc).isoformat()
+                    connection.execute("INSERT OR IGNORE INTO jobs (item_id,created_at) VALUES (?,?)", (item_id,now))
+                    connection.execute("UPDATE source_items SET status='waiting' WHERE id=? AND status='discovered'", (item_id,))
+                self.respond(303, "", {"Location": f"/items/{item_id}"})
+                return
             if control:
                 job_id, action = control.groups()
                 if action == "priority":

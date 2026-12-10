@@ -54,6 +54,12 @@ When evidence concerns appear, explicitly acknowledge them before accepting or c
 
 Use **Check source revision** on an item to queue another fetch. Run the worker again, then inspect its new proposal and the earlier source version links. An unchanged source creates no second proposal. The deterministic HTTP tests cover accept, correct, reject, defer, revision replay, missing and mismatched evidence, protected human edits, and read-back after server restart. No live semantic-quality claim is made by those fixtures.
 
+## Publisher feed discovery
+
+`tests/test_discovery.py` registers a source through its authenticated form, polls deterministic RSS/Atom boundary fixtures, restarts the server and reads the inbox, metadata, native IDs, relevance/novelty reasons and provenance back over HTTP. It promotes one selected source item through the existing worker, accepts its proposal and reads the published page after restart. Discovery creates no inference jobs before promotion. Replay, edited entries, shared URLs and a missed poll retain one source item per identity and independent discovery provenance. Conditional GET and interval enforcement, `304`, `429`/`Retry-After`, an oversized feed, error recovery and obsolete validator clearing are verified with feed/time boundary fixtures. No live publisher or model request is needed.
+
+For a live owner-approved feed, follow **Discover an approved publisher feed** in the README and run its scheduled command manually once. Inspect **Sources** and the inbox. Stop and restart the app with the same database; run another due poll and verify the source IDs and provenance remain. Select **Promote for analysis** on one relevant entry, run the analysis worker with its existing publisher permissions, review the proposal and read its published page. Polls only recover entries that remain available in the feed's publication window.
+
 ## Search and evidence read-back
 
 Open **Find knowledge** from the inbox. Search by a topic or retained source title (case-insensitive substring); only published pages appear. An empty query lists published pages. Open a result and follow a cited claim to its retained source version and highlighted passage. The source version also links to the source item and its capture history. Titles cited by earlier page versions remain searchable after a source revision.
