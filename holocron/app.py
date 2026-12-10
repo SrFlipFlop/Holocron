@@ -123,6 +123,9 @@ def initialize(database):
     with connect(database) as connection:
         connection.execute("PRAGMA journal_mode = WAL")
         connection.executescript(SCHEMA + review.SCHEMA)
+        review_columns = {row[1] for row in connection.execute("PRAGMA table_info(review_decisions)")}
+        if "citations" not in review_columns:
+            connection.execute("ALTER TABLE review_decisions ADD COLUMN citations TEXT NOT NULL DEFAULT '[]'")
         columns = {row[1] for row in connection.execute("PRAGMA table_info(jobs)")}
         if "lease_until" not in columns:
             connection.execute("ALTER TABLE jobs ADD COLUMN lease_until TEXT")
@@ -321,7 +324,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 with connect(self.server.database) as connection:
                     connection.execute("BEGIN IMMEDIATE")
                     if review_post:
-                        if set(fields) - {"decision", "topic", "body", "acknowledge"}:
+                        if any(k not in {"decision", "topic", "body", "acknowledge"} and not (k.startswith("claim_") and k[6:].isdigit()) for k in fields):
                             raise ValueError("Unknown review field.")
                         location = review.decide(connection, int(self.path.split("/")[2]), {k: v[0] for k,v in fields.items()})
                     else:

@@ -26,6 +26,7 @@ class ReviewFlowTest(unittest.TestCase):
         self.assertIn('Versions 1.0–1.4', proposal)
         self.assertEqual(self.request('/pages/1')[0], 404)
         self.assertEqual(self.request('/proposals/1/review', data={'decision': 'accept'})[0], 200)
+        self.assertEqual(self.request('/proposals/1/review', data={'decision': 'accept'})[0], 400)
         self.propose('https://other.example/advisory', 'Version 1.5 is unaffected.')
         self.assertEqual(self.request('/proposals/2/review', data={
             'decision': 'correct', 'topic': 'Security', 'body': 'Owner correction: investigate before applying.',
@@ -44,3 +45,62 @@ class ReviewFlowTest(unittest.TestCase):
         audit = self.request('/proposals/2')[1]
         self.assertIn('correct', audit)
         self.assertIn('Reviewed example', audit)
+
+    def test_defer_reject_and_revised_source_preserve_decisions_and_evidence(self):
+        self.propose()
+        self.request('/proposals/1/review', data={'decision': 'accept'})
+        published = self.request('/pages/1')[1]
+        self.request('/items/1/refresh', data={})
+        process_next(self.database, lambda _: {'title': 'Revised advisory', 'publisher': 'Example',
+                     'text': 'Versions 1.0–1.5 are affected.'}, lambda _: {
+                         'brief_summary': 'Revised range', 'detailed_summary': 'Range expanded.', 'takeaways': [],
+                         'claims': [{'text': 'Versions 1.0–1.5 are affected.', 'passage_id': 1}],
+                         'topic': 'Security', 'page_change': 'Versions 1.0–1.5 are affected.'})
+        self.assertIn('Revised source', self.request('/proposals/2')[1])
+        self.assertEqual(self.request('/proposals/2/review', data={'decision': 'defer'})[0], 200)
+        self.assertEqual(self.request('/pages/1')[1], published)
+        self.assertEqual(self.request('/proposals/2/review', data={'decision': 'reject'})[0], 200)
+        self.stop_server()
+        self.start_server()
+        self.assertEqual(self.request('/pages/1')[1], published)
+        audit = self.request('/proposals/2')[1]
+        self.assertIn('Reviewed example: defer', audit)
+        self.assertIn('Reviewed example: reject', audit)
+        self.assertIn('Versions 1.0–1.4', self.request('/sources/1')[1])
+        self.assertIn('Versions 1.0–1.5', self.request('/sources/2')[1])
+        self.request('/items/1/refresh', data={})
+        process_next(self.database, lambda _: {'title': 'Revised advisory', 'publisher': 'Example',
+                     'text': 'Versions 1.0–1.5 are affected.'}, lambda _: {
+                         'brief_summary': 'Revised range', 'detailed_summary': 'Range expanded.', 'takeaways': [],
+                         'claims': [], 'topic': 'Security'})
+        self.assertEqual(self.request('/proposals/3')[0], 404)
+
+    def test_missing_and_mismatched_passages_need_correction_and_preserve_human_edits(self):
+        self.propose(claim='Versions 1.0–1.5 are affected.')
+        self.assertIn('mismatched passage', self.request('/proposals/1')[1])
+        self.assertEqual(self.request('/proposals/1/review', data={'decision': 'accept'})[0], 400)
+        self.assertEqual(self.request('/proposals/1/review', data={
+            'decision': 'correct', 'topic': 'Security', 'body': 'Owner: affected through 1.4.',
+            'claim_0': 'Versions 1.0–1.4 are affected.', 'acknowledge': 'yes'})[0], 200)
+        corrected = self.request('/pages/1')[1]
+        self.assertNotIn('Versions 1.0–1.5', corrected)
+        self.assertIn('Versions 1.0–1.4', corrected)
+        self.propose('https://other.example/new', 'Version 1.5 is affected.')
+        proposal = self.request('/proposals/2')[1]
+        self.assertIn('conflicting claims', proposal)
+        self.assertIn('Threatened human edits', proposal)
+        self.assertEqual(self.request('/proposals/2/review', data={'decision': 'accept'})[0], 400)
+        self.request('/proposals/2/review', data={'decision': 'accept', 'acknowledge': 'yes'})
+        self.assertIn('Owner: affected through 1.4.', self.request('/pages/1')[1])
+        self.request('/capture', data={'url': 'https://example.com/missing'})
+        process_next(self.database, lambda _: {'title': 'Missing', 'publisher': 'Example', 'text': 'Retained evidence.'},
+                     lambda _: {'brief_summary': 'Missing', 'detailed_summary': 'Missing evidence.', 'takeaways': [],
+                                'claims': [{'text': 'Unverifiable', 'passage_id': 99}], 'topic': 'Security'})
+        self.assertIn('Missing passage', self.request('/proposals/3')[1])
+        self.assertEqual(self.request('/proposals/3/review', data={'decision': 'accept', 'acknowledge': 'yes'})[0], 400)
+        self.assertEqual(self.request('/proposals/3/review', data={
+            'decision': 'correct', 'body': 'Owner note: no supported change.', 'claim_0': '', 'acknowledge': 'yes'})[0], 200)
+        self.stop_server()
+        self.start_server()
+        self.assertNotIn('Unverifiable', self.request('/pages/1')[1])
+        self.assertIn('Unverifiable', self.request('/proposals/3')[1])
