@@ -85,7 +85,7 @@ def decide(connection, proposal_id, fields):
                                if fields.get(f'claim_{i}', c['text']).strip()]
         if any(len(c['text']) > 12000 for c in corrected_citations):
             raise ValueError('Corrected claim is too long.')
-    if not topic or len(topic) > 160 or not body or len(body) > 12000:
+    if not topic or len(topic) > 160 or len(body) > 12000 or (decision != 'correct' and not body):
         raise ValueError('Enter a topic (up to 160 characters) and change (up to 12000).')
     before = current(connection, topic)
     observed = json.loads(findings)
