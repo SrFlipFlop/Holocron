@@ -1,5 +1,6 @@
 """Metadata-only discovery, independent of the inference worker."""
 import html
+from . import hn
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS discovery_sources (
@@ -20,6 +21,7 @@ CREATE TABLE IF NOT EXISTS discoveries (
  UNIQUE(source_id, native_id)
 );
 """
+SCHEMA += hn.SCHEMA
 
 
 def render(connection, path):
@@ -42,7 +44,7 @@ def render(connection, path):
                  f'<p>{interval} seconds · Keywords: {html.escape(keywords)}</p>'
                  f'<p>Last success: {html.escape(success or "Never")} · Next poll: {html.escape(next_poll)}</p>'
                  f'<p>Cursor: {html.escape(cursor or "none")} · Error: {html.escape(error or "none")}</p></article>')
-    return body
+    return body + hn.registration_form()
 
 
 def post(connection, path, fields):
@@ -50,6 +52,8 @@ def post(connection, path, fields):
     from .app import canonical_url
     if path != '/sources/register':
         return None
+    if fields.get('kind') == ['hn']:
+        return hn.register(connection, fields)
     if set(fields) != {'name', 'url', 'terms_url', 'interval', 'keywords', 'approved'} or any(len(v) != 1 for v in fields.values()):
         raise ValueError('Submit each source field once.')
     fields = {k: v[0].strip() for k, v in fields.items()}
@@ -72,7 +76,7 @@ def ingest(connection, source_id, entries, observed_at):
     A native ID identifies a publisher record; URL identity joins independent provenance.
     """
     from .app import canonical_url
-    source = connection.execute('SELECT name,keywords FROM discovery_sources WHERE id=?', (source_id,)).fetchone()
+    source = connection.execute('SELECT name,keywords,kind FROM discovery_sources WHERE id=?', (source_id,)).fetchone()
     for entry in entries:
         url = canonical_url(entry['url'])
         text = (entry['title'] + ' ' + entry.get('excerpt', '')).casefold()
@@ -91,7 +95,7 @@ def ingest(connection, source_id, entries, observed_at):
         connection.execute('INSERT INTO discoveries (source_id,native_id,item_id,title,excerpt,author,published_at,updated_at,observed_at,relevance,novelty) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
                            (source_id, entry['native_id'], item_id, entry['title'], entry.get('excerpt', ''), entry.get('author', ''), entry.get('published_at'), entry.get('updated_at'), observed_at, relevance, 'Known URL; additional provenance' if previous else 'New URL'))
         connection.execute('INSERT INTO captures (item_id,original_url,note,provenance,captured_at) VALUES (?,?,?,?,?)',
-                           (item_id, entry['url'], '', f'Publisher feed: {source[0]} · {entry["native_id"]}', observed_at))
+                           (item_id, entry['url'], '', f'{"Hacker News discovery" if source[2] == "hn" else "Publisher feed"}: {source[0]} · {entry["native_id"]}', observed_at))
 
 
 def item_metadata(connection, item_id):
@@ -103,7 +107,7 @@ def item_metadata(connection, item_id):
                  f'<p>Relevance: {relevance} · Novelty: {novelty}</p>')
     if body:
         body += f'<form method="post" action="/items/{item_id}/promote"><button>Promote for analysis</button></form>'
-    return body
+    return body + hn.item_metadata(connection, item_id)
 
 
 def parse_feed(data, base_url):

@@ -76,6 +76,16 @@ Each invocation polls at most one due source, with a five-minute durable lease, 
 
 Open a discovered source item to see its title, excerpt, publisher/author, native ID, publication/update timestamps, relevance keyword reason and URL novelty. These are simple metadata heuristics for owner selection, not model judgments. **Promote for analysis** queues one job through the existing analysis and review path. The discovery event retains publisher provenance; manual captures continue to receive worker priority. Full article fetching still requires the separate `HOLOCRON_ALLOWED_HOSTS` permission and publisher access checks described above.
 
+### Discover Hacker News stories
+
+Open **Sources** and register a supported official HN list (`newstories`, `topstories` or `beststories`), a maximum of 1–50 story records, an interval of at least 900 seconds and optional relevance keywords. Approve the official API documentation before registration. Poll a single due list with:
+
+```bash
+python3 -m holocron.hn --database data/holocron.sqlite3
+```
+
+Schedule that command conservatively alongside the publisher feed command. Each HN poll retains metadata only, without inference or comment traversal. Story identity/discussion context remains distinct from the original linked publisher URL. Keyword matches and URL novelty help owner selection; choose **Promote for analysis** to send a selected publisher source through the existing cited proposal and review path. HN context is not publisher claim evidence. Errors retain the last successful snapshot and use backoff; finite list windows and the configured bound cannot guarantee complete recovery of intervening stories.
+
 ### Discover CISA KEV changes
 
 Open **Sources** and enable the official CISA Known Exploited Vulnerabilities catalog after reviewing its CC0 data terms. Run `python3 -m holocron.kev --database data/holocron.sqlite3` from a timer (for example hourly); each invocation polls at most one due KEV source, with a daily minimum interval, a five-minute lease, a 20-second timeout, and a 10 MB / 20,000-record bound. Failures retain the previous valid catalog and use bounded exponential backoff; a longer server `Retry-After` takes precedence. Validators avoid downloading unchanged catalogs.
