@@ -1,5 +1,11 @@
 # Owner-authorized live trial, 2026-12-10
 
+**Latest status: attempt 2 produced a durable draft, pending owner review.**
+Source fidelity, usefulness and the proposal review decision remain owner
+judgments. The two attempts are recorded chronologically below.
+
+## Attempt 1: historical validation failure
+
 **Blocked at model-result validation.** One worker invocation completed a ChatGPT
 response, then failed with `Invalid takeaway.` No analysis or proposal was saved.
 Source fidelity and product usefulness remain pending owner judgment.
@@ -66,8 +72,9 @@ No product changes or full-suite rerun.
 
 ## Attempt 2: separately authorized follow-up after the contract fix
 
-This entry preserves attempt 1 above as the historical failure. The owner then
-separately authorized one follow-up after the tested schema/prompt correction
+This entry preserves attempt 1 above as the historical failure. The coordinator
+explicitly authorized one follow-up under the owner's continuing task and plan
+consent after the tested schema/prompt correction
 ([diagnosis](live-contract-diagnosis-2026-12-10.md)). **Attempt 2 succeeded in
 creating a reviewable draft; source fidelity and usefulness remain owner
 judgments.** No further inference was run.
