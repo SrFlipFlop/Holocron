@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import test_capture
 from holocron.worker import process_next
+from holocron.app import connect
 
 SOURCE = {"title": "Report", "publisher": "Example", "text": "A retained passage supporting the report."}
 RESULT = {"brief_summary": "One committed report.", "detailed_summary": "The report describes a retained passage.",
@@ -81,6 +82,49 @@ class BacklogFlowTest(unittest.TestCase):
         self.assertNotIn('Stale worker output', page)
         self.assertIn('State: waiting', self.request('/backlog')[1])
         self.assertIn('Attempts: 2', self.request('/backlog')[1])
+
+    def test_owner_retry_unblocks_unknown_reset_without_losing_source(self):
+        self.request('/capture', data={'url': 'https://example.com/unknown-reset'})
+        with self.assertRaises(HTTPError):
+            process_next(self.database, lambda _: SOURCE,
+                         lambda _: (_ for _ in ()).throw(HTTPError('https://provider.test', 429, 'Limit', {}, None)))
+        self.request('/capture', data={'url': 'https://example.com/new-capture'})
+        self.assertEqual(process_next(self.database, lambda _: SOURCE, lambda _: RESULT), 'idle')
+        self.assertIn('owner retry required', self.request('/backlog')[1])
+        self.assertEqual(self.request('/jobs/1/retry', data={})[0], 200)
+        self.assertEqual(process_next(self.database, lambda _: SOURCE, lambda _: RESULT), 'proposed')
+        self.assertIn('One committed report.', self.request('/items/1')[1])
+
+    def test_stream_quota_signal_pauses_other_jobs_until_owner_retry(self):
+        import io
+        from pathlib import Path
+        from holocron.worker import chatgpt_analysis
+        self.request('/capture', data={'url': 'https://example.com/stream-limit'})
+        events = b'data: {"type":"response.failed","response":{"error":{"code":"rate_limit_exceeded"}}}\n\n'
+        with patch('holocron.chatgpt_auth.access_token', return_value='fixture-token'), patch(
+            'holocron.worker.urllib.request.urlopen', return_value=io.BytesIO(events)
+        ):
+            with self.assertRaises(RuntimeError):
+                process_next(self.database, lambda _: SOURCE,
+                             lambda payload: chatgpt_analysis(payload, Path('unused'), 'fixture'))
+        self.assertEqual(process_next(self.database, lambda _: SOURCE, lambda _: RESULT), 'idle')
+        self.assertIn('rate_limit_exceeded', self.request('/backlog')[1])
+
+    def test_manual_capture_precedes_discovery_and_owner_can_override_order(self):
+        # Feed intake belongs to #7; this fixture represents its durable hand-off.
+        with connect(self.database) as connection:
+            connection.execute("INSERT INTO source_items (canonical_url, original_url, created_at) VALUES (?, ?, ?)",
+                               ('https://feed.example/older', 'https://feed.example/older', '2026-01-01T00:00:00+00:00'))
+            connection.execute("INSERT INTO jobs (item_id, created_at) VALUES (1, ?)", ('2026-01-01T00:00:00+00:00',))
+        self.request('/capture', data={'url': 'https://example.com/manual'})
+        self.assertEqual(process_next(self.database, lambda _: SOURCE, lambda _: RESULT), 'proposed')
+        self.assertIn('One committed report.', self.request('/items/2')[1])
+        self.assertNotIn('One committed report.', self.request('/items/1')[1])
+        self.request('/capture', data={'url': 'https://example.com/another-manual'})
+        self.request('/jobs/1/priority', data={'priority': '10'})
+        self.assertEqual(process_next(self.database, lambda _: SOURCE, lambda _: RESULT), 'proposed')
+        self.assertIn('One committed report.', self.request('/items/1')[1])
+        self.assertNotIn('One committed report.', self.request('/items/3')[1])
 
 
 if __name__ == '__main__':

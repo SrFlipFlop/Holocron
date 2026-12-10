@@ -18,6 +18,10 @@ from urllib.parse import urlsplit
 from .app import canonical_url, connect, initialize
 
 
+class ProviderPause(RuntimeError):
+    """An observed provider usage/auth signal without a trustworthy reset time."""
+
+
 class _Text(html.parser.HTMLParser):
     def __init__(self):
         super().__init__()
@@ -136,6 +140,8 @@ def chatgpt_analysis(payload, credentials, model):
         elif kind in ("response.failed", "response.incomplete", "error"):
             detail = (event.get("response") or {}).get("error") or event.get("error") or {}
             code = detail.get("code") or kind
+            if code in ("rate_limit_exceeded", "usage_limit_reached", "insufficient_quota", "invalid_api_key", "authentication_error"):
+                raise ProviderPause(f"Provider reported {code}; owner retry required.")
             raise RuntimeError(f"ChatGPT response ended with {code}.")
         event_data.clear()
 
@@ -253,13 +259,13 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
             connection.execute("BEGIN IMMEDIATE")
             if not owns(connection):
                 return "superseded"
-            connection.execute("INSERT OR IGNORE INTO analyses "
+            inserted = connection.execute("INSERT OR IGNORE INTO analyses "
                                "(version_id, brief_summary, detailed_summary, model, prompt_version, created_at) "
                                "VALUES (?, ?, ?, ?, 'analysis-v1', ?)",
                                (version_id, result["brief_summary"], result["detailed_summary"],
-                                model, now))
+                                model, now)).rowcount
             analysis_id = connection.execute("SELECT id FROM analyses WHERE version_id = ?", (version_id,)).fetchone()[0]
-            if connection.execute("SELECT COUNT(*) FROM takeaways WHERE analysis_id = ?", (analysis_id,)).fetchone()[0] == 0:
+            if inserted:
                 for ordinal, takeaway in enumerate(result["takeaways"], 1):
                     connection.execute("INSERT INTO takeaways (analysis_id, ordinal, kind, text) VALUES (?, ?, ?, ?)",
                                        (analysis_id, ordinal, takeaway["kind"], takeaway["text"]))
@@ -267,22 +273,23 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                     passage_id = claim["passage_id"]
                     connection.execute("INSERT INTO claims (analysis_id, text, passage_ordinal, supported) VALUES (?, ?, ?, ?)",
                                        (analysis_id, claim["text"], passage_id, 1 <= passage_id <= len(passages)))
-            connection.execute("UPDATE jobs SET status = 'proposed', lease_until = NULL WHERE id = ?", (job_id,))
+            connection.execute("UPDATE jobs SET status = 'proposed', lease_until = NULL, claim_token = NULL, last_error = NULL, retry_at = NULL WHERE id = ?", (job_id,))
             connection.execute("UPDATE source_items SET status = 'proposed' WHERE id = ?", (item_id,))
         return "proposed"
     except Exception as error:
         retry_at = None
         state = "waiting"
         reason = str(error)[:500]
-        provider_error = stage == "inference" and isinstance(error, urllib.error.HTTPError) and error.code in (401, 403, 429)
+        provider_error = stage == "inference" and (isinstance(error, ProviderPause) or
+                         isinstance(error, urllib.error.HTTPError) and error.code in (401, 403, 429))
         if provider_error:
             state = "needs_owner_action"
-            reason = f"Provider HTTP {error.code}; owner retry required unless reset supplied."
-            reset = error.headers.get("Retry-After") if error.headers else None
+            reason = str(error) if isinstance(error, ProviderPause) else f"Provider HTTP {error.code}; owner retry required unless reset supplied."
+            reset = error.headers.get("Retry-After") if isinstance(error, urllib.error.HTTPError) and error.headers else None
             if reset:
                 try:
                     retry_at = (datetime.now(timezone.utc) + timedelta(seconds=max(0, int(reset)))).isoformat()
-                except ValueError:
+                except (ValueError, OverflowError):
                     try:
                         retry_at = parsedate_to_datetime(reset).astimezone(timezone.utc).isoformat()
                     except (ValueError, TypeError, OverflowError):

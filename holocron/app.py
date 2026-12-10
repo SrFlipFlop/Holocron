@@ -213,16 +213,23 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 jobs = connection.execute(
                     "SELECT j.id, j.item_id, i.original_url, j.status, j.created_at, j.attempts, "
                     "j.retry_at, j.last_error, j.priority, j.lease_until FROM jobs j "
-                    "JOIN source_items i ON i.id = j.item_id ORDER BY j.priority DESC, j.id"
+                    "JOIN source_items i ON i.id = j.item_id ORDER BY j.priority DESC, "
+                    "EXISTS(SELECT 1 FROM captures c WHERE c.item_id = j.item_id AND c.provenance = 'manual capture') DESC, j.id"
                 ).fetchall()
-            body = '<p><a href="/">← Inbox</a></p><p>Oldest jobs appear first within each priority.</p>'
+            body = '<p><a href="/">← Inbox</a></p><p>Higher priority first, then manual captures, then oldest jobs.</p>'
             if pause:
                 body += f'<p>Provider pause: {html.escape(pause[0])} · Next eligible: {html.escape(pause[1] or "owner retry required")}</p>'
+            body += f'<p>{sum(job[5] for job in jobs)} attempted · {sum(job[3] == "proposed" for job in jobs)} completed</p>'
             for jid, iid, url, status, created, attempts, retry, error, priority, lease in jobs:
+                eligible = retry or ('owner retry required' if status == 'needs_owner_action' else 'now')
+                if status == 'proposed':
+                    eligible = 'completed'
+                elif pause:
+                    eligible = pause[1] or 'owner retry required'
                 reason = error or ('Worker has not claimed this job' if not attempts else 'No pause recorded')
                 body += (f'<article><h2><a href="/items/{iid}">{html.escape(url)}</a></h2>'
                          f'<p>State: {html.escape(status)} · Queued since: {html.escape(created)}</p>'
-                         f'<p>Attempts: {attempts} · Next eligible: {html.escape(retry or "now")}</p>'
+                         f'<p>Attempts: {attempts} · Next eligible: {html.escape(eligible)}</p>'
                          f'<p>Pause reason: {html.escape(reason)} · Lease: {html.escape(lease or "none")}</p>'
                          f'<p>Priority: {priority}</p><form method="post" action="/jobs/{jid}/priority">'
                          '<label>Priority (higher first)<input type="number" name="priority" min="-100" max="100" required></label>'
