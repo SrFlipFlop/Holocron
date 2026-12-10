@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 from .app import canonical_url, connect, initialize
 from .review import propose
+from .preparation import prepare_source
 
 
 class ProviderPause(RuntimeError):
@@ -221,21 +222,13 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
 
     try:
         with connect(database) as connection:
-            retained = connection.execute("SELECT id, title, publisher, extraction_version FROM source_versions WHERE item_id = ? ORDER BY id DESC LIMIT 1",
-                                          (item_id,)).fetchone()
-            if refresh_requested and (not retained or retained[3] != "cisa-kev-json-v1"):
-                retained = None
-            if retained:
-                version_id, title, publisher = retained[:3]
-                passages = [row[0] for row in connection.execute("SELECT text FROM passages WHERE version_id = ? ORDER BY ordinal",
-                                                               (version_id,))]
-                source = {"title": title, "publisher": publisher}
-        if not retained:
-            from .arxiv import retained_source
-            with connect(database) as connection:
-                source = retained_source(connection, item_id)
-            if source is None:
-                source = fetcher(url)
+            source = prepare_source(connection, item_id, refresh_requested)
+        if source is None:
+            source = fetcher(url)
+        version_id = source.get("version_id")
+        if version_id:
+            passages = source["passages"]
+        else:
             text = source["text"]
             if not isinstance(text, str) or not text.strip():
                 raise ValueError("No source text was extracted.")
@@ -291,7 +284,7 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                     connection.execute("INSERT INTO claims (analysis_id, text, passage_ordinal, supported) VALUES (?, ?, ?, ?)",
                                        (analysis_id, claim["text"], passage_id, 1 <= passage_id <= len(passages)))
             propose(connection, analysis_id, version_id, result)
-            connection.execute("UPDATE jobs SET status = 'proposed', lease_until = NULL, claim_token = NULL, last_error = NULL, retry_at = NULL WHERE id = ?", (job_id,))
+            connection.execute("UPDATE jobs SET status = 'proposed', refresh_requested = 0, lease_until = NULL, claim_token = NULL, last_error = NULL, retry_at = NULL WHERE id = ?", (job_id,))
             connection.execute("UPDATE source_items SET status = 'proposed' WHERE id = ?", (item_id,))
         return "proposed"
     except Exception as error:

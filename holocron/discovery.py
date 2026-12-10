@@ -207,8 +207,13 @@ def poll_next(database, fetcher=fetch_feed, *, now=None, kind="feed", parser=par
             connection.execute('BEGIN IMMEDIATE')
             if not connection.execute('SELECT 1 FROM discovery_sources WHERE id=? AND claim_token=?', (source_id, token)).fetchone():
                 return 'superseded'
-            ingester(connection, source_id, entries, stamp)
-            cursor = json.dumps([entry['native_id'] for entry in entries]) if status == 200 else None
+            cursor = None
+            if status == 200:
+                # Structured adapters may return their publisher cursor; feeds
+                # retain the observed native identities by default.
+                cursor = ingester(connection, source_id, entries, stamp)
+                if cursor is None:
+                    cursor = json.dumps([entry['native_id'] for entry in entries])
             connection.execute('UPDATE discovery_sources SET last_success=?, next_poll=?, etag=?,last_modified=?,cursor=COALESCE(?,cursor),failures=0,last_error=NULL,lease_until=NULL,claim_token=NULL WHERE id=?',
                                (stamp, (now + timedelta(seconds=interval)).isoformat(), response_headers.get('ETag', etag if status == 304 else None), response_headers.get('Last-Modified', modified if status == 304 else None), cursor, source_id))
         return 'not modified' if status == 304 else 'polled'

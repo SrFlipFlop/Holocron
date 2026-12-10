@@ -388,7 +388,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         raise ValueError("Discovered source item not found.")
                     now = datetime.now(timezone.utc).isoformat()
                     connection.execute("INSERT OR IGNORE INTO jobs (item_id,created_at) VALUES (?,?)", (item_id,now))
-                    connection.execute("UPDATE jobs SET status='waiting' WHERE item_id=? AND status='proposed' AND EXISTS (SELECT 1 FROM source_versions v WHERE v.item_id=? AND v.extraction_version='cisa-kev-json-v1' AND NOT EXISTS (SELECT 1 FROM analyses a WHERE a.version_id=v.id))", (item_id,item_id))
+                    connection.execute("UPDATE jobs SET status='waiting' WHERE item_id=? AND status='proposed' AND EXISTS (SELECT 1 FROM source_versions v WHERE v.item_id=? AND v.id=(SELECT MAX(id) FROM source_versions WHERE item_id=v.item_id) AND NOT EXISTS (SELECT 1 FROM analyses a WHERE a.version_id=v.id))", (item_id,item_id))
                     connection.execute("UPDATE source_items SET status='waiting' WHERE id=? AND EXISTS (SELECT 1 FROM jobs WHERE item_id=? AND status='waiting')", (item_id,item_id))
                 self.respond(303, "", {"Location": f"/items/{item_id}"})
                 return

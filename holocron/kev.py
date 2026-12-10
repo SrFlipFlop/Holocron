@@ -3,7 +3,7 @@ import hashlib
 import html
 import json
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 CATALOG = 'https://www.cisa.gov/known-exploited-vulnerabilities-catalog'
 DATA = 'https://raw.githubusercontent.com/cisagov/kev-data/develop/known_exploited_vulnerabilities.json'
@@ -95,6 +95,12 @@ def ingest(connection, source_id, data, stamp):
     return catalog['catalogVersion']
 
 
+def retained_source(connection, item_id):
+    """KEV refresh uses the catalog's latest retained record, never publisher HTML."""
+    from .preparation import retained_version
+    return retained_version(connection, item_id)
+
+
 def fetch_catalog(url, headers):
     # Fixed official endpoint, bounded read, no credentials or redirects.
     import urllib.request
@@ -111,57 +117,10 @@ def fetch_catalog(url, headers):
 
 
 def poll_next(database, fetcher=fetch_catalog, *, now=None):
-    """Poll at most one due source; lease, metadata and validators survive restart."""
-    import json
-    import uuid
-    from datetime import datetime, timedelta, timezone
-    from email.utils import parsedate_to_datetime
-    from .app import connect, initialize
-    initialize(database)
-    now = now or datetime.now(timezone.utc)
-    stamp, token = now.isoformat(), uuid.uuid4().hex
-    with connect(database) as connection:
-        connection.execute('BEGIN IMMEDIATE')
-        source = connection.execute("SELECT id,url,interval,etag,last_modified,failures FROM discovery_sources WHERE kind='kev' AND next_poll<=? AND (lease_until IS NULL OR lease_until<=?) ORDER BY next_poll,id LIMIT 1", (stamp, stamp)).fetchone()
-        if not source:
-            return 'idle'
-        source_id, url, interval, etag, modified, failures = source
-        connection.execute('UPDATE discovery_sources SET lease_until=?,claim_token=? WHERE id=?', ((now + timedelta(minutes=5)).isoformat(), token, source_id))
-    headers = {}
-    if etag:
-        headers['If-None-Match'] = etag
-    if modified:
-        headers['If-Modified-Since'] = modified
-    try:
-        status, response_headers, data = fetcher(url, headers)
-        if status not in (200, 304):
-            import urllib.error
-            raise urllib.error.HTTPError(url, status, f'Feed HTTP {status}', response_headers, None)
-        with connect(database) as connection:
-            connection.execute('BEGIN IMMEDIATE')
-            if not connection.execute('SELECT 1 FROM discovery_sources WHERE id=? AND claim_token=?', (source_id, token)).fetchone():
-                return 'superseded'
-            cursor = ingest(connection, source_id, data, stamp) if status == 200 else None
-            connection.execute('UPDATE discovery_sources SET last_success=?, next_poll=?, etag=?,last_modified=?,cursor=COALESCE(?,cursor),failures=0,last_error=NULL,lease_until=NULL,claim_token=NULL WHERE id=?',
-                               (stamp, (now + timedelta(seconds=interval)).isoformat(), response_headers.get('ETag', etag if status == 304 else None), response_headers.get('Last-Modified', modified if status == 304 else None), cursor, source_id))
-        return 'not modified' if status == 304 else 'polled'
-    except Exception as error:
-        retry_at = now + timedelta(seconds=max(interval, min(86400, 900 * 2 ** min(failures, 7))))
-        retry = getattr(error, 'headers', None)
-        retry = retry.get('Retry-After') if retry else None
-        if retry:
-            try:
-                observed = now + timedelta(seconds=max(0, int(retry)))
-            except (ValueError, OverflowError):
-                try:
-                    observed = parsedate_to_datetime(retry).astimezone(timezone.utc)
-                except (ValueError, TypeError, OverflowError):
-                    observed = now
-            retry_at = max(retry_at, observed)
-        with connect(database) as connection:
-            connection.execute('UPDATE discovery_sources SET next_poll=?,last_error=?,failures=failures+1,lease_until=NULL,claim_token=NULL WHERE id=? AND claim_token=?',
-                               (retry_at.isoformat(), str(error)[:500], source_id, token))
-        return 'retry scheduled'
+    """Use the common lease/validator/retry lifecycle with a KEV cursor adapter."""
+    from . import discovery
+    return discovery.poll_next(database, fetcher=fetcher, now=now, kind='kev',
+                               parser=lambda data, _: data, ingester=ingest)
 
 
 
