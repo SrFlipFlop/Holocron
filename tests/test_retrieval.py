@@ -2,6 +2,7 @@
 import re
 import unittest
 import test_review
+from holocron.worker import process_next
 
 
 class RetrievalFlowTest(unittest.TestCase):
@@ -17,13 +18,18 @@ class RetrievalFlowTest(unittest.TestCase):
         self.assertEqual(self.request('/search?q=Security', password=None)[0], 401)
         self.assertNotIn('/pages/1', self.request('/search?q=Security')[1])
         self.request('/proposals/1/review', data={'decision': 'accept'})
-        self.propose('https://other.example/revision', 'Version 1.5 is unaffected.')
+        self.request('/items/1/refresh', data={})
+        process_next(self.database, lambda _: {
+            'title': 'Renamed bulletin', 'publisher': 'Example', 'text': 'Version 1.5 is unaffected.'},
+            lambda _: {'brief_summary': 'Range clarified.', 'detailed_summary': 'Version 1.5 is unaffected.',
+                       'takeaways': [], 'claims': [{'text': 'Version 1.5 is unaffected.', 'passage_id': 1}],
+                       'topic': 'Security', 'page_change': 'Version 1.5 is unaffected.'})
         self.request('/proposals/2/review', data={
             'decision': 'correct', 'body': 'Owner correction: investigate before applying.',
             'acknowledge': 'yes'})
         self.stop_server()
         self.start_server()
-        for query in ('security', 'advisory'):
+        for query in ('security', 'advisory', 'Renamed%20bulletin'):
             status, results, _ = self.request('/search?q=' + query)
             self.assertEqual(status, 200)
             self.assertEqual(results.count('href="/pages/1"'), 1)
