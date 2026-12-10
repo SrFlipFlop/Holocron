@@ -261,6 +261,20 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                    "source_version": version_id,
                    "passages": [{"id": i, "text": p} for i, p in enumerate(passages, 1)]}
         with connect(database) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if not owns(connection):
+                return "superseded"
+            if connection.execute(
+                "SELECT 1 FROM analyses a JOIN proposals p ON p.analysis_id = a.id WHERE a.version_id = ?",
+                (version_id,),
+            ).fetchone():
+                connection.execute(
+                    "UPDATE jobs SET status = 'proposed', refresh_requested = 0, lease_until = NULL, "
+                    "claim_token = NULL, last_error = NULL, retry_at = NULL WHERE id = ?",
+                    (job_id,),
+                )
+                connection.execute("UPDATE source_items SET status = 'proposed' WHERE id = ?", (item_id,))
+                return "proposed"
             payload['existing_topics'] = [row[0] for row in connection.execute('SELECT topic FROM knowledge_pages ORDER BY topic LIMIT 100')]
         stage = "inference"
         result = analyzer(payload)

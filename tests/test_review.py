@@ -171,3 +171,84 @@ class ReviewFlowTest(unittest.TestCase):
         self.assertNotIn('Latest source', old)
         self.assertIn('Brief Latest source', self.request('/items/1')[1])
         self.assertEqual(self.request('/analyses/999')[0], 404)
+
+    def test_unchanged_html_refresh_skips_inference_and_preserves_review_and_provider(self):
+        from holocron.worker import ProviderPause
+        self.propose(text='Versions 1.0–1.4 are affected.')
+        self.assertEqual(self.request('/proposals/1/review', data={'decision': 'accept'})[0], 200)
+        published = self.request('/pages/1')[1]
+        self.assertEqual(self.request('/items/1/refresh', data={})[0], 200)
+        def fail_if_called(_):
+            raise ProviderPause('Usage limit reached')
+        self.assertEqual(process_next(self.database, lambda _: {
+            'title': 'Advisory', 'publisher': 'Example', 'text': 'Versions 1.0–1.4 are affected.'
+        }, fail_if_called), 'proposed')
+        self.assertEqual(process_next(self.database, lambda _: self.fail('Should be idle'), fail_if_called), 'idle')
+        self.stop_server()
+        self.start_server()
+        backlog = self.request('/backlog')[1]
+        self.assertNotIn('Provider pause', backlog)
+        self.assertIn('State: proposed', backlog)
+        self.assertIn('Lease: none', backlog)
+        self.assertIn('No pause recorded', backlog)
+        item = self.request('/items/1')[1]
+        self.assertIn('Versions 1.0–1.4 are affected.', item)
+        self.assertNotIn('Worker issue:', item)
+        self.assertIn('Status: accept', self.request('/proposals/1')[1])
+        self.assertEqual(self.request('/proposals/2')[0], 404)
+        self.assertEqual(self.request('/pages/1')[1], published)
+        # Legitimate revised source still triggers inference and creates a new proposal.
+        self.assertEqual(self.request('/items/1/refresh', data={})[0], 200)
+        self.assertEqual(process_next(self.database, lambda _: {
+            'title': 'Advisory', 'publisher': 'Example', 'text': 'Versions 1.0–1.5 are affected.'
+        }, lambda _: {'brief_summary': 'Revised', 'detailed_summary': 'Revised details.', 'takeaways': [],
+                      'claims': [{'text': 'Versions 1.0–1.5 are affected.', 'passage_id': 1}],
+                      'topic': 'Security', 'page_change': 'Versions 1.0–1.5 are affected.'}), 'proposed')
+        self.assertIn('Revised source', self.request('/proposals/2')[1])
+
+    def test_unchanged_kev_and_arxiv_refresh_skip_inference_without_pausing_provider(self):
+        import json
+        from datetime import datetime, timezone
+        from holocron import arxiv, kev
+        from holocron.worker import ProviderPause
+        now = datetime.now(timezone.utc)
+        catalog = json.dumps({'catalogVersion': '2026.12.10', 'dateReleased': '2026-12-10T00:00:00Z', 'count': 1,
+            'vulnerabilities': [{'cveID': 'CVE-2026-1234', 'vendorProject': 'Example', 'product': 'Widget',
+                'vulnerabilityName': 'Widget exploit', 'dateAdded': '2026-12-09',
+                'shortDescription': 'Known exploitation of Widget.', 'requiredAction': 'Apply patch.',
+                'dueDate': '2026-12-30', 'notes': 'https://example.com/advisory'}]}).encode()
+        self.assertEqual(self.request('/sources/kev/register', data={'approved': 'yes'})[0], 200)
+        self.assertEqual(kev.poll_next(self.database, lambda *_: (200, {}, catalog)), 'polled')
+        self.assertEqual(self.request('/items/1/promote', data={})[0], 200)
+        self.assertEqual(process_next(self.database, fetcher=lambda _: self.fail('Use retained KEV'), analyzer=lambda _: {
+            'brief_summary': 'KEV brief', 'detailed_summary': 'KEV details', 'takeaways': [],
+            'claims': [{'text': 'Known exploitation of Widget.', 'passage_id': 1}],
+            'topic': 'Widget security', 'page_change': 'Known exploitation of Widget.'}), 'proposed')
+        self.assertEqual(self.request('/proposals/1/review', data={'decision': 'accept'})[0], 200)
+        self.assertEqual(self.request('/items/1/refresh', data={})[0], 200)
+        def fail_if_called(_):
+            raise ProviderPause('Should not call analyzer on unchanged retained evidence')
+        self.assertEqual(process_next(self.database, fetcher=lambda _: self.fail('Use retained KEV'), analyzer=fail_if_called), 'proposed')
+        self.assertEqual(process_next(self.database, fetcher=lambda _: self.fail('Should be idle'), analyzer=fail_if_called), 'idle')
+        feed = (b'<feed xmlns="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/elements/1.1/">'
+                b'<entry><id>oai:arXiv.org:2612.01234v1</id><title>Planning paper v1</title>'
+                b'<link href="https://arxiv.org/abs/2612.01234" rel="alternate"/>'
+                b'<summary>arXiv:2612.01234v1 Announce Type: new Abstract: A model improves planning.</summary>'
+                b'<dc:creator>Ada</dc:creator><published>2026-12-10T00:00:00Z</published></entry></feed>')
+        self.assertEqual(self.request('/sources/arxiv', data={'subject': 'cs.AI', 'approved': 'yes'})[0], 200)
+        self.assertEqual(arxiv.poll_next(self.database, lambda *_: (200, {}, feed)), 'polled')
+        self.assertEqual(self.request('/items/2/promote', data={})[0], 200)
+        self.assertEqual(process_next(self.database, fetcher=lambda _: self.fail('Use retained arXiv'), analyzer=lambda _: {
+            'brief_summary': 'Paper brief', 'detailed_summary': 'Paper details', 'takeaways': [],
+            'claims': [{'text': 'A model improves planning.', 'passage_id': 1}],
+            'topic': 'Planning', 'page_change': 'A model improves planning.'}), 'proposed')
+        self.assertEqual(self.request('/proposals/2/review', data={'decision': 'accept'})[0], 200)
+        self.assertEqual(self.request('/items/2/refresh', data={})[0], 200)
+        self.assertEqual(process_next(self.database, fetcher=lambda _: self.fail('Use retained arXiv'), analyzer=fail_if_called), 'proposed')
+        self.assertEqual(process_next(self.database, fetcher=lambda _: self.fail('Should be idle'), analyzer=fail_if_called), 'idle')
+        self.stop_server()
+        self.start_server()
+        self.assertNotIn('Provider pause', self.request('/backlog')[1])
+        self.assertIn('Status: accept', self.request('/proposals/1')[1])
+        self.assertIn('Status: accept', self.request('/proposals/2')[1])
+        self.assertEqual(self.request('/proposals/3')[0], 404)
