@@ -104,3 +104,25 @@ class ReviewFlowTest(unittest.TestCase):
         self.start_server()
         self.assertNotIn('Unverifiable', self.request('/pages/1')[1])
         self.assertIn('Unverifiable', self.request('/proposals/3')[1])
+
+    def test_uncited_model_text_cannot_publish_or_survive_omitted_claim(self):
+        self.request('/capture', data={'url': 'https://example.com/uncited'})
+        process_next(self.database, lambda _: {'title': 'Report', 'publisher': 'Example', 'text': 'Retained text.'},
+                     lambda _: {'brief_summary': 'Summary', 'detailed_summary': 'Detailed', 'takeaways': [],
+                                'claims': [], 'topic': 'Security', 'page_change': 'Uncited model assertion.'})
+        self.assertEqual(self.request('/proposals/1/review', data={'decision': 'accept', 'acknowledge': 'yes'})[0], 400)
+        self.assertEqual(self.request('/pages/1')[0], 404)
+        self.assertEqual(self.request('/proposals/1/review', data={'decision': 'correct',
+                         'body': 'My own observation.', 'acknowledge': 'yes'})[0], 200)
+        self.propose('https://example.com/missing', claim='Unverifiable model assertion.')
+        self.assertEqual(self.request('/proposals/2/review', data={'decision': 'correct',
+                         'claim_0': '', 'acknowledge': 'yes'})[0], 400)
+        self.assertEqual(self.request('/proposals/2/review', data={'decision': 'correct',
+                         'claim_0': '', 'body': 'An explicit personal note.', 'acknowledge': 'yes'})[0], 200)
+        self.stop_server()
+        self.start_server()
+        published = self.request('/pages/1')[1]
+        self.assertNotIn('Uncited model assertion.', published)
+        self.assertNotIn('Unverifiable model assertion.', published)
+        self.assertIn('Owner contribution', published)
+        self.assertIn('An explicit personal note.', published)
