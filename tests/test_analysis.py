@@ -134,7 +134,14 @@ class ChatGPTAdapterTest(unittest.TestCase):
             "type": "string", "enum": ["claim", "interpretation", "application"]
         })
         self.assertEqual(takeaway["properties"]["text"]["type"], "string")
-        self.assertEqual(takeaway["properties"]["text"]["minLength"], 1)
+        self.assertEqual(takeaway["properties"]["text"]["pattern"], r"\S")
+        for field in ("brief_summary", "detailed_summary", "topic", "page_change"):
+            self.assertEqual(schema["properties"][field]["pattern"], r"\S")
+        # Keep string-length business bounds local rather than depending on
+        # optional provider schema keywords across model/account variants.
+        encoded_schema = json.dumps(schema)
+        self.assertNotIn('"minLength"', encoded_schema)
+        self.assertNotIn('"maxLength"', encoded_schema)
         claims = schema["properties"]["claims"]
         self.assertEqual(claims["maxItems"], 30)
         self.assertEqual(set(claims["items"]["required"]), {"text", "passage_id"})

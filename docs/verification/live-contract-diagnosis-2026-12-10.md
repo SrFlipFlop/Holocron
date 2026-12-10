@@ -36,8 +36,11 @@ claim validation, JSON parsing and stream completion have different symptoms.
 The old prompt requested `kind` without its allowed values; it did not provide an
 enforced shape or require nonempty text. The adapter now sends a strict Responses
 JSON Schema with required keys, exact `claim`/`interpretation`/`application` kinds,
-nonempty text, and existing summary/array/topic/page bounds. The prompt states
-the labels and their meanings. Successful analyses record `analysis-v3`.
+non-whitespace text patterns, and existing array bounds. Existing summary, topic
+and page text bounds remain enforced locally. Optional string-length schema
+keywords were omitted after peer review to avoid compatibility uncertainty;
+this does not establish that the base model rejects those keywords. The prompt
+states the labels and their meanings. Successful analyses record `analysis-v3`.
 
 The [Structured Outputs guide](https://developers.openai.com/api/docs/guides/structured-outputs)
 documents `text.format` with `type: json_schema`, `name`, `schema`, and

@@ -22,19 +22,20 @@ from .preparation import prepare_source
 
 
 # Responses Structured Outputs contract. Keep local validation for transport
-# fixtures, refusals, and business rules such as distinct takeaways/citations.
+# fixtures, refusals, and business rules such as text bounds and distinct
+# takeaways/citations. Avoid optional string-length keywords in provider schemas.
 ANALYSIS_OUTPUT_SCHEMA = {
     "type": "object", "additionalProperties": False,
     "required": ["brief_summary", "detailed_summary", "takeaways", "claims", "topic", "page_change"],
     "properties": {
-        "brief_summary": {"type": "string", "minLength": 1, "maxLength": 12000, "pattern": r"\S"},
-        "detailed_summary": {"type": "string", "minLength": 1, "maxLength": 12000, "pattern": r"\S"},
+        "brief_summary": {"type": "string", "pattern": r"\S"},
+        "detailed_summary": {"type": "string", "pattern": r"\S"},
         "takeaways": {
             "type": "array", "maxItems": 5,
             "items": {
                 "type": "object", "additionalProperties": False, "required": ["text", "kind"],
                 "properties": {
-                    "text": {"type": "string", "minLength": 1, "pattern": r"\S"},
+                    "text": {"type": "string", "pattern": r"\S"},
                     "kind": {"type": "string", "enum": ["claim", "interpretation", "application"]},
                 },
             },
@@ -44,13 +45,13 @@ ANALYSIS_OUTPUT_SCHEMA = {
             "items": {
                 "type": "object", "additionalProperties": False, "required": ["text", "passage_id"],
                 "properties": {
-                    "text": {"type": "string", "minLength": 1, "pattern": r"\S"},
+                    "text": {"type": "string", "pattern": r"\S"},
                     "passage_id": {"type": "integer"},
                 },
             },
         },
-        "topic": {"type": "string", "minLength": 1, "maxLength": 160, "pattern": r"\S"},
-        "page_change": {"type": "string", "minLength": 1, "maxLength": 12000, "pattern": r"\S"},
+        "topic": {"type": "string", "pattern": r"\S"},
+        "page_change": {"type": "string", "pattern": r"\S"},
     },
 }
 
