@@ -293,6 +293,12 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
         reason = str(error)[:500]
         provider_error = stage == "inference" and (isinstance(error, ProviderPause) or
                          isinstance(error, urllib.error.HTTPError) and error.code in (401, 403, 429))
+        if stage == "prepare":
+            permanent = isinstance(error, ValueError) or (isinstance(error, urllib.error.HTTPError)
+                        and 400 <= error.code < 500 and error.code not in (408, 429))
+            state = "needs_owner_action" if permanent else "retry_at"
+            if not permanent:
+                retry_at = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()
         if provider_error:
             state = "needs_owner_action"
             reason = str(error) if isinstance(error, ProviderPause) else f"Provider HTTP {error.code}; owner retry required unless reset supplied."

@@ -127,6 +127,24 @@ class BacklogFlowTest(unittest.TestCase):
         self.assertIn('One committed report.', self.request('/items/1')[1])
         self.assertNotIn('One committed report.', self.request('/items/3')[1])
 
+    def test_source_failure_does_not_starve_later_capture_and_owner_can_retry(self):
+        self.request('/capture', data={'url': 'https://example.com/offline'})
+        self.request('/capture', data={'url': 'https://example.com/available'})
+        with self.assertRaises(OSError):
+            process_next(self.database, lambda _: (_ for _ in ()).throw(OSError('Publisher offline')), lambda _: RESULT)
+        self.stop_server()
+        self.start_server()
+        self.assertIn('retry_at', self.request('/backlog')[1])
+        self.assertEqual(process_next(self.database, lambda _: SOURCE, lambda _: RESULT), 'proposed')
+        self.assertIn('One committed report.', self.request('/items/2')[1])
+        self.assertNotIn('One committed report.', self.request('/items/1')[1])
+        self.request('/jobs/1/retry', data={})
+        with self.assertRaises(ValueError):
+            process_next(self.database, lambda _: (_ for _ in ()).throw(ValueError('Robots disallow source')), lambda _: RESULT)
+        self.assertIn('Needs_Owner_Action', self.request('/items/1')[1])
+        self.request('/jobs/1/retry', data={})
+        self.assertEqual(process_next(self.database, lambda _: SOURCE, lambda _: RESULT), 'proposed')
+
 
 if __name__ == '__main__':
     unittest.main()
