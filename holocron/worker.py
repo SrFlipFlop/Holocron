@@ -245,13 +245,20 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                 connection.execute("BEGIN IMMEDIATE")
                 if not owns(connection):
                     return "superseded"
-                connection.execute("INSERT OR IGNORE INTO source_versions "
-                                   "(item_id, title, publisher, published_at, observed_at, fingerprint, extraction_version) "
-                                   "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                                   (item_id, source["title"], source["publisher"], source.get("published_at"), now, fingerprint, source.get("extraction_version", "html-v1")))
-                version_id = connection.execute(
-                    "SELECT id FROM source_versions WHERE item_id = ? AND fingerprint = ?", (item_id, fingerprint)
-                ).fetchone()[0]
+                latest = connection.execute(
+                    "SELECT id,content_fingerprint FROM source_versions WHERE item_id=? ORDER BY id DESC LIMIT 1",
+                    (item_id,)).fetchone()
+                if latest and latest[1] == fingerprint:
+                    version_id = latest[0]
+                else:
+                    # Content equality deduplicates consecutive observations only. A return
+                    # to older content is a new revision with its own analysis and review.
+                    revision = hashlib.sha256(f"{fingerprint}:{latest[0]}".encode()).hexdigest() if latest else fingerprint
+                    version_id = connection.execute("INSERT INTO source_versions "
+                        "(item_id,title,publisher,published_at,observed_at,fingerprint,extraction_version,content_fingerprint) "
+                        "VALUES (?,?,?,?,?,?,?,?)",
+                        (item_id, source["title"], source["publisher"], source.get("published_at"), now,
+                         revision, source.get("extraction_version", "html-v1"), fingerprint)).lastrowid
                 for ordinal, passage in enumerate(passages, 1):
                     connection.execute("INSERT OR IGNORE INTO passages (version_id, ordinal, text) VALUES (?, ?, ?)",
                                        (version_id, ordinal, passage))

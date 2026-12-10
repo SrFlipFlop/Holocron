@@ -126,3 +126,27 @@ class ReviewFlowTest(unittest.TestCase):
         self.assertNotIn('Unverifiable model assertion.', published)
         self.assertIn('Owner contribution', published)
         self.assertIn('An explicit personal note.', published)
+
+    def test_returning_source_content_is_a_new_reviewable_revision(self):
+        def analyze(payload):
+            text = payload['passages'][0]['text']
+            return {'brief_summary': text, 'detailed_summary': 'Details: ' + text, 'takeaways': [],
+                    'claims': [{'text': text, 'passage_id': 1}], 'topic': 'Security', 'page_change': text}
+        self.propose(text='Original advisory A.')
+        self.request('/proposals/1/review', data={'decision': 'accept'})
+        for text in ['Revised advisory B.', 'Original advisory A.']:
+            self.request('/items/1/refresh', data={})
+            self.assertEqual(process_next(self.database, lambda _, text=text: {
+                'title': 'Advisory', 'publisher': 'Example', 'text': text}, analyze), 'proposed')
+        self.stop_server()
+        self.start_server()
+        latest = self.request('/items/1')[1]
+        self.assertIn('Retained source version #3', latest)
+        self.assertIn('Details: Original advisory A.', latest)
+        self.assertEqual(self.request('/proposals/3/review', data={'decision': 'accept', 'acknowledge': 'yes'})[0], 200)
+        self.assertIn('Revised advisory B.', self.request('/sources/2')[1])
+        self.assertIn('Original advisory A.', self.request('/sources/1')[1])
+        self.request('/items/1/refresh', data={})
+        process_next(self.database, lambda _: {'title': 'Advisory', 'publisher': 'Example',
+                     'text': 'Original advisory A.'}, analyze)
+        self.assertEqual(self.request('/proposals/4')[0], 404)

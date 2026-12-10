@@ -129,6 +129,10 @@ def initialize(database):
     with connect(database) as connection:
         connection.execute("PRAGMA journal_mode = WAL")
         connection.executescript(SCHEMA + review.SCHEMA + discovery.SCHEMA + kev.SCHEMA)
+        version_columns = {row[1] for row in connection.execute("PRAGMA table_info(source_versions)")}
+        if "content_fingerprint" not in version_columns:
+            connection.execute("ALTER TABLE source_versions ADD COLUMN content_fingerprint TEXT")
+            connection.execute("UPDATE source_versions SET content_fingerprint=fingerprint")
         review_columns = {row[1] for row in connection.execute("PRAGMA table_info(review_decisions)")}
         if "citations" not in review_columns:
             connection.execute("ALTER TABLE review_decisions ADD COLUMN citations TEXT NOT NULL DEFAULT '[]'")
