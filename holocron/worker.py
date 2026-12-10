@@ -213,27 +213,36 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                                   (job_id, token, datetime.now(timezone.utc).isoformat())).fetchone()
 
     try:
-        source = fetcher(url)
-        text = source["text"]
-        if not isinstance(text, str) or not text.strip():
-            raise ValueError("No source text was extracted.")
-        passages = [part.strip() for part in text.split("\n") if part.strip()][:80]
-        fingerprint = hashlib.sha256(text.encode()).hexdigest()
         with connect(database) as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            if not owns(connection):
-                return "superseded"
-            connection.execute("INSERT OR IGNORE INTO source_versions "
-                               "(item_id, title, publisher, published_at, observed_at, fingerprint, extraction_version) "
-                               "VALUES (?, ?, ?, ?, ?, ?, 'html-v1')",
-                               (item_id, source["title"], source["publisher"], source.get("published_at"), now, fingerprint))
-            version_id = connection.execute(
-                "SELECT id FROM source_versions WHERE item_id = ? AND fingerprint = ?", (item_id, fingerprint)
-            ).fetchone()[0]
-            for ordinal, passage in enumerate(passages, 1):
-                connection.execute("INSERT OR IGNORE INTO passages (version_id, ordinal, text) VALUES (?, ?, ?)",
-                                   (version_id, ordinal, passage))
-            connection.execute("UPDATE source_items SET status = 'waiting_for_inference' WHERE id = ?", (item_id,))
+            retained = connection.execute("SELECT id, title, publisher FROM source_versions WHERE item_id = ? ORDER BY id DESC LIMIT 1",
+                                          (item_id,)).fetchone()
+            if retained:
+                version_id, title, publisher = retained
+                passages = [row[0] for row in connection.execute("SELECT text FROM passages WHERE version_id = ? ORDER BY ordinal",
+                                                               (version_id,))]
+                source = {"title": title, "publisher": publisher}
+        if not retained:
+            source = fetcher(url)
+            text = source["text"]
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError("No source text was extracted.")
+            passages = [part.strip() for part in text.split("\n") if part.strip()][:80]
+            fingerprint = hashlib.sha256(text.encode()).hexdigest()
+            with connect(database) as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                if not owns(connection):
+                    return "superseded"
+                connection.execute("INSERT OR IGNORE INTO source_versions "
+                                   "(item_id, title, publisher, published_at, observed_at, fingerprint, extraction_version) "
+                                   "VALUES (?, ?, ?, ?, ?, ?, 'html-v1')",
+                                   (item_id, source["title"], source["publisher"], source.get("published_at"), now, fingerprint))
+                version_id = connection.execute(
+                    "SELECT id FROM source_versions WHERE item_id = ? AND fingerprint = ?", (item_id, fingerprint)
+                ).fetchone()[0]
+                for ordinal, passage in enumerate(passages, 1):
+                    connection.execute("INSERT OR IGNORE INTO passages (version_id, ordinal, text) VALUES (?, ?, ?)",
+                                       (version_id, ordinal, passage))
+                connection.execute("UPDATE source_items SET status = 'waiting_for_inference' WHERE id = ?", (item_id,))
         payload = {"url": url, "title": source["title"], "publisher": source["publisher"],
                    "source_version": version_id,
                    "passages": [{"id": i, "text": p} for i, p in enumerate(passages, 1)]}

@@ -53,11 +53,33 @@ class BacklogFlowTest(unittest.TestCase):
             self.assertIn('provider', backlog.lower())
             self.assertEqual(process_next(self.database, lambda _: SOURCE, lambda _: RESULT), 'idle')
             clock.now.return_value = now + timedelta(seconds=61)
-            self.assertEqual(process_next(self.database, lambda _: SOURCE, lambda _: RESULT), 'proposed')
+            self.assertEqual(process_next(self.database, lambda _: (_ for _ in ()).throw(RuntimeError('Publisher offline')), lambda _: RESULT), 'proposed')
             self.assertEqual(process_next(self.database, lambda _: SOURCE, lambda _: RESULT), 'idle')
         page = self.request('/items/1')[1]
         self.assertIn('Never discard', page)
         self.assertEqual(page.count('One committed report.'), 1)
+        self.assertIn('Attempts: 2', self.request('/backlog')[1])
+
+    def test_expired_worker_cannot_overwrite_reclaimed_result(self):
+        self.request('/capture', data={'url': 'https://example.com/interrupted'})
+        self.request('/capture', data={'url': 'https://example.com/other'})
+        now = datetime(2026, 12, 10, 10, 0, tzinfo=timezone.utc)
+        with patch('holocron.worker.datetime') as clock:
+            clock.now.return_value = now
+
+            def interrupted(_):
+                self.assertEqual(process_next(self.database, lambda _: SOURCE, lambda _: RESULT), 'idle')
+                clock.now.return_value = now + timedelta(minutes=6)
+                self.assertEqual(process_next(self.database, lambda _: SOURCE, lambda _: RESULT), 'proposed')
+                return dict(RESULT, brief_summary='Stale worker output')
+
+            self.assertEqual(process_next(self.database, lambda _: SOURCE, interrupted), 'superseded')
+        self.stop_server()
+        self.start_server()
+        page = self.request('/items/1')[1]
+        self.assertIn('One committed report.', page)
+        self.assertNotIn('Stale worker output', page)
+        self.assertIn('State: waiting', self.request('/backlog')[1])
         self.assertIn('Attempts: 2', self.request('/backlog')[1])
 
 
