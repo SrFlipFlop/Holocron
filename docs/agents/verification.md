@@ -34,11 +34,32 @@ Stop the app, then remove the isolated data with `rm -rf "$verify_dir"` after in
 
 ## Owner live trial
 
-Follow the [analysis setup](../../README.md#analyse-a-captured-source) with one permitted public URL and an enabled OpenAI API project. Record the chosen route, model, observed account limits, source fidelity of summaries and claim citations, and usefulness. This is a separate owner judgment; the fixture proves the repeatable state transitions and visible evidence links.
+Follow the [analysis setup](../../README.md#analyse-a-captured-source) with one permitted public HTML article and the owner's explicit **ChatGPT plan-usage OAuth consent** for Holocron. Select a model returned by `python3 -m holocron.chatgpt_auth models` for that account. Eligibility is established by the granted plan-usage scope, available model and completed inference; a subscription or successful identity sign-in alone is insufficient. This route needs no ordinary OpenAI API project or API key. See the official [sign-in](https://developers.openai.com/siwc/token-sharing-open-source/sign-in) and [model/inference](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference) requirements.
+
+In ChatGPT Settings → Usage, choose a small Holocron allowance, leave extra credit spending disabled, and record only the limits/reset times actually displayed. Run one worker invocation against the same database as the app, then follow [the review path](#review-a-knowledge-page-proposal) through search and published-page read-back if accepting or correcting. On a provider failure, retain its error and the backlog state; resolve eligibility or usage before retrying. Fixture success proves repeatable state transitions and visible evidence links; source fidelity and usefulness remain owner judgments.
+
+### Live-trial evidence template
+
+Copy this table into the trial record and replace each pending field with an observation or an explicit reason it could not be checked. Keep credentials, authorization callback URLs and private account details out of the record. A failed or deferred trial remains pending; it does not establish product usefulness.
+
+| Evidence | Observation |
+| --- | --- |
+| Trial date, repository commit, database location | Pending owner trial. |
+| Route | Holocron `--provider chatgpt`; Sign in with ChatGPT plan usage; public Responses API. Live confirmation pending. |
+| Actual eligibility | Pending: consent granted, `chatgpt.tokens.use.direct` accepted by the sign-in command, account model list returned, one inference completed; record any refusal/error. |
+| Model | Pending: exact account-listed slug passed to `--model`. |
+| Observed limits | Pending: shared/app allowance and reset times before/after, or “not shown”; confirm extra credit spending disabled. |
+| Source and retained version | Pending: publisher, permitted URL/retention basis, item URL/ID, retained source-version link/ID, observed time and fingerprint. |
+| Summaries and takeaways | Pending: fidelity of brief/detailed summaries, uncertainty, and takeaway labels against retained source passages; record corrections. |
+| Cited claims | Pending: each claim's wording and passage/version link, whether that passage supports it, and any missing/overstated support. |
+| Proposal and verifier findings | Pending: topic/proposal link, findings inspected and evidence concerns resolved or acknowledged. |
+| Usefulness | Pending owner judgment: useful for what task, what was missing, and whether to repeat with more sources. |
+| Review decision and read-back | Pending: accept/correct/reject/defer with reason and corrections; if published, page link and successful search/read-back with evidence/history. |
+| Outcome and follow-up | Pending: completed or blocked step, observed error/backlog state, and next owner action. |
 
 ## Backlog pause and restart
 
-Open **Work backlog** from the inbox (`/backlog`). Every job shows its queue time, state, claim count, pause reason, next eligible time, lease and priority. A stopped worker leaves captures waiting without blocking capture. Set a priority between -100 and 100 using the job form; higher values run first, then manual captures, then older jobs. Feed intake is a later slice; its durable hand-off is represented by a discovered-item fixture in the ordering test.
+Open **Work backlog** from the inbox (`/backlog`). Every job shows its queue time, state, claim count, pause reason, next eligible time, lease and priority. A stopped worker leaves captures waiting without blocking capture. Set a priority between -100 and 100 using the job form; higher values run first, then manual captures, then older jobs. Publisher feeds, arXiv, Hacker News and CISA KEV already discover source items into the inbox; explicit **Promote for analysis** queues selected items for this worker. Discovery itself makes no inference requests. See [connector setup](../../README.md#discover-an-approved-publisher-feed).
 
 Each worker invocation claims at most one job, with at most one live five-minute lease across workers. An expired lease can be reclaimed; a stale worker cannot save source preparation, overwrite the winning result, or change its state. A crash can repeat an external inference call, but cannot duplicate the committed analysis. Prepared passages survive inference failures and are reused on retry even if the publisher is offline.
 
