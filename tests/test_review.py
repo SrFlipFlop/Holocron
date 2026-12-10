@@ -150,3 +150,24 @@ class ReviewFlowTest(unittest.TestCase):
         process_next(self.database, lambda _: {'title': 'Advisory', 'publisher': 'Example',
                      'text': 'Original advisory A.'}, analyze)
         self.assertEqual(self.request('/proposals/4')[0], 404)
+
+    def test_old_proposal_opens_its_own_summaries_and_takeaways_after_revision(self):
+        def analyze(payload):
+            text = payload['passages'][0]['text']
+            return {'brief_summary': 'Brief ' + text, 'detailed_summary': 'Detailed ' + text,
+                    'takeaways': [{'kind': 'interpretation', 'text': 'Takeaway ' + text}],
+                    'claims': [{'text': text, 'passage_id': 1}], 'topic': 'Security'}
+        self.request('/capture', data={'url': 'https://example.com/history'})
+        for text in ['Earlier source', 'Latest source']:
+            if text == 'Latest source':
+                self.request('/items/1/refresh', data={})
+            process_next(self.database, lambda _, text=text: {'title': text, 'publisher': 'Example', 'text': text}, analyze)
+        self.stop_server()
+        self.start_server()
+        self.assertIn('href="/analyses/1"', self.request('/proposals/1')[1])
+        old = self.request('/analyses/1')[1]
+        for text in ['Brief Earlier source', 'Detailed Earlier source', 'Takeaway Earlier source', '/sources/1']:
+            self.assertIn(text, old)
+        self.assertNotIn('Latest source', old)
+        self.assertIn('Brief Latest source', self.request('/items/1')[1])
+        self.assertEqual(self.request('/analyses/999')[0], 404)

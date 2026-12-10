@@ -118,6 +118,18 @@ def render(connection, path):
     location = urlsplit(path)
     path = location.path
     parts = path.strip('/').split('/')
+    if len(parts) == 2 and parts[0] == 'analyses' and parts[1].isdigit():
+        aid = int(parts[1])
+        row = connection.execute('SELECT a.brief_summary,a.detailed_summary,v.id,v.item_id,v.title '
+                                 'FROM analyses a JOIN source_versions v ON v.id=a.version_id WHERE a.id=?', (aid,)).fetchone()
+        if not row:
+            return None
+        brief, detailed, version_id, item_id, title = row
+        takeaways = connection.execute('SELECT kind,text FROM takeaways WHERE analysis_id=? ORDER BY ordinal', (aid,)).fetchall()
+        return (f'<h2>Analysis #{aid}: {esc(title)}</h2><p><a href="/items/{item_id}">Current source item and capture history</a> · '
+                f'<a href="/sources/{version_id}">Retained source version #{version_id}</a></p>'
+                f'<h3>Brief summary</h3><p>{esc(brief)}</p><h3>Detailed summary</h3><p>{esc(detailed)}</p><h3>Takeaways</h3><ul>' +
+                ''.join(f'<li>{esc(kind)}: {esc(text)}</li>' for kind,text in takeaways) + '</ul>')
     if path == '/search':
         query = parse_qs(location.query).get('q', [''])[0].strip()
         body = ('<h2>Find knowledge pages</h2><form method="get" action="/search">'
@@ -180,7 +192,7 @@ def render(connection, path):
         supported_draft = '\n'.join(c['text'] for c in json.loads(citations))
         diff = '\n'.join(difflib.unified_diff(old.splitlines(), (old + '\n\n' + supported_draft).strip().splitlines(), fromfile='Published page', tofile='Proposed page', lineterm=''))
         item = connection.execute('SELECT v.item_id FROM analyses a JOIN source_versions v ON v.id=a.version_id WHERE a.id=?', (aid,)).fetchone()[0]
-        body = f'<p><a href="/items/{item}">Source item, summaries and takeaways</a></p><h2>Topic proposal: {esc(topic)}</h2><p>Status: {esc(status)}</p><h3>Proposed diff</h3><pre>{esc(diff)}</pre><h3>Verifier findings</h3>'
+        body = f'<p><a href="/analyses/{aid}">Source version summaries and takeaways</a> · <a href="/items/{item}">Current source item</a></p><h2>Topic proposal: {esc(topic)}</h2><p>Status: {esc(status)}</p><h3>Proposed diff</h3><pre>{esc(diff)}</pre><h3>Verifier findings</h3>'
         body += ''.join(f'<p>{esc(f)}</p>' for f in checks)
         if draft.strip() != supported_draft.strip():
             body += '<h3>Model prose (excluded from publication)</h3><pre>' + esc(draft) + '</pre>'
