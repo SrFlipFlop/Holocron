@@ -84,6 +84,8 @@ class AnalysisFlowTest(unittest.TestCase):
                     "detailed_summary": "The report contains a claim and context.",
                     "takeaways": [], "claims": [{"text": "The first passage supports the claim", "passage_id": 1}]}
 
+        self.assertEqual(process_next(self.database, lambda _: source, available), "idle")
+        self.request('/jobs/1/retry', data={})
         self.assertEqual(process_next(self.database, lambda _: source, available), "proposed")
         self.assertEqual(process_next(self.database, lambda _: source, available), "idle")
         self.assertEqual(len(calls), 1)

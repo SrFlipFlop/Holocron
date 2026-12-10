@@ -145,6 +145,20 @@ class BacklogFlowTest(unittest.TestCase):
         self.request('/jobs/1/retry', data={})
         self.assertEqual(process_next(self.database, lambda _: SOURCE, lambda _: RESULT), 'proposed')
 
+    def test_invalid_model_result_does_not_starve_later_capture(self):
+        self.request('/capture', data={'url': 'https://example.com/invalid-analysis'})
+        self.request('/capture', data={'url': 'https://example.com/later-analysis'})
+        with self.assertRaises(ValueError):
+            process_next(self.database, lambda _: SOURCE, lambda _: dict(RESULT, brief_summary=None))
+        self.stop_server()
+        self.start_server()
+        self.assertIn('retry_at', self.request('/backlog')[1])
+        self.assertEqual(process_next(self.database, lambda _: SOURCE, lambda _: RESULT), 'proposed')
+        self.assertIn('One committed report.', self.request('/items/2')[1])
+        self.assertNotIn('One committed report.', self.request('/items/1')[1])
+        self.request('/jobs/1/retry', data={})
+        self.assertEqual(process_next(self.database, lambda _: SOURCE, lambda _: RESULT), 'proposed')
+
 
 if __name__ == '__main__':
     unittest.main()

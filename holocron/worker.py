@@ -288,8 +288,8 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
             connection.execute("UPDATE source_items SET status = 'proposed' WHERE id = ?", (item_id,))
         return "proposed"
     except Exception as error:
-        retry_at = None
-        state = "waiting"
+        retry_at = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()
+        state = "retry_at"
         reason = str(error)[:500]
         provider_error = stage == "inference" and (isinstance(error, ProviderPause) or
                          isinstance(error, urllib.error.HTTPError) and error.code in (401, 403, 429))
@@ -297,10 +297,11 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
             permanent = isinstance(error, ValueError) or (isinstance(error, urllib.error.HTTPError)
                         and 400 <= error.code < 500 and error.code not in (408, 429))
             state = "needs_owner_action" if permanent else "retry_at"
-            if not permanent:
-                retry_at = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()
+            if permanent:
+                retry_at = None
         if provider_error:
             state = "needs_owner_action"
+            retry_at = None
             reason = str(error) if isinstance(error, ProviderPause) else f"Provider HTTP {error.code}; owner retry required unless reset supplied."
             reset = error.headers.get("Retry-After") if isinstance(error, urllib.error.HTTPError) and error.headers else None
             if reset:
