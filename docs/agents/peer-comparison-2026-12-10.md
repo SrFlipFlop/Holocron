@@ -15,7 +15,9 @@ After both reports finished, Codex reproduced all three Antigravity findings:
 | Empty owner prose during correction | Clearing the owner-contribution field rejects valid corrected cited claims before publication text is assembled | The UI says “Owner contribution”; its optional nature follows from the behavior, rather than an explicit “optional” label. |
 | Invalid HN story URL | One non-public URL aborts the batch and retains zero valid discoveries | A concrete robustness defect; the cited acceptance paragraph explicitly covers dead/deleted/non-story entries, so the requirement attribution was broader than its literal text. |
 
-Antigravity owns the fixes on `spec-1-agy-peer-fixes`; Codex will inspect the resulting changes and verification. Update the development handoff with the final commit and checks.
+Antigravity implemented the fixes in separate commits `99a6493`, `6e0c7b1` and `6c686a3`, then merged the integration tip into its branch as `e091fc8`. Codex cross-reviewed all three changes and their regressions, confirming resolution without requesting further fixes. The full final suite passed 68 tests in 207.114 seconds, including local HTTP/socket and restart checks.
+
+A fresh Antigravity merger integrated the tested branch as `0858744`, verified both ancestors, a clean worktree and exact tree equality with `e091fc8`. Completed worktrees were removed after handoff; commits remain on the saved branches.
 
 This run demonstrates additional defect discovery from independent review and useful qualification through cross-validation. It does not measure overall model quality, implementation quality, or cost. No comparable token/cost measurements were collected.
 
