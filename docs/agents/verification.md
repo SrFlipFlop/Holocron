@@ -36,6 +36,16 @@ Stop the app, then remove the isolated data with `rm -rf "$verify_dir"` after in
 
 Follow the [analysis setup](../../README.md#analyse-a-captured-source) with one permitted public URL and an enabled OpenAI API project. Record the chosen route, model, observed account limits, source fidelity of summaries and claim citations, and usefulness. This is a separate owner judgment; the fixture proves the repeatable state transitions and visible evidence links.
 
+## Backlog pause and restart
+
+Open **Work backlog** from the inbox (`/backlog`). Every job shows its queue time, state, claim count, pause reason, next eligible time, lease and priority. A stopped worker leaves captures waiting without blocking capture. Set a priority between -100 and 100 using the job form; higher values run first, then manual captures, then older jobs. Feed intake is a later slice; its durable hand-off is represented by a discovered-item fixture in the ordering test.
+
+Each worker invocation claims at most one job, with at most one live five-minute lease across workers. An expired lease can be reclaimed; a stale worker cannot save source preparation, overwrite the winning result, or change its state. A crash can repeat an external inference call, but cannot duplicate the committed analysis. Prepared passages survive inference failures and are reused on retry even if the publisher is offline.
+
+HTTP 401/403/429 and recognized streaming usage/auth signals pause the provider for the entire backlog. `Retry-After` seconds or an HTTP date supplies the observed reset time. Without a reliable reset the UI requires **Retry job** after the owner resolves the provider problem; no subscription reset schedule is assumed. A known reset remains enforced even when the owner presses Retry early. Other failures retain the item and diagnostic and leave the job waiting for a later invocation or owner retry.
+
+The automated backlog tests submit real capture, priority and retry forms, inspect the private UI after restart, simulate observed provider resets, and expire a worker lease while another invocation completes. They verify retained evidence, source notes, manual priority, provider-wide pauses and one committed result. All provider responses and clock movement are deterministic boundary fixtures; these checks make no claim about model quality or live account eligibility.
+
 ## Review a knowledge-page proposal
 
 After analysis, follow **Review proposal** from the source item or **Review proposals** from the inbox. Inspect the proposed topic, additive diff, cited claims and retained passages, current page evidence, and verifier findings. Accept publishes only after this explicit owner action. Correct lets the owner change the topic, contribution, and cited claim wording; clearing a claim removes it from the published citations while its original remains in the audit. Missing passages block publication unless the owner removes those claims. A correction without citations is a personal contribution, not a supported source claim.

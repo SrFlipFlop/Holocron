@@ -7,6 +7,8 @@ import ipaddress
 import json
 import os
 import socket
+import uuid
+from email.utils import parsedate_to_datetime
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -15,6 +17,10 @@ from urllib.parse import urlsplit
 
 from .app import canonical_url, connect, initialize
 from .review import propose
+
+
+class ProviderPause(RuntimeError):
+    """An observed provider usage/auth signal without a trustworthy reset time."""
 
 
 class _Text(html.parser.HTMLParser):
@@ -135,6 +141,8 @@ def chatgpt_analysis(payload, credentials, model):
         elif kind in ("response.failed", "response.incomplete", "error"):
             detail = (event.get("response") or {}).get("error") or event.get("error") or {}
             code = detail.get("code") or kind
+            if code in ("rate_limit_exceeded", "usage_limit_reached", "insufficient_quota", "invalid_api_key", "authentication_error"):
+                raise ProviderPause(f"Provider reported {code}; owner retry required.")
             raise RuntimeError(f"ChatGPT response ended with {code}.")
         event_data.clear()
 
@@ -179,56 +187,91 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
     initialize(Path(database))
     if analyzer is None:
         raise ValueError("Choose an enabled analyzer before processing.")
-    now = datetime.now(timezone.utc).isoformat()
-    lease_until = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()
+    started = datetime.now(timezone.utc)
+    now = started.isoformat()
+    lease_until = (started + timedelta(minutes=5)).isoformat()
+    token = uuid.uuid4().hex
     with connect(database) as connection:
         connection.execute("BEGIN IMMEDIATE")
+        pause = connection.execute("SELECT retry_at FROM provider_pause WHERE id = 1").fetchone()
+        if pause and (pause[0] is None or pause[0] > now):
+            return "idle"
+        connection.execute("DELETE FROM provider_pause")
+        if connection.execute("SELECT 1 FROM jobs WHERE status = 'running' AND lease_until >= ?", (now,)).fetchone():
+            return "idle"
         row = connection.execute(
-            "SELECT j.id, j.item_id, i.canonical_url FROM jobs j JOIN source_items i ON i.id = j.item_id "
-            "WHERE j.status = 'waiting' OR (j.status = 'running' AND j.lease_until < ?) ORDER BY j.id LIMIT 1",
-            (now,),
+            "SELECT j.id, j.item_id, i.canonical_url, j.refresh_requested FROM jobs j JOIN source_items i ON i.id = j.item_id "
+            "WHERE (j.status IN ('waiting', 'retry_at') AND (j.retry_at IS NULL OR j.retry_at <= ?)) "
+            "OR (j.status = 'running' AND j.lease_until < ?) "
+            "ORDER BY j.priority DESC, EXISTS(SELECT 1 FROM captures c WHERE c.item_id = j.item_id "
+            "AND c.provenance = 'manual capture') DESC, j.id LIMIT 1",
+            (now, now),
         ).fetchone()
         if not row:
             return "idle"
-        job_id, item_id, url = row
-        connection.execute("UPDATE jobs SET status = 'running', lease_until = ?, last_error = NULL WHERE id = ?",
-                           (lease_until, job_id))
+        job_id, item_id, url, refresh_requested = row
+        connection.execute("UPDATE jobs SET status = 'running', lease_until = ?, claim_token = ?, "
+                           "attempts = attempts + 1, retry_at = NULL WHERE id = ?", (lease_until, token, job_id))
         connection.execute("UPDATE source_items SET status = 'preparing' WHERE id = ?", (item_id,))
+    stage = "prepare"
+    def owns(connection):
+        return connection.execute("SELECT 1 FROM jobs WHERE id = ? AND status = 'running' "
+                                  "AND claim_token = ? AND lease_until > ?",
+                                  (job_id, token, datetime.now(timezone.utc).isoformat())).fetchone()
+
     try:
-        source = fetcher(url)
-        text = source["text"]
-        if not isinstance(text, str) or not text.strip():
-            raise ValueError("No source text was extracted.")
-        passages = [part.strip() for part in text.split("\n") if part.strip()][:80]
-        fingerprint = hashlib.sha256(text.encode()).hexdigest()
         with connect(database) as connection:
-            connection.execute("INSERT OR IGNORE INTO source_versions "
-                               "(item_id, title, publisher, published_at, observed_at, fingerprint, extraction_version) "
-                               "VALUES (?, ?, ?, ?, ?, ?, 'html-v1')",
-                               (item_id, source["title"], source["publisher"], source.get("published_at"), now, fingerprint))
-            version_id = connection.execute(
-                "SELECT id FROM source_versions WHERE item_id = ? AND fingerprint = ?", (item_id, fingerprint)
-            ).fetchone()[0]
-            for ordinal, passage in enumerate(passages, 1):
-                connection.execute("INSERT OR IGNORE INTO passages (version_id, ordinal, text) VALUES (?, ?, ?)",
-                                   (version_id, ordinal, passage))
-            connection.execute("UPDATE source_items SET status = 'waiting_for_inference' WHERE id = ?", (item_id,))
+            retained = connection.execute("SELECT id, title, publisher FROM source_versions WHERE item_id = ? ORDER BY id DESC LIMIT 1",
+                                          (item_id,)).fetchone()
+            if refresh_requested:
+                retained = None
+            if retained:
+                version_id, title, publisher = retained
+                passages = [row[0] for row in connection.execute("SELECT text FROM passages WHERE version_id = ? ORDER BY ordinal",
+                                                               (version_id,))]
+                source = {"title": title, "publisher": publisher}
+        if not retained:
+            source = fetcher(url)
+            text = source["text"]
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError("No source text was extracted.")
+            passages = [part.strip() for part in text.split("\n") if part.strip()][:80]
+            fingerprint = hashlib.sha256(text.encode()).hexdigest()
+            with connect(database) as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                if not owns(connection):
+                    return "superseded"
+                connection.execute("INSERT OR IGNORE INTO source_versions "
+                                   "(item_id, title, publisher, published_at, observed_at, fingerprint, extraction_version) "
+                                   "VALUES (?, ?, ?, ?, ?, ?, 'html-v1')",
+                                   (item_id, source["title"], source["publisher"], source.get("published_at"), now, fingerprint))
+                version_id = connection.execute(
+                    "SELECT id FROM source_versions WHERE item_id = ? AND fingerprint = ?", (item_id, fingerprint)
+                ).fetchone()[0]
+                for ordinal, passage in enumerate(passages, 1):
+                    connection.execute("INSERT OR IGNORE INTO passages (version_id, ordinal, text) VALUES (?, ?, ?)",
+                                       (version_id, ordinal, passage))
+                connection.execute("UPDATE jobs SET refresh_requested = 0 WHERE id = ?", (job_id,))
+                connection.execute("UPDATE source_items SET status = 'waiting_for_inference' WHERE id = ?", (item_id,))
         payload = {"url": url, "title": source["title"], "publisher": source["publisher"],
                    "source_version": version_id,
                    "passages": [{"id": i, "text": p} for i, p in enumerate(passages, 1)]}
         with connect(database) as connection:
             payload['existing_topics'] = [row[0] for row in connection.execute('SELECT topic FROM knowledge_pages ORDER BY topic LIMIT 100')]
+        stage = "inference"
         result = analyzer(payload)
         _validate(result, len(passages))
         with connect(database) as connection:
             connection.execute("BEGIN IMMEDIATE")
+            if not owns(connection):
+                return "superseded"
             inserted = connection.execute("INSERT OR IGNORE INTO analyses "
                                "(version_id, brief_summary, detailed_summary, model, prompt_version, created_at) "
                                "VALUES (?, ?, ?, ?, 'analysis-v2', ?)",
                                (version_id, result["brief_summary"], result["detailed_summary"],
-                                model, now))
+                                model, now)).rowcount
             analysis_id = connection.execute("SELECT id FROM analyses WHERE version_id = ?", (version_id,)).fetchone()[0]
-            if inserted.rowcount:
+            if inserted:
                 for ordinal, takeaway in enumerate(result["takeaways"], 1):
                     connection.execute("INSERT INTO takeaways (analysis_id, ordinal, kind, text) VALUES (?, ?, ?, ?)",
                                        (analysis_id, ordinal, takeaway["kind"], takeaway["text"]))
@@ -237,14 +280,40 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                     connection.execute("INSERT INTO claims (analysis_id, text, passage_ordinal, supported) VALUES (?, ?, ?, ?)",
                                        (analysis_id, claim["text"], passage_id, 1 <= passage_id <= len(passages)))
             propose(connection, analysis_id, version_id, result)
-            connection.execute("UPDATE jobs SET status = 'proposed', lease_until = NULL WHERE id = ?", (job_id,))
+            connection.execute("UPDATE jobs SET status = 'proposed', lease_until = NULL, claim_token = NULL, last_error = NULL, retry_at = NULL WHERE id = ?", (job_id,))
             connection.execute("UPDATE source_items SET status = 'proposed' WHERE id = ?", (item_id,))
         return "proposed"
     except Exception as error:
+        retry_at = None
+        state = "waiting"
+        reason = str(error)[:500]
+        provider_error = stage == "inference" and (isinstance(error, ProviderPause) or
+                         isinstance(error, urllib.error.HTTPError) and error.code in (401, 403, 429))
+        if provider_error:
+            state = "needs_owner_action"
+            reason = str(error) if isinstance(error, ProviderPause) else f"Provider HTTP {error.code}; owner retry required unless reset supplied."
+            reset = error.headers.get("Retry-After") if isinstance(error, urllib.error.HTTPError) and error.headers else None
+            if reset:
+                try:
+                    retry_at = (datetime.now(timezone.utc) + timedelta(seconds=max(0, int(reset)))).isoformat()
+                except (ValueError, OverflowError):
+                    try:
+                        retry_at = parsedate_to_datetime(reset).astimezone(timezone.utc).isoformat()
+                    except (ValueError, TypeError, OverflowError):
+                        pass
+            if retry_at:
+                state = "retry_at"
+                reason = f"Provider HTTP {error.code}; waiting for observed reset."
         with connect(database) as connection:
-            connection.execute("UPDATE jobs SET status = 'waiting', lease_until = NULL, last_error = ? WHERE id = ?",
-                               (str(error)[:500], job_id))
-            connection.execute("UPDATE source_items SET status = 'waiting' WHERE id = ?", (item_id,))
+            connection.execute("BEGIN IMMEDIATE")
+            if not owns(connection):
+                return "superseded"
+            if provider_error:
+                connection.execute("INSERT OR REPLACE INTO provider_pause (id, reason, retry_at) VALUES (1, ?, ?)",
+                                   (reason, retry_at))
+            connection.execute("UPDATE jobs SET status = ?, lease_until = NULL, claim_token = NULL, "
+                               "last_error = ?, retry_at = ? WHERE id = ?", (state, reason, retry_at, job_id))
+            connection.execute("UPDATE source_items SET status = ? WHERE id = ?", (state, item_id))
         raise
 
 

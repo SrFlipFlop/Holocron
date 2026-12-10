@@ -6,6 +6,7 @@ import hmac
 import html
 import ipaddress
 import os
+import re
 import sqlite3
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -16,6 +17,11 @@ from . import review
 
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS provider_pause (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    reason TEXT NOT NULL,
+    retry_at TEXT
+);
 CREATE TABLE IF NOT EXISTS source_items (
     id INTEGER PRIMARY KEY,
     canonical_url TEXT NOT NULL UNIQUE,
@@ -127,6 +133,10 @@ def initialize(database):
         if "citations" not in review_columns:
             connection.execute("ALTER TABLE review_decisions ADD COLUMN citations TEXT NOT NULL DEFAULT '[]'")
         columns = {row[1] for row in connection.execute("PRAGMA table_info(jobs)")}
+        for name, declaration in {"priority": "INTEGER NOT NULL DEFAULT 0", "attempts": "INTEGER NOT NULL DEFAULT 0",
+                                  "retry_at": "TEXT", "claim_token": "TEXT", "refresh_requested": "INTEGER NOT NULL DEFAULT 0"}.items():
+            if name not in columns:
+                connection.execute(f"ALTER TABLE jobs ADD COLUMN {name} {declaration}")
         if "lease_until" not in columns:
             connection.execute("ALTER TABLE jobs ADD COLUMN lease_until TEXT")
         if "last_error" not in columns:
@@ -203,6 +213,36 @@ class CaptureHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.authenticated():
             return
+        if self.path == "/backlog":
+            with connect(self.server.database) as connection:
+                pause = connection.execute("SELECT reason, retry_at FROM provider_pause WHERE id = 1").fetchone()
+                jobs = connection.execute(
+                    "SELECT j.id, j.item_id, i.original_url, j.status, j.created_at, j.attempts, "
+                    "j.retry_at, j.last_error, j.priority, j.lease_until FROM jobs j "
+                    "JOIN source_items i ON i.id = j.item_id ORDER BY j.priority DESC, "
+                    "EXISTS(SELECT 1 FROM captures c WHERE c.item_id = j.item_id AND c.provenance = 'manual capture') DESC, j.id"
+                ).fetchall()
+            body = '<p><a href="/">← Inbox</a></p><p>Higher priority first, then manual captures, then oldest jobs.</p>'
+            if pause:
+                body += f'<p>Provider pause: {html.escape(pause[0])} · Next eligible: {html.escape(pause[1] or "owner retry required")}</p>'
+            body += f'<p>{sum(job[5] for job in jobs)} attempted · {sum(job[3] == "proposed" for job in jobs)} completed</p>'
+            for jid, iid, url, status, created, attempts, retry, error, priority, lease in jobs:
+                eligible = retry or ('owner retry required' if status == 'needs_owner_action' else 'now')
+                if status == 'proposed':
+                    eligible = 'completed'
+                elif pause:
+                    eligible = pause[1] or 'owner retry required'
+                reason = error or ('Worker has not claimed this job' if not attempts else 'No pause recorded')
+                body += (f'<article><h2><a href="/items/{iid}">{html.escape(url)}</a></h2>'
+                         f'<p>State: {html.escape(status)} · Queued since: {html.escape(created)}</p>'
+                         f'<p>Attempts: {attempts} · Next eligible: {html.escape(eligible)}</p>'
+                         f'<p>Pause reason: {html.escape(reason)} · Lease: {html.escape(lease or "none")}</p>'
+                         f'<p>Priority: {priority}</p><form method="post" action="/jobs/{jid}/priority">'
+                         '<label>Priority (higher first)<input type="number" name="priority" min="-100" max="100" required></label>'
+                         '<button>Set priority</button></form>'
+                         f'<form method="post" action="/jobs/{jid}/retry"><button>Retry job</button></form></article>')
+            self.respond(200, page("Work backlog", body))
+            return
         with connect(self.server.database) as connection:
             review_body = review.render(connection, self.path)
         if review_body is not None:
@@ -218,7 +258,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 f'<li><a href="/items/{item_id}">{html.escape(url)}</a> · {html.escape(status.title())}</li>'
                 for item_id, url, status in items
             )
-            body = ('<p>Private source item inbox · <a href="/search">Find knowledge</a> · <a href="/review">Review proposals</a></p><form method="post" action="/capture">'
+            body = ('<p>Private source item inbox · <a href="/backlog">Work backlog</a> · <a href="/search">Find knowledge</a> · <a href="/review">Review proposals</a></p><form method="post" action="/capture">'
                     '<label for="url">Public URL</label><input id="url" name="url" type="url" required maxlength="2048" '
                     'placeholder="https://publisher.example/article">'
                     '<label for="note">Private note (optional)</label><textarea id="note" name="note" maxlength="4096"></textarea>'
@@ -301,9 +341,10 @@ class CaptureHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.authenticated():
             return
+        control = re.fullmatch(r"/jobs/(\d+)/(priority|retry)", self.path)
         review_post = self.path.startswith("/proposals/") and self.path.endswith("/review") and self.path.split("/")[2].isdigit()
         refresh_post = self.path.startswith("/items/") and self.path.endswith("/refresh") and self.path.split("/")[2].isdigit()
-        if self.path != "/capture" and not review_post and not refresh_post:
+        if self.path != "/capture" and not review_post and not refresh_post and not control:
             self.respond(404, page("Not found", "<p>Page not found.</p>"))
             return
         origin = self.headers.get("Origin")
@@ -319,6 +360,30 @@ class CaptureHandler(BaseHTTPRequestHandler):
             if size < 0 or size > 65536:
                 raise ValueError("Form is too large.")
             fields = parse_qs(self.rfile.read(size).decode("utf-8"), keep_blank_values=True, strict_parsing=True)
+            if control:
+                job_id, action = control.groups()
+                if action == "priority":
+                    if set(fields) != {"priority"} or len(fields["priority"]) != 1:
+                        raise ValueError("Enter one priority.")
+                    priority = int(fields["priority"][0])
+                    if not -100 <= priority <= 100:
+                        raise ValueError("Priority must be between -100 and 100.")
+                elif fields:
+                    raise ValueError("Retry accepts no fields.")
+                with connect(self.server.database) as connection:
+                    connection.execute("BEGIN IMMEDIATE")
+                    job = connection.execute("SELECT item_id, status FROM jobs WHERE id = ?", (job_id,)).fetchone()
+                    if not job:
+                        raise ValueError("Job not found.")
+                    if action == "priority":
+                        connection.execute("UPDATE jobs SET priority = ? WHERE id = ?", (priority, job_id))
+                    elif job[1] not in ("running", "proposed"):
+                        # Unknown reset/auth pauses require an explicit owner retry; a known reset cannot be bypassed.
+                        connection.execute("DELETE FROM provider_pause WHERE retry_at IS NULL")
+                        connection.execute("UPDATE jobs SET status = 'waiting', retry_at = NULL WHERE id = ?", (job_id,))
+                        connection.execute("UPDATE source_items SET status = 'waiting' WHERE id = ?", (job[0],))
+                self.respond(303, "", {"Location": "/backlog"})
+                return
             if review_post or refresh_post:
                 if any(len(values) != 1 for values in fields.values()):
                     raise ValueError("Submit each field once.")
@@ -333,7 +398,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         job = connection.execute("SELECT status FROM jobs WHERE item_id=?", (item_id,)).fetchone()
                         if not job or job[0] == "running":
                             raise ValueError("Source does not exist or is currently processing.")
-                        connection.execute("UPDATE jobs SET status='waiting', last_error=NULL WHERE item_id=?", (item_id,))
+                        connection.execute("UPDATE jobs SET status='waiting', last_error=NULL, retry_at=NULL, refresh_requested=1 WHERE item_id=?", (item_id,))
                         location = f"/items/{item_id}"
                 self.send_response(303)
                 self.send_header("Location", location)
