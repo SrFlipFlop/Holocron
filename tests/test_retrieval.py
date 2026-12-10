@@ -1,0 +1,40 @@
+"""Private browser retrieval followed by durable page and evidence read-back."""
+import re
+import unittest
+import test_review
+
+
+class RetrievalFlowTest(unittest.TestCase):
+    setUp = test_review.ReviewFlowTest.setUp
+    tearDown = test_review.ReviewFlowTest.tearDown
+    start_server = test_review.ReviewFlowTest.start_server
+    stop_server = test_review.ReviewFlowTest.stop_server
+    request = test_review.ReviewFlowTest.request
+    propose = test_review.ReviewFlowTest.propose
+
+    def test_find_published_page_by_topic_and_source_title_and_read_retained_evidence(self):
+        self.propose()
+        self.assertEqual(self.request('/search?q=Security', password=None)[0], 401)
+        self.assertNotIn('/pages/1', self.request('/search?q=Security')[1])
+        self.request('/proposals/1/review', data={'decision': 'accept'})
+        self.propose('https://other.example/revision', 'Version 1.5 is unaffected.')
+        self.request('/proposals/2/review', data={
+            'decision': 'correct', 'body': 'Owner correction: investigate before applying.',
+            'acknowledge': 'yes'})
+        self.stop_server()
+        self.start_server()
+        for query in ('security', 'advisory'):
+            status, results, _ = self.request('/search?q=' + query)
+            self.assertEqual(status, 200)
+            self.assertEqual(results.count('href="/pages/1"'), 1)
+            self.assertIn('Security', results)
+        page = self.request('/pages/1')[1]
+        self.assertIn('Owner correction: investigate', page)
+        source_path = re.search(r'href="(/sources/1#passage-\d+)"', page).group(1)
+        source = self.request(source_path)[1]
+        self.assertIn('Advisory', source)
+        self.assertIn('Versions 1.0–1.4 are affected.', source)
+        self.assertIn('href="/items/1"', source)
+        prior = self.request('/pages/1/versions/1')[1]
+        self.assertIn('Versions 1.0–1.4', prior)
+        self.assertNotIn('Owner correction: investigate', prior)

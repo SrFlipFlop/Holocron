@@ -205,7 +205,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
         with connect(self.server.database) as connection:
             review_body = review.render(connection, self.path)
         if review_body is not None:
-            self.respond(200, page("Knowledge review", '<p><a href="/">Inbox</a> · <a href="/review">Review proposals</a></p>' + review_body))
+            self.respond(200, page("Knowledge review", '<p><a href="/">Inbox</a> · <a href="/search">Find knowledge</a> · <a href="/review">Review proposals</a></p>' + review_body))
             return
         if self.path == "/":
             with connect(self.server.database) as connection:
@@ -217,7 +217,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 f'<li><a href="/items/{item_id}">{html.escape(url)}</a> · {html.escape(status.title())}</li>'
                 for item_id, url, status in items
             )
-            body = ('<p>Private source item inbox · <a href="/review">Review proposals</a></p><form method="post" action="/capture">'
+            body = ('<p>Private source item inbox · <a href="/search">Find knowledge</a> · <a href="/review">Review proposals</a></p><form method="post" action="/capture">'
                     '<label for="url">Public URL</label><input id="url" name="url" type="url" required maxlength="2048" '
                     'placeholder="https://publisher.example/article">'
                     '<label for="note">Private note (optional)</label><textarea id="note" name="note" maxlength="4096"></textarea>'
