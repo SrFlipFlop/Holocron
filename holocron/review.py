@@ -3,6 +3,7 @@ import difflib
 import html
 import json
 from datetime import datetime, timezone
+from urllib.parse import parse_qs, urlsplit
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS proposals (
@@ -106,7 +107,27 @@ def decide(connection, proposal_id, fields):
 
 def render(connection, path):
     esc = html.escape
+    location = urlsplit(path)
+    path = location.path
     parts = path.strip('/').split('/')
+    if path == '/search':
+        query = parse_qs(location.query).get('q', [''])[0].strip()
+        body = ('<h2>Find knowledge pages</h2><form method="get" action="/search">'
+                '<label for="query">Topic or source title</label>'
+                f'<input id="query" type="search" name="q" value="{esc(query, quote=True)}">'
+                '<button>Search</button></form>')
+        results = []
+        for page_id, topic in connection.execute('SELECT id,topic FROM knowledge_pages ORDER BY topic'):
+            titles = set()
+            versions = connection.execute('SELECT citations FROM page_versions WHERE page_id=?', (page_id,)).fetchall()
+            for (citations,) in versions:
+                for citation in json.loads(citations):
+                    source = connection.execute('SELECT title FROM source_versions WHERE id=?', (citation['version'],)).fetchone()
+                    if source:
+                        titles.add(source[0])
+            if not query or any(query.casefold() in text.casefold() for text in [topic, *titles]):
+                results.append(f'<li><a href="/pages/{page_id}">{esc(topic)}</a><p>{esc(" · ".join(sorted(titles)))}</p></li>')
+        return body + ('<ul>' + ''.join(results) + '</ul>' if results else '<p>No published pages found.</p>')
     if path == '/review':
         rows = connection.execute('SELECT id,topic,status FROM proposals ORDER BY id DESC').fetchall()
         return '<h2>Review proposals</h2>' + ''.join(f'<p><a href="/proposals/{pid}">{esc(topic)}</a> · {esc(status)}</p>' for pid, topic, status in rows)
@@ -117,7 +138,7 @@ def render(connection, path):
             return None
         versions = connection.execute('SELECT id FROM source_versions WHERE item_id=? ORDER BY id', (row[2],)).fetchall()
         passages = connection.execute('SELECT id,text FROM passages WHERE version_id=? ORDER BY ordinal', (version_id,)).fetchall()
-        return (f'<h2>Source version #{version_id}: {esc(row[0])}</h2><a href="{esc(row[1], quote=True)}">Original source</a><h3>Source versions</h3>' +
+        return (f'<h2>Source version #{version_id}: {esc(row[0])}</h2><p><a href="/items/{row[2]}">Source item, summaries and capture history</a></p><a href="{esc(row[1], quote=True)}">Original source</a><h3>Source versions</h3>' +
                 ''.join(f'<a href="/sources/{v[0]}">Version #{v[0]}</a> ' for v in versions) +
                 ''.join(f'<p id="passage-{pid}">{esc(text)}</p>' for pid, text in passages))
     if len(parts) in (2, 4) and parts[0] == 'pages' and parts[1].isdigit():
@@ -128,8 +149,12 @@ def render(connection, path):
         version = next((r for r in rows if len(parts) == 2 or r[0] == int(parts[3])), None)
         if not version:
             return None
-        body = f'<h2>{esc(version[3])}</h2><p>Page version #{version[0]}</p><pre>{esc(version[1])}</pre><h3>Cited claims</h3>'
-        for c in json.loads(version[2]):
+        citations = json.loads(version[2])
+        evidence_state = ('Retained citations are available for inspection. Semantic support has not been verified; '
+                          'citations do not establish source truth or support every sentence in this page.' if citations else
+                          'Insufficient evidence: No retained citations. Treat this page as an owner contribution, not a verified source claim.')
+        body = f'<h2>{esc(version[3])}</h2><p>Page version #{version[0]}</p><p><strong>{evidence_state}</strong></p><pre>{esc(version[1])}</pre><h3>Cited claims</h3>'
+        for c in citations:
             body += f'<p>{esc(c["text"])} · <a href="/sources/{c["version"]}#passage-{c["passage"]}">Source version #{c["version"]}, passage #{c["passage"]}</a></p>'
         return body + '<h3>Previous versions</h3>' + ''.join(f'<a href="/pages/{page_id}/versions/{v[0]}">Version #{v[0]}</a> ' for v in rows)
     if len(parts) == 2 and parts[0] == 'proposals' and parts[1].isdigit():
