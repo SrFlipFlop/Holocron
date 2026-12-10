@@ -96,6 +96,55 @@ class AnalysisFlowTest(unittest.TestCase):
 
 
 class ChatGPTAdapterTest(unittest.TestCase):
+    def test_analysis_request_defines_strict_takeaway_contract(self):
+        sent = []
+        events = (
+            'data: {"type":"response.output_text.delta","delta":"{}"}\n\n'
+            'data: {"type":"response.completed"}\n\n'
+        ).encode()
+
+        def fake_open(request, timeout):
+            sent.append(json.loads(request.data))
+            return io.BytesIO(events)
+
+        with patch("holocron.chatgpt_auth.access_token", return_value="fixture-token"), patch(
+            "holocron.worker.urllib.request.urlopen", side_effect=fake_open
+        ):
+            chatgpt_analysis({"passages": [{"id": 1, "text": "Source text"}]}, Path("unused"), "listed-model")
+
+        request = sent[0]
+        self.assertFalse(request["store"])
+        self.assertTrue(request["stream"])
+        self.assertEqual(request["model"], "listed-model")
+        output_format = request["text"]["format"]
+        self.assertEqual(output_format["type"], "json_schema")
+        self.assertTrue(output_format["strict"])
+        schema = output_format["schema"]
+        self.assertEqual(set(schema["required"]), {
+            "brief_summary", "detailed_summary", "takeaways", "claims", "topic", "page_change"
+        })
+        self.assertFalse(schema["additionalProperties"])
+        takeaways = schema["properties"]["takeaways"]
+        self.assertEqual(takeaways["maxItems"], 5)
+        takeaway = takeaways["items"]
+        self.assertEqual(takeaway["type"], "object")
+        self.assertEqual(set(takeaway["required"]), {"text", "kind"})
+        self.assertFalse(takeaway["additionalProperties"])
+        self.assertEqual(takeaway["properties"]["kind"], {
+            "type": "string", "enum": ["claim", "interpretation", "application"]
+        })
+        self.assertEqual(takeaway["properties"]["text"]["type"], "string")
+        self.assertEqual(takeaway["properties"]["text"]["minLength"], 1)
+        claims = schema["properties"]["claims"]
+        self.assertEqual(claims["maxItems"], 30)
+        self.assertEqual(set(claims["items"]["required"]), {"text", "passage_id"})
+        self.assertFalse(claims["items"]["additionalProperties"])
+        self.assertEqual(claims["items"]["properties"]["passage_id"]["type"], "integer")
+        prompt = request["input"][0]["content"]
+        for kind in ("claim", "interpretation", "application"):
+            self.assertIn(kind, prompt)
+        self.assertIn("nonempty", prompt)
+
     def test_sign_in_checks_id_token_signature_and_nonce(self):
         from cryptography.hazmat.primitives import hashes
         from cryptography.hazmat.primitives.asymmetric import padding, rsa
