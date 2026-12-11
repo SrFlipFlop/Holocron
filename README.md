@@ -22,49 +22,44 @@ The first useful experience is simple: save a source, turn it into a source-back
 
 The longer-term ambition is a second brain that helps me keep up with fast-moving fields and turn what I encounter into things I can remember, check, and act on.
 
-## Run the capture inbox
+## Run Holocron
 
-Python 3.12 or newer is the only runtime requirement. Set an owner password and start the local app:
-
-```bash
-export HOLOCRON_PASSWORD='choose-a-long-private-password'
-python3 -m holocron
-```
-
-Open `http://127.0.0.1:8765/` and sign in with username `owner` and that password. Submit a public HTTP or HTTPS link and an optional private note. The resulting source item page shows its ID, original URL, capture history, and waiting work state. Capture does not require an analysis worker. SQLite data is stored in `data/holocron.sqlite3` by default; set `--database` to choose another path.
-
-The app listens on loopback by default. For phone access, place it behind a private HTTPS reverse proxy or private network tunnel and use `--host` to bind the address the proxy reaches. Basic authentication must be carried over HTTPS outside the local machine. Do not expose the HTTP listener directly to the internet.
-
-The repeatable browser and restart checks are in [the verification guide](docs/agents/verification.md). Automated checks run with `python3 -m unittest discover -s tests -v`.
-
-## Analyse a captured source
-
-Analysis is opt-in. The worker uses the official [Sign in with ChatGPT open-source flow](https://developers.openai.com/siwc/token-sharing-open-source/) with its [Responses API preview requirements](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations). The owner must explicitly approve Holocron's use of their ChatGPT plan. [ChatGPT Plus does not include ordinary API credits](https://help.openai.com/en/articles/6950777-what-is-chatgpt-plus); this separate plan-usage route has its own eligibility and shared limits. No source text is sent until the owner runs the worker with `--provider chatgpt`.
-
-Use a Python environment that satisfies `requirements.txt`. If setup is needed, install the sign-in dependency in a local virtual environment:
+Use Python 3.12 or newer:
 
 ```bash
 python3 -m venv .venv
-source .venv/bin/activate
-python3 -m pip install -r requirements.txt
+.venv/bin/python -m pip install -r requirements.txt
+export HOLOCRON_PASSWORD='choose-a-long-private-password'
+.venv/bin/python -m holocron
 ```
 
-Keep that environment active for the app, sign-in and worker commands.
+Open `http://127.0.0.1:8765/` and sign in as `owner` with that password. The map opens your topic index; the inbox captures links and private notes; Review shows proposed changes; Library contains published knowledge pages. Sources registers discovery connectors, and Backlog shows work, errors, priorities and retries. All of these screens use the same durable SQLite database, `data/holocron.sqlite3` by default (`--database PATH` selects another).
 
-1. Run `python3 -m holocron.chatgpt_auth sign-in`. The command opens a browser for **Continue with ChatGPT** and plan-usage consent, then saves owner-only credentials in ignored `data/chatgpt-auth.json`. Run `python3 -m holocron.chatgpt_auth models` and choose a model slug shown for the signed-in account. The browser sign-in requires the owner at the same machine as the loopback callback.
-2. Select a public publisher that permits this use. Check its terms and retention rights, then add its exact hostname to `HOLOCRON_ALLOWED_HOSTS`. The worker also checks `robots.txt`; a missing or disallowing file stops processing. Start with one short HTML article.
-3. Capture the article through the browser. Run one job from the same directory and database:
+The app includes background analysis and discovery. Both start disabled. In **Settings**, choose what to enable; settings survive restart. Capturing a link always saves it before analysis, even while processing is paused. Review every proposed addition before publication; inspecting a citation does not establish semantic correctness.
+
+### Enable analysis
+
+Sign in once using Holocron's own official ChatGPT plan-usage flow:
+
+```bash
+.venv/bin/python -m holocron.chatgpt_auth sign-in
+.venv/bin/python -m holocron.chatgpt_auth models
+```
+
+Complete browser consent, then choose an available model in **Settings**. Review a publisher's access and retention rules, add its exact hostname to the approved-host list, and explicitly enable analysis. The app then processes queued items sequentially without manual worker commands. Private capture notes stay outside model requests. Observed provider limits and authentication failures remain visible in Backlog; pause processing or retry after resolving an issue. A missing or disallowing `robots.txt` prevents fetching.
+
+Credentials stay in ignored `data/chatgpt-auth.json`; `--credentials PATH` selects another file. The [official plan-usage flow](https://developers.openai.com/siwc/token-sharing-open-source/) has its own eligibility and shared limits; ordinary ChatGPT subscriptions do not provide general API credits.
+
+For an optional single analysis job while app-managed analysis is disabled:
 
 ```bash
 export HOLOCRON_ALLOWED_HOSTS='example.org'
-python3 -m holocron.worker --provider chatgpt --model '<listed-model-slug>' --database data/holocron.sqlite3
+.venv/bin/python -m holocron.worker --provider chatgpt --model '<available-model>'
 ```
 
-Open the captured item again. It shows the retained source version, brief and detailed summaries, up to five takeaways, and each claim's passage link. Missing passages are marked unsupported. Private capture notes stay in Holocron and are excluded from model input. The source page is sent as untrusted data with instructions to ignore embedded commands. A provider or source failure leaves the item and job in the inbox with an error message; rerun the worker after resolving it.
+The app listens on loopback. For phone access, use a private HTTPS reverse proxy or private network tunnel; Basic authentication needs HTTPS outside the local machine. Do not expose the HTTP listener directly to the internet.
 
-For the first live trial, use the [evidence template](docs/agents/verification.md#live-trial-evidence-template) to record actual account eligibility, observed plan limits, retained source evidence, fidelity, usefulness and the review decision. The deterministic fixture test in the [verification guide](docs/agents/verification.md) needs no account or external source.
-
-After processing, open **Review proposal** on the source item. Inspect the cited change and verifier findings, then accept, correct, reject, or defer. Corrections can change the topic and claim wording; earlier source evidence and human contributions remain retained. **Check source revision** queues a new fetch without replacing the earlier source version. See the [review verification path](docs/agents/verification.md#review-a-knowledge-page-proposal) for the full workflow and checker limitations.
+Run deterministic checks with `python3 -m unittest discover -s tests -v`. The [verification guide](docs/agents/verification.md) covers browser checks and isolated live trials.
 
 ### Discover an approved publisher feed
 
@@ -76,7 +71,7 @@ Run one bounded discovery tick against the same database:
 python3 -m holocron.discovery --database data/holocron.sqlite3
 ```
 
-For continuous discovery, schedule that command every 15 minutes with the host's scheduler, using absolute paths and the repository as its working directory. For example, replace the paths in this crontab entry:
+Enable discovery in **Settings** to let the running app poll registered sources when due. As an alternative when app-managed discovery is disabled, schedule the standalone command with the host's scheduler. For example, replace these paths:
 
 ```cron
 */15 * * * * cd /absolute/path/to/Holocron && /absolute/path/to/python3 -m holocron.discovery --database /absolute/path/to/Holocron/data/holocron.sqlite3 >> /absolute/path/to/Holocron/data/discovery.log 2>&1
