@@ -122,8 +122,9 @@ def _proposal(connection, pid):
     else:
         side += '<p>This proposal has a final decision. Its source evidence and decision history remain available.</p>'
     side += f'<p><a href="/analyses/{aid}">Source version summaries and takeaways</a></p><p><a href="/items/{item_id}">Current source item</a></p>'
-    if before:
-        side += f'<p><a href="/pages/{before[4]}">Published page</a></p>'
+    published_page = connection.execute('SELECT page_id FROM page_versions WHERE proposal_id=?', (pid,)).fetchone()
+    if published_page or before:
+        side += f'<p><a href="/pages/{published_page[0] if published_page else before[4]}">Published page</a></p>'
     body = f'<div class="hr-kicker">Retained source · Proposal #{pid}</div><h1>{esc(title)}</h1><p class="hr-byline">{esc(publisher)} · {esc(published or "Publication date not retained")}</p>'
     body += f'<h2>Topic proposal: {esc(topic)}</h2><p>Only retained cited claims publish automatically. Explicit owner contributions remain separately labeled.</p>'
     old_row = connection.execute('SELECT body FROM page_versions WHERE id=?', (base,)).fetchone()

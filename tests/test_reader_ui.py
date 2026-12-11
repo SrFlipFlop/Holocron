@@ -65,7 +65,7 @@ class ReaderFlowTest(unittest.TestCase):
         self.assertIn('Proposed diff', proposal)
         self.assertIn('Retained source', proposal)
         self.assertEqual(self.request('/proposals/1/review', data={
-            'decision': 'correct', 'topic': 'Planning', 'claim_0': 'The planner retains evidence.',
+            'decision': 'correct', 'topic': 'Evidence planning', 'claim_0': 'The planner retains evidence.',
             'body': '', 'acknowledge': 'yes'})[0], 200)
         self.stop_server()
         self.start_server()
@@ -75,7 +75,7 @@ class ReaderFlowTest(unittest.TestCase):
         reviewed = self.read('/proposals/1')
         self.assertIn('Reviewed example: correct', reviewed)
         self.assertNotIn('name="decision"', reviewed)
-        self.assertIn('Published page', reviewed)
+        self.assertIn('href="/pages/1">Published page', reviewed)
         self.assertIn('id="passage-1"', self.read('/sources/1'))
 
     def test_missing_citation_is_visible_and_cannot_publish(self):
