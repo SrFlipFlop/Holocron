@@ -231,8 +231,9 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     headers = {"Refresh": "5"}
             route = urlsplit(self.path).path
             active = ('/review' if route.startswith(('/proposals/', '/review')) else
-                      '/library' if route.startswith(('/pages/', '/library')) else
+                      '/library' if route.startswith(('/pages/', '/library', '/search')) else
                       '/inbox' if route.startswith(('/items/', '/analyses/')) else
+                      '/sources' if route.startswith('/sources/') else
                       '/' if route.startswith('/topics') else '')
             self.respond(200, page(*rendered, active=active), headers)
             return
@@ -245,7 +246,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     "JOIN source_items i ON i.id = j.item_id ORDER BY j.priority DESC, "
                     "EXISTS(SELECT 1 FROM captures c WHERE c.item_id = j.item_id AND c.provenance = 'manual capture') DESC, j.id"
                 ).fetchall()
-            body = '<p><a href="/">← Inbox</a></p><p>Higher priority first, then manual captures, then oldest jobs.</p>'
+            body = '<p><a href="/inbox">← Inbox</a></p><p>Higher priority first, then manual captures, then oldest jobs.</p>'
             if pause:
                 body += f'<p>Provider pause: {html.escape(pause[0])} · Next eligible: {html.escape(pause[1] or "owner retry required")}</p>'
             body += f'<p>{sum(job[5] for job in jobs)} attempted · {sum(job[3] == "proposed" for job in jobs)} completed</p>'
@@ -274,7 +275,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
             if review_body is None:
                 review_body = review.render(connection, self.path)
         if review_body is not None:
-            self.respond(200, page("Knowledge review", '<p><a href="/">Inbox</a> · <a href="/search">Find knowledge</a> · <a href="/review">Review proposals</a></p>' + review_body))
+            self.respond(200, page("Sources", review_body, active="/sources"))
             return
         self.respond(404, page("Not found", "<p>Page not found.</p>"))
 

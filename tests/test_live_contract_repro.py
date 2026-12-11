@@ -9,12 +9,25 @@ import io
 import json
 import unittest
 from functools import partial
+from html.parser import HTMLParser
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
 import test_capture
 from holocron.worker import chatgpt_analysis, process_next
+
+
+class ReaderText(HTMLParser):
+    """Normalize rendered text without relying on heading levels or nested labels."""
+    def __init__(self, document):
+        super().__init__()
+        self.parts = []
+        self.feed(document)
+        self.text = ' '.join(' '.join(self.parts).split())
+
+    def handle_data(self, data):
+        self.parts.append(data)
 
 
 class LiveContractSymptomTest(unittest.TestCase):
@@ -77,7 +90,8 @@ class LiveContractSymptomTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn(html.escape(expected), item)
         self.assertIn("Retained source version #1", item)
-        self.assertNotIn("<h3>Brief summary</h3>", item)
+        self.assertNotIn("Brief summary", ReaderText(item).text)
+        self.assertNotIn("The database uses a single file.", ReaderText(item).text)
         backlog = self.request("/backlog")[1]
         self.assertIn("State: retry_at", backlog)
         self.assertIn("Attempts: 1", backlog)
@@ -106,11 +120,15 @@ class LiveContractSymptomTest(unittest.TestCase):
         self.stop_server()
         self.start_server()
         item = self.request(urlsplit(location).path)[1]
-        self.assertIn("<h3>Brief summary</h3>", item)
-        self.assertIn("claim: The database uses a single file.", item)
-        self.assertIn("interpretation: Portability may simplify exchange.", item)
-        self.assertIn("application: Consider a database as an application file.", item)
-        self.assertIn('href="#passage-1"', item)
+        rendered_text = ReaderText(item).text
+        self.assertIn("Brief summary The database uses a single file.", rendered_text)
+        self.assertIn("claim The database uses a single file.", rendered_text)
+        self.assertIn("interpretation Portability may simplify exchange.", rendered_text)
+        self.assertIn("application Consider a database as an application file.", rendered_text)
+        self.assertIn('href="/sources/1#passage-1"', item)
+        source_page = self.request('/sources/1#passage-1')[1]
+        self.assertIn('id="passage-1"', source_page)
+        self.assertIn('A complete database is stored in a single disk file.', source_page)
         self.assertIn('href="/proposals/1"', self.request("/review")[1])
         self.assertIn("Retained source version #1", item)
 

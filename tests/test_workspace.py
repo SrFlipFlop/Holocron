@@ -70,7 +70,7 @@ class WorkspaceTest(unittest.TestCase):
         self.assertIn('Waiting for analysis', inbox)
         for path in ['/', '/inbox', '/review', '/library', '/sources', '/backlog', '/settings']:
             self.assertIn(f'href="{path}"', inbox)
-        self.assertIn('action="/search"', inbox)
+        self.assertIn('action="/library"', inbox)
 
     def test_map_capture_starts_collapsed_and_inbox_capture_starts_expanded(self):
         for path, expanded in [('/', False), ('/inbox', True)]:
@@ -143,3 +143,18 @@ class WorkspaceTest(unittest.TestCase):
         self.assertNotIn('href="/pages/1"', self.render('/library?q=unrelated'))
         self.assertIn('No matching knowledge pages', self.render('/library?q=unrelated'))
         self.assertIn('name="q"', self.render('/library'))
+
+    def test_uncited_owner_page_remains_findable_by_all_contributing_sources_and_notes(self):
+        for number, title in enumerate(('Original bulletin', 'Later bulletin'), 1):
+            self.propose(f'https://example.com/owner-{number}', title)
+            with app.connect(self.database) as connection:
+                review.decide(connection, number, {'decision': 'correct', 'topic': 'Owner observations',
+                              'claim_0': '', 'body': f'Owner observation {number}', 'acknowledge': 'yes'})
+        app.initialize(self.database)
+        for query in ('Original+bulletin', 'Later+bulletin', 'Personal+context%3A+Original',
+                      'Personal+context%3A+Later'):
+            with self.subTest(query=query):
+                document = self.render('/library?q=' + query)
+                self.assertIn('href="/pages/1"', document)
+                self.assertIn('0 citations', document)
+        self.assertNotIn('href="/pages/1"', self.render('/library?q=unknown'))
