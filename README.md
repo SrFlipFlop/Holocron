@@ -18,7 +18,7 @@ For example, if several sources discuss the same security technique, I want to s
 
 Holocron is a private tool for me. I want to capture something quickly from a browser or phone, then return to an inbox that shows what has been discovered, what is waiting, and what is ready to review. Gathering should continue independently of AI processing: a burst of links can wait in a durable queue and be analysed later when a worker and its model access are available.
 
-The first useful experience is simple: save a source, turn it into a source-backed explanation, review a proposed addition to a knowledge page, and find that page again when it matters. I want to use that experience before adding more sources or interfaces. Browser access comes first; Telegram, Discord, and other ways to capture or receive information may follow if they prove useful.
+The next slice makes ingestion dependable: submit selected sources, return to readable content and explanations, and see exactly what is processing or blocked, with shared usage visibility. Source analysis should be useful without reviewing a knowledge-page proposal. Later slices add richer wiki compilation, MCP consultation, recommendations and learning. See the [agreed direction](docs/grill.md) and [ingestion spec draft](docs/specs/0002-ingestion-and-source-understanding.md). Browser access comes first; Telegram, Discord, and other ways to capture or receive information may follow if they prove useful.
 
 The longer-term ambition is a second brain that helps me keep up with fast-moving fields and turn what I encounter into things I can remember, check, and act on.
 
