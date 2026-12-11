@@ -43,6 +43,29 @@ def _capture(expanded=False):
             '<button type="submit">Capture link(s)</button></form></details>')
 
 
+def _text_capture():
+    return ('<details class="capture-panel text-capture-panel"><summary>Paste source text (standalone post or excerpt)</summary>'
+            '<p class="meta">Pasted source text is retained with owner-supplied provenance and sent to the configured analysis model when analysis runs. '
+            'Private notes stay separate and are never sent for analysis.</p>'
+            '<form method="post" action="/capture/text">'
+            '<label for="text-title">Title or post heading (optional)</label>'
+            '<input id="text-title" name="title" type="text" maxlength="300" placeholder="Standalone post or note title">'
+            '<label for="text-url">Reference URL (optional — leave blank for a standalone post without a link)</label>'
+            '<input id="text-url" name="url" type="url" maxlength="2048" placeholder="https://social.example/post">'
+            '<label for="text-attribution">Author or source attribution (optional — leave blank rather than guessing)</label>'
+            '<input id="text-attribution" name="attribution" type="text" maxlength="200" placeholder="Author name or platform">'
+            '<label for="text-coverage">Coverage of pasted text</label>'
+            '<select id="text-coverage" name="coverage" required>'
+            '<option value="full">full — complete standalone post or source</option>'
+            '<option value="excerpt" selected>excerpt — partial text or selected passages</option>'
+            '<option value="abstract-only">abstract-only — abstract only</option></select>'
+            '<label for="text-source">Source text to retain and analyze (sent to model; separate from private notes)</label>'
+            '<textarea id="text-source" name="source_text" required rows="6" maxlength="40000" placeholder="Paste the source text or standalone post here…"></textarea>'
+            '<label for="text-note">Private note (optional — stored separately and never sent for analysis)</label>'
+            '<textarea id="text-note" name="note" maxlength="4096" rows="2"></textarea>'
+            '<button type="submit">Retain pasted source text for analysis</button></form></details>')
+
+
 def _batch_report(connection, batch_id):
     row = connection.execute('SELECT id, note, created_at FROM capture_batches WHERE id=?', (batch_id,)).fetchone()
     if not row:
@@ -332,6 +355,7 @@ def render(connection, path):
             + _capture(expanded=location.path == '/inbox') + f'<p class="meta">{waiting} waiting {"job" if waiting == 1 else "jobs"} · '
             '<a href="/backlog">View work backlog</a></p>')
     if location.path == '/inbox':
+        body += _text_capture()
         batch_param = fields.get('batch', [''])[0].strip()
         if batch_param.isdigit():
             body += _batch_report(connection, int(batch_param))

@@ -2,12 +2,14 @@
 
 import argparse
 import base64
+import hashlib
 import hmac
 import html
 import ipaddress
 import os
 import re
 import sqlite3
+import uuid
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -161,6 +163,8 @@ def initialize(database):
         if "content_fingerprint" not in version_columns:
             connection.execute("ALTER TABLE source_versions ADD COLUMN content_fingerprint TEXT")
             connection.execute("UPDATE source_versions SET content_fingerprint=fingerprint")
+        if "provenance" not in version_columns:
+            connection.execute("ALTER TABLE source_versions ADD COLUMN provenance TEXT NOT NULL DEFAULT 'fetched'")
         review_columns = {row[1] for row in connection.execute("PRAGMA table_info(review_decisions)")}
         if "citations" not in review_columns:
             connection.execute("ALTER TABLE review_decisions ADD COLUMN citations TEXT NOT NULL DEFAULT '[]'")
@@ -301,6 +305,165 @@ def recover_direct_link(database, origin_item_id, target_url, note=""):
     return target_item_id
 
 
+def supply_source_text(
+    database,
+    *,
+    source_text,
+    coverage,
+    item_id=None,
+    title="",
+    attribution="",
+    url="",
+    note="",
+):
+    if coverage not in ("full", "excerpt", "abstract-only"):
+        raise ValueError("Choose coverage: full, excerpt, or abstract-only.")
+    if len(note) > 4096:
+        raise ValueError("Note must be 4096 characters or fewer.")
+    if len(title) > 300:
+        raise ValueError("Title must be 300 characters or fewer.")
+    if len(attribution) > 200:
+        raise ValueError("Attribution must be 200 characters or fewer.")
+    if not isinstance(source_text, str):
+        raise ValueError("Enter source text to retain and analyze.")
+    passages = [part.strip() for part in source_text.replace("\r\n", "\n").replace("\r", "\n").split("\n") if part.strip()]
+    normalized = "\n".join(passages)
+    if len(normalized) < 20:
+        raise ValueError("Pasted source text must contain at least 20 non-whitespace characters.")
+    if len(normalized) > 40_000:
+        raise ValueError("Pasted source text must be 40,000 characters or fewer.")
+    if len(passages) > 80:
+        passages = passages[:79] + ["\n".join(passages[79:])]
+    fingerprint = hashlib.sha256(normalized.encode()).hexdigest()
+    attribution_clean = attribution.strip()
+    publisher = (
+        f"Owner-supplied ({attribution_clean})"
+        if attribution_clean
+        else "Owner-supplied text (publisher not verified)"
+    )
+    now = datetime.now(timezone.utc).isoformat()
+    url_clean = url.strip()
+    if url_clean:
+        url_identity = canonical_url(url_clean)
+    else:
+        url_identity = None
+
+    with connect(database) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        if item_id is not None:
+            existing = connection.execute(
+                "SELECT id, original_url, status FROM source_items WHERE id = ?", (item_id,)
+            ).fetchone()
+            if not existing:
+                raise ValueError("Source item not found.")
+            if existing[2] == "resolved":
+                raise ValueError("This capture is already linked to a direct source item; supply text there instead.")
+            job = connection.execute(
+                "SELECT status, lease_until FROM jobs WHERE item_id = ?", (item_id,)
+            ).fetchone()
+            if job and job[0] == "running" and job[1] and job[1] > now:
+                raise ValueError("Source is currently processing; wait for the active worker attempt to finish.")
+            capture_url = existing[1]
+        elif url_identity is not None:
+            connection.execute(
+                "INSERT OR IGNORE INTO source_items (canonical_url, original_url, created_at) VALUES (?, ?, ?)",
+                (url_identity, url_clean, now),
+            )
+            existing = connection.execute(
+                "SELECT id, original_url, status FROM source_items WHERE canonical_url = ?", (url_identity,)
+            ).fetchone()
+            item_id = existing[0]
+            if existing[2] == "resolved":
+                raise ValueError("This URL is already linked to a direct source item; supply text there instead.")
+            job = connection.execute(
+                "SELECT status, lease_until FROM jobs WHERE item_id = ?", (item_id,)
+            ).fetchone()
+            if job and job[0] == "running" and job[1] and job[1] > now:
+                raise ValueError("Source is currently processing; wait for the active worker attempt to finish.")
+            capture_url = url_clean
+        else:
+            canonical = f"urn:holocron:supplied:{uuid.uuid4().hex}"
+            item_id = connection.execute(
+                "INSERT INTO source_items (canonical_url, original_url, status, created_at) VALUES (?, '', 'waiting_for_inference', ?)",
+                (canonical, now),
+            ).lastrowid
+            capture_url = ""
+
+        resolved_title = title.strip()
+        if not resolved_title:
+            prior_title = connection.execute(
+                "SELECT COALESCE((SELECT title FROM source_versions WHERE item_id=? ORDER BY id DESC LIMIT 1), "
+                "(SELECT title FROM discoveries WHERE item_id=? ORDER BY id LIMIT 1), '')",
+                (item_id, item_id),
+            ).fetchone()[0]
+            resolved_title = prior_title or passages[0][:120]
+
+        connection.execute(
+            "INSERT INTO captures (item_id, original_url, note, provenance, captured_at) "
+            "VALUES (?, ?, ?, 'owner-supplied source text', ?)",
+            (item_id, capture_url, note, now),
+        )
+        latest = connection.execute(
+            "SELECT id, content_fingerprint, coverage, provenance, title, publisher "
+            "FROM source_versions WHERE item_id = ? ORDER BY id DESC LIMIT 1",
+            (item_id,),
+        ).fetchone()
+        if latest and (latest[1], latest[2], latest[3], latest[4], latest[5]) == (
+            fingerprint,
+            coverage,
+            "owner-supplied",
+            resolved_title,
+            publisher,
+        ):
+            version_id = latest[0]
+        else:
+            revision = hashlib.sha256(f"{fingerprint}:{latest[0]}".encode()).hexdigest() if latest else fingerprint
+            version_id = connection.execute(
+                "INSERT INTO source_versions "
+                "(item_id, title, publisher, published_at, observed_at, fingerprint, extraction_version, content_fingerprint, coverage, provenance) "
+                "VALUES (?, ?, ?, NULL, ?, ?, 'owner-supplied-v1', ?, ?, 'owner-supplied')",
+                (item_id, resolved_title, publisher, now, revision, fingerprint, coverage),
+            ).lastrowid
+            for ordinal, passage in enumerate(passages, 1):
+                connection.execute(
+                    "INSERT OR IGNORE INTO passages (version_id, ordinal, text) VALUES (?, ?, ?)",
+                    (version_id, ordinal, passage),
+                )
+
+        completed = connection.execute(
+            "SELECT 1 FROM analyses a JOIN proposals p ON p.analysis_id = a.id WHERE a.version_id = ?",
+            (version_id,),
+        ).fetchone()
+        existing_job = connection.execute("SELECT id FROM jobs WHERE item_id = ?", (item_id,)).fetchone()
+        if completed:
+            if existing_job:
+                connection.execute(
+                    "UPDATE jobs SET status = 'proposed', last_error = NULL, retry_at = NULL, "
+                    "refresh_requested = 0, lease_until = NULL, claim_token = NULL WHERE item_id = ?",
+                    (item_id,),
+                )
+            else:
+                connection.execute(
+                    "INSERT INTO jobs (item_id, status, created_at) VALUES (?, 'proposed', ?)",
+                    (item_id, now),
+                )
+            connection.execute("UPDATE source_items SET status = 'proposed' WHERE id = ?", (item_id,))
+        else:
+            if existing_job:
+                connection.execute(
+                    "UPDATE jobs SET status = 'waiting', last_error = NULL, retry_at = NULL, "
+                    "refresh_requested = 0, lease_until = NULL, claim_token = NULL WHERE item_id = ?",
+                    (item_id,),
+                )
+            else:
+                connection.execute(
+                    "INSERT INTO jobs (item_id, status, created_at) VALUES (?, 'waiting', ?)",
+                    (item_id, now),
+                )
+            connection.execute("UPDATE source_items SET status = 'waiting_for_inference' WHERE id = ?", (item_id,))
+    return item_id
+
+
 def page(title, body, active=''):
     from .workspace import page as workspace_page
     return workspace_page(title, body, active)
@@ -369,10 +532,13 @@ class CaptureHandler(BaseHTTPRequestHandler):
             with connect(self.server.database) as connection:
                 pause = connection.execute("SELECT reason, retry_at FROM provider_pause WHERE id = 1").fetchone()
                 jobs = connection.execute(
-                    "SELECT j.id, j.item_id, i.original_url, j.status, j.created_at, j.attempts, "
+                    "SELECT j.id, j.item_id, COALESCE(NULLIF(i.original_url, ''), "
+                    "(SELECT title FROM source_versions WHERE item_id = i.id ORDER BY id DESC LIMIT 1), i.canonical_url), "
+                    "j.status, j.created_at, j.attempts, "
                     "j.retry_at, j.last_error, j.priority, j.lease_until FROM jobs j "
                     "JOIN source_items i ON i.id = j.item_id ORDER BY j.priority DESC, "
-                    "EXISTS(SELECT 1 FROM captures c WHERE c.item_id = j.item_id AND c.provenance = 'manual capture') DESC, j.id"
+                    "EXISTS(SELECT 1 FROM captures c WHERE c.item_id = j.item_id "
+                    "AND c.provenance IN ('manual capture', 'owner-supplied source text', 'direct-source recovery')) DESC, j.id"
                 ).fetchall()
             body = '<p><a href="/inbox">← Inbox</a></p><p>Higher priority first, then manual captures, then oldest jobs.</p>'
             if pause:
@@ -417,7 +583,9 @@ class CaptureHandler(BaseHTTPRequestHandler):
         refresh_post = self.path.startswith("/items/") and self.path.endswith("/refresh") and self.path.split("/")[2].isdigit()
         promote_post = re.fullmatch(r"/items/(\d+)/promote", self.path)
         recover_link_post = re.fullmatch(r"/items/(\d+)/recover/link", self.path)
-        if self.path != "/capture" and not review_post and not refresh_post and not control and self.path not in ("/sources/register", "/sources/arxiv", "/sources/kev/register", "/settings") and not promote_post and not recover_link_post:
+        recover_text_post = re.fullmatch(r"/items/(\d+)/recover/text", self.path)
+        capture_text_post = self.path == "/capture/text"
+        if self.path != "/capture" and not review_post and not refresh_post and not control and self.path not in ("/sources/register", "/sources/arxiv", "/sources/kev/register", "/settings") and not promote_post and not recover_link_post and not recover_text_post and not capture_text_post:
             self.respond(404, page("Not found", "<p>Page not found.</p>"))
             return
         origin = self.headers.get("Origin")
@@ -430,7 +598,8 @@ class CaptureHandler(BaseHTTPRequestHandler):
             return
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            if size < 0 or size > 65536:
+            max_size = 262144 if (capture_text_post or recover_text_post) else 65536
+            if size < 0 or size > max_size:
                 raise ValueError("Form is too large.")
             fields = parse_qs(self.rfile.read(size).decode("utf-8"), keep_blank_values=True, strict_parsing=True)
             if self.path == "/settings":
@@ -445,6 +614,24 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 location = discovery.post(connection, self.path, fields) or kev.post(connection, self.path, fields)
             if location:
                 self.respond(303, "", {"Location": location})
+                return
+            if capture_text_post or recover_text_post:
+                allowed_fields = {"title", "attribution", "coverage", "source_text", "note"} | ({"url"} if capture_text_post else set())
+                if set(fields) - allowed_fields or any(len(values) != 1 for values in fields.values()):
+                    raise ValueError("Submit each pasted source text field once.")
+                if "source_text" not in fields or "coverage" not in fields:
+                    raise ValueError("Provide both pasted source text and an explicit coverage label.")
+                target_id = supply_source_text(
+                    self.server.database,
+                    item_id=int(recover_text_post[1]) if recover_text_post else None,
+                    title=fields.get("title", [""])[0],
+                    attribution=fields.get("attribution", [""])[0],
+                    url=fields.get("url", [""])[0] if capture_text_post else "",
+                    coverage=fields["coverage"][0].strip(),
+                    source_text=fields["source_text"][0],
+                    note=fields.get("note", [""])[0],
+                )
+                self.respond(303, "", {"Location": f"/items/{target_id}"})
                 return
             if recover_link_post:
                 if set(fields) - {"url", "note"} or len(fields.get("url", [])) != 1 or len(fields.get("note", [""])) != 1:
@@ -509,6 +696,13 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         job = connection.execute("SELECT status FROM jobs WHERE item_id=?", (item_id,)).fetchone()
                         if not job or job[0] in ("running", "resolved"):
                             raise ValueError("Source does not exist, is currently processing, or is already resolved to another source.")
+                        latest_prov = connection.execute(
+                            "SELECT provenance FROM source_versions WHERE item_id=? ORDER BY id DESC LIMIT 1",
+                            (item_id,),
+                        ).fetchone()
+                        orig = connection.execute("SELECT original_url FROM source_items WHERE id=?", (item_id,)).fetchone()
+                        if (latest_prov and latest_prov[0] == "owner-supplied") or not (orig and orig[0].startswith(("http://", "https://"))):
+                            raise ValueError("Owner-supplied source text cannot be refreshed from an external URL; submit updated pasted text or link a direct source URL instead.")
                         connection.execute("UPDATE jobs SET status='waiting', last_error=NULL, retry_at=NULL, refresh_requested=1 WHERE item_id=?", (item_id,))
                         location = f"/items/{item_id}"
                 self.send_response(303)

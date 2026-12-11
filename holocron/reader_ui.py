@@ -74,6 +74,8 @@ def _reader(connection, item_id, analysis_id=None):
                  f'Observed {esc(version[4])} · <a href="/sources/{version[0]}">Retained source version #{version[0]}</a></p>')
     if item[0].startswith(('http://', 'https://')):
         body += f'<p><a href="{esc(item[0])}">Read original source ↗</a></p>'
+    else:
+        body += '<p class="hr-byline">Origin: Owner-supplied standalone text (no external URL)</p>'
     if analysis_id:
         body += f'<p><a href="/items/{item_id}">Current source item and capture history</a></p>'
     if resolved_target:
@@ -84,9 +86,11 @@ def _reader(connection, item_id, analysis_id=None):
         body += (f'<div class="hr-notice"><h2>Resolved to direct source</h2>'
                  f'<p>This capture is linked to <a href="/items/{tid}">{esc(ttitle)}</a> ({esc(tstate)}). '
                  'Your original encounter and personal notes remain retained here and on the linked source item.</p></div>')
+    latest_provenance = None
     if version:
-        coverage = connection.execute('SELECT coverage FROM source_versions WHERE id=?', (version[0],)).fetchone()[0]
-        body += f'<p class="hr-notice">Coverage: {esc(coverage)}. Explanations apply only to retained material; partial evidence is not a complete-paper analysis.</p>'
+        coverage, latest_provenance = connection.execute('SELECT coverage, provenance FROM source_versions WHERE id=?', (version[0],)).fetchone()
+        origin_label = 'Origin: Owner-supplied source text · ' if latest_provenance == 'owner-supplied' else ''
+        body += f'<p class="hr-notice">{origin_label}Coverage: {esc(coverage)}. Explanations apply only to retained material; partial evidence is not a complete-paper analysis.</p>'
         body += '<details open><summary>Retained readable content</summary>'
         for pid, text in connection.execute('SELECT id,text FROM passages WHERE version_id=? ORDER BY ordinal', (version[0],)):
             body += f'<p id="retained-passage-{pid}">{esc(text)} <a href="/sources/{version[0]}#passage-{pid}">Exact passage</a></p>'
@@ -104,8 +108,8 @@ def _reader(connection, item_id, analysis_id=None):
         host = urlsplit(item[0]).hostname
         blocked = item[1] in ('needs_owner_action', 'retry_at') or bool(job and job[0] in ('needs_owner_action', 'retry_at'))
         unsupported = host in ('lnkd.in', 'linkedin.com', 'www.linkedin.com', 'x.com', 'www.x.com', 'twitter.com', 'www.twitter.com')
-        prominent = (blocked or (unsupported and not aid))
-        recovery_forms = (
+        prominent = (blocked or (unsupported and not aid and latest_provenance != 'owner-supplied'))
+        link_form = (
             f'<section id="recover-link"><h3>Link a direct source URL</h3>'
             f'<p>Attach the direct public article or paper URL while retaining this original capture and your notes.</p>'
             f'<form method="post" action="/items/{item_id}/recover/link">'
@@ -115,10 +119,31 @@ def _reader(connection, item_id, analysis_id=None):
             '<textarea id="recover-link-note" name="note" maxlength="4096" rows="2"></textarea>'
             '<button type="submit">Link direct source</button></form></section>'
         )
+        text_form = (
+            f'<section id="recover-text"><h3>Paste source text</h3>'
+            '<p>Supply source text or a standalone post explicitly. Only the source text below is retained as source content and sent to the configured analysis model; '
+            'your private notes remain separate and are never sent for analysis.</p>'
+            f'<form method="post" action="/items/{item_id}/recover/text">'
+            '<label for="recover-text-title">Title or post heading (optional)</label>'
+            '<input id="recover-text-title" name="title" type="text" maxlength="300" placeholder="Leave blank to keep current title">'
+            '<label for="recover-text-attribution">Author or source attribution (optional — leave blank rather than guessing)</label>'
+            '<input id="recover-text-attribution" name="attribution" type="text" maxlength="200" placeholder="Author name or platform">'
+            '<label for="recover-text-coverage">Coverage of pasted text</label>'
+            '<select id="recover-text-coverage" name="coverage" required>'
+            '<option value="full">full — complete standalone post or source</option>'
+            '<option value="excerpt" selected>excerpt — partial text or selected passages</option>'
+            '<option value="abstract-only">abstract-only — abstract only</option></select>'
+            '<label for="recover-source-text">Source text to retain and analyze (sent to model; separate from private notes)</label>'
+            '<textarea id="recover-source-text" name="source_text" required rows="6" maxlength="40000" placeholder="Paste the source text here…"></textarea>'
+            '<label for="recover-text-note">Private note (optional — stored separately and never sent for analysis)</label>'
+            '<textarea id="recover-text-note" name="note" maxlength="4096" rows="2"></textarea>'
+            '<button type="submit">Retain pasted source text for analysis</button></form></section>'
+        )
+        recovery_forms = link_form + text_form
         if prominent:
             body += f'<section class="hr-notice" aria-label="Recovery actions"><h2>Unblock this capture</h2>{recovery_forms}</section>'
-        elif not aid:
-            body += f'<details class="hr-history"><summary>Recovery actions: link direct source</summary>{recovery_forms}</details>'
+        elif not aid or latest_provenance == 'owner-supplied':
+            body += f'<details class="hr-history"><summary>Recovery actions: link direct source or paste source text</summary>{recovery_forms}</details>'
     # Capture notes belong to the item; historical analyses intentionally retain their own source context.
     if analysis_id is None:
         body += '<section class="hr-note"><h2>Personal notes · yours</h2>'
@@ -199,7 +224,7 @@ def _reader(connection, item_id, analysis_id=None):
             side += f' · <a href="/analyses/{old_aid}">Analysis #{old_aid}</a>'
         side += '</p>'
     side += '</details>'
-    if analysis_id is None and not resolved_target:
+    if analysis_id is None and not resolved_target and latest_provenance != 'owner-supplied' and item[0].startswith(('http://', 'https://')):
         side += f'<form method="post" action="/items/{item_id}/refresh"><button>Check source revision</button></form>'
     return title, CSS + f'<div class="hr-reader"><article class="hr-paper">{body}</article><aside class="hr-side" aria-label="Source review and history">{side}</aside></div>'
 
