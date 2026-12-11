@@ -86,11 +86,14 @@ def _reader(connection, item_id, analysis_id=None):
             body += f'<p>Note: {esc(note)}</p></li>' if note else '</li>'
         body += '</ol></details>'
         body += discovery.item_metadata(connection, item_id) + kev.item_metadata(connection, item_id)
-    side = f'<div class="hr-kicker">Your workbench</div><h2>Source item #{item_id}</h2><p>Status: {esc(item[1].title())} · Captured {esc(item[2])}</p>'
-    job = connection.execute('SELECT status,last_error FROM jobs WHERE item_id=?', (item_id,)).fetchone()
+    state = {'captured': 'Saved · Captured', 'preparing': 'Acquiring', 'waiting_for_inference': 'Waiting for inference',
+             'analyzing': 'Analyzing', 'proposed': 'Analyzed', 'needs_owner_action': 'Blocked',
+             'retry_at': 'Blocked · waiting to retry'}.get(item[1], item[1].title())
+    side = f'<div class="hr-kicker">Your workbench</div><h2>Source item #{item_id}</h2><p>Status: {esc(state)} · Captured {esc(item[2])}</p>'
+    job = connection.execute('SELECT status,last_error,id,retry_at FROM jobs WHERE item_id=?', (item_id,)).fetchone()
     if job:
         paused = job[0] in ('waiting', 'running') and not runtime.settings(connection)['analysis_enabled']
-        work = 'Waiting for analysis' if job[0] == 'waiting' else esc(job[0].capitalize())
+        work = 'Waiting for analysis' if job[0] == 'waiting' else 'Analyzed' if job[0] == 'proposed' else esc(state)
         side += f'<p>Work: {work}</p>'
         if paused:
             pause_heading = 'Background analysis is paused.' if job[0] == 'running' else 'Analysis is paused.'
@@ -100,6 +103,13 @@ def _reader(connection, item_id, analysis_id=None):
                      '<a href="/settings">Enable analysis in Settings</a>.</p>')
         if job[1]:
             side += f'<p>Worker issue: {esc(job[1])}</p>'
+        if job[0] in ('retry_at', 'needs_owner_action'):
+            side += (f'<p>Next eligible: {esc(job[3] or "owner action required")}</p>'
+                     '<p>Check <a href="/settings">Settings</a> and <a href="/backlog">Work backlog</a> to resolve access or provider issues.</p>'
+                     f'<form method="post" action="/jobs/{job[2]}/retry"><button>Retry job</button></form>')
+        pause = connection.execute('SELECT reason,retry_at FROM provider_pause WHERE id=1').fetchone()
+        if pause and not aid:
+            side += f'<p class="hr-notice">Provider pause: {esc(pause[0])}. Next eligible: {esc(pause[1] or "owner retry required")}.</p>'
     proposals = connection.execute('SELECT p.id,p.status FROM proposals p JOIN analyses a ON a.id=p.analysis_id JOIN source_versions v ON v.id=a.version_id WHERE v.item_id=? ' + ('AND a.id=? ' if analysis_id else '') + 'ORDER BY p.id DESC', (item_id, aid) if analysis_id else (item_id,)).fetchall()
     side += '<h3>Page proposals</h3>' + (''.join(f'<p><a href="/proposals/{pid}">Review proposal #{pid}</a> · {esc(state)}</p>' for pid, state in proposals) or '<p>No proposal is ready for review.</p>')
     side += '<details><summary>Source and analysis history</summary>'

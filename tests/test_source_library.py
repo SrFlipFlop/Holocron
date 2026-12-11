@@ -79,3 +79,63 @@ class SourceLibraryTest(unittest.TestCase):
         self.stop_server()
         self.start_server()
         self.assertIn('Background explanation.', self.request('/items/1')[1])
+
+    def test_background_paper_coverage_and_exact_evidence_survive_restart(self):
+        import time
+        from pathlib import Path
+        from functools import partial
+        from unittest.mock import patch
+        from holocron import runtime
+        from holocron.worker import fetch_public_source
+        credentials = Path(self.directory.name) / 'credentials.json'
+        credentials.write_text('{}')
+        self.server.credentials = credentials
+        urls = ['https://arxiv.org/html/2612.02442v1', 'https://arxiv.org/abs/2612.02443v1',
+                'https://example.com/complete']
+        papers = {
+            urls[0]: '<title>Large paper</title><p>' + 'Evidence. ' * 5000 + '</p>',
+            urls[1]: '<title>Abstract page</title><blockquote class="abstract">Abstract: ' +
+                     'Retained abstract evidence. ' * 8 + '</blockquote><p>Unrelated submission footer.</p>',
+            urls[2]: '<title>Full article</title>' + ''.join('<p>Paragraph %d.</p>' % n for n in range(90)),
+        }
+        payloads = []
+        def read_public(url, *_args, **_kwargs):
+            return 'User-agent: *\nAllow: /\n' if url.endswith('/robots.txt') else papers[url]
+        def analyze_payload(payload):
+            payloads.append(payload)
+            return {'brief_summary': 'Completed source explanation.', 'detailed_summary': 'Only retained source evidence.',
+                    'takeaways': [{'kind': 'claim', 'text': 'A statement from retained material.'}],
+                    'claims': [{'text': 'Inspect the retained evidence.', 'passage_id': 1}], 'topic': 'Sources'}
+        def analyze(database, **_kwargs):
+            return process_next(database, partial(fetch_public_source, allowed_hosts={'arxiv.org', 'example.com'}), analyze_payload)
+        self.request('/settings', data={'allowed_hosts': 'arxiv.org,example.com', 'hosts_consent': 'yes',
+                                       'analysis_enabled': 'yes', 'plan_consent': 'yes'})
+        for url in urls:
+            self.request('/capture', data={'url': url, 'note': 'PRIVATE-CONTEXT-NEVER-SEND'})
+        supervisor = runtime.Supervisor(self.database, credentials, interval=.05, analyzer=analyze)
+        with patch('holocron.worker._read_public', side_effect=read_public):
+            supervisor.start()
+            try:
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    if all('Completed source explanation.' in self.request('/items/' + str(n))[1] for n in (1, 2, 3)):
+                        break
+                    time.sleep(.1)
+                else:
+                    self.fail('Background paper analyses did not finish')
+            finally:
+                supervisor.stop()
+        by_url = {payload['url']: payload for payload in payloads}
+        self.assertEqual([by_url[url]['coverage'] for url in urls], ['truncated', 'abstract-only', 'full'])
+        self.assertNotIn('PRIVATE-CONTEXT-NEVER-SEND', repr(payloads))
+        self.assertNotIn('Unrelated submission footer.', repr(by_url[urls[1]]))
+        self.stop_server()
+        self.start_server()
+        for n, coverage in ((1, 'truncated'), (2, 'abstract-only'), (3, 'full')):
+            document = self.request('/items/' + str(n))[1]
+            self.assertIn('Coverage: ' + coverage, document)
+            self.assertIn('Completed source explanation.', document)
+            self.assertIn('Exact passage', document)
+            self.assertIn('Status: Analyzed', document)
+        self.assertIn('Paragraph 89.', self.request('/items/3')[1])
+        self.assertIn('Coverage: abstract-only', self.request('/sources/2')[1])
