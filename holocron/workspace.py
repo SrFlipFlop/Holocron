@@ -1,0 +1,219 @@
+"""Read-only workspace over retained source items and reviewed knowledge."""
+import html
+import json
+from pathlib import Path
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+
+def _esc(value):
+    return html.escape(str(value), quote=True)
+
+
+def page(title, body, active=''):
+    """Wrap server-rendered content in the private Holocron workspace."""
+    active = active or {'Knowledge map': '/', 'Source inbox': '/inbox', 'Knowledge library': '/library',
+                        'Work backlog': '/backlog', 'Settings': '/settings'}.get(title, '')
+    navigation = [('/', '◇', 'Map'), ('/inbox', '▤', 'Inbox'), ('/review', '⌕', 'Review'),
+                  ('/library', '▥', 'Library'), ('/sources', '⌁', 'Sources'),
+                  ('/backlog', '◷', 'Work backlog'), ('/settings', '⚙', 'Settings')]
+    links = ''.join(f'<a href="{path}"{(" aria-current=\"page\"" if active == path else "")}>'
+                    f'<span aria-hidden="true">{icon}</span>{label}</a>' for path, icon, label in navigation)
+    css = Path(__file__).with_name('workspace.css').read_text(encoding='utf-8')
+    return (f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width, initial-scale=1">'
+            f'<title>{_esc(title)} · Holocron</title><style>{css}</style></head><body>'
+            '<a class="skip-link" href="#content">Skip to content</a><div class="workspace">'
+            '<aside class="sidebar"><a class="brand" href="/"><span class="brand-mark" aria-hidden="true">◇</span>'
+            '<span>Holocron<small>A LIVING KNOWLEDGE ARCHIVE</small></span></a>'
+            f'<nav aria-label="Workspace">{links}</nav><p class="sidebar-note">Private knowledge.<br>Retained evidence.<br>Your review.</p></aside>'
+            '<div class="workspace-content"><header class="toolbar">'
+            f'<span>Workspace <span aria-hidden="true">/</span> <strong>{_esc(title)}</strong></span>'
+            '<form method="get" action="/search" role="search"><label class="visually-hidden" for="global-search">Search knowledge</label>'
+            '<input id="global-search" type="search" name="q" placeholder="Search knowledge…"></form></header>'
+            f'<main id="content">{body}</main></div></div></body></html>')
+
+
+def _capture():
+    return ('<details class="capture-panel" open><summary>Capture a link</summary>'
+            '<form method="post" action="/capture"><label for="url">Public URL</label>'
+            '<input id="url" name="url" type="url" required maxlength="2048" placeholder="https://publisher.example/article">'
+            '<label for="note">Private note (optional)</label><textarea id="note" name="note" maxlength="4096" rows="2"></textarea>'
+            '<button type="submit">Capture link</button></form></details>')
+
+
+def _items(connection):
+    rows = connection.execute(
+        'SELECT i.id, COALESCE((SELECT title FROM source_versions WHERE item_id=i.id ORDER BY id DESC LIMIT 1),'
+        '(SELECT title FROM discoveries WHERE item_id=i.id ORDER BY id LIMIT 1),i.original_url),i.status,'
+        'j.status,j.last_error FROM source_items i LEFT JOIN jobs j ON j.item_id=i.id ORDER BY i.id DESC').fetchall()
+    return [dict(id=i, title=t, status=s, job=j, error=e, notes=connection.execute(
+        "SELECT note FROM captures WHERE item_id=? AND note<>'' ORDER BY id", (i,)).fetchall())
+        for i, t, s, j, e in rows]
+
+
+def _source_list(items):
+    if not items:
+        return '<div class="empty"><h3>No source items yet.</h3><p>Capture a public link or register a source to begin collecting.</p></div>'
+    body = '<div class="source-list">'
+    for item in items:
+        work = {'waiting': 'Waiting for analysis', 'waiting_for_inference': 'Waiting for inference',
+                'preparing': 'Preparing retained source', 'running': 'Analysis in progress',
+                'proposed': 'Analysis complete', 'needs_owner_action': 'Owner action needed'}.get(
+                    item['job'], (item['job'] or 'Not queued for analysis').replace('_', ' '))
+        body += (f'<article class="source-row"><span class="source-glyph" aria-hidden="true">▤</span><div>'
+                 f'<h3><a href="/items/{item["id"]}">{_esc(item["title"])}</a></h3>'
+                 f'<p class="meta">{_esc(item["status"].replace('_', ' ').capitalize())} · {_esc(work)}</p>')
+        if item['error']:
+            body += f'<p class="warning">Worker issue: {_esc(item["error"])}</p>'
+        body += ''.join(f'<p class="personal-note"><span>Your note</span> {_esc(note)}</p>' for (note,) in item['notes'])
+        body += '</div></article>'
+    return body + '</div>'
+
+
+def _proposals(connection):
+    rows = connection.execute(
+        'SELECT p.id,p.topic,p.status,p.claims,v.item_id,v.title,'
+        '(SELECT topic FROM review_decisions WHERE proposal_id=p.id ORDER BY id DESC LIMIT 1),'
+        '(SELECT citations FROM review_decisions WHERE proposal_id=p.id ORDER BY id DESC LIMIT 1) '
+        'FROM proposals p JOIN analyses a ON a.id=p.analysis_id JOIN source_versions v ON v.id=a.version_id '
+        'ORDER BY p.id DESC').fetchall()
+    return [dict(id=pid, topic=reviewed_topic or topic, status=status, citations=json.loads(reviewed_claims or claims),
+                 item_id=iid, title=title) for pid, topic, status, claims, iid, title, reviewed_topic, reviewed_claims in rows]
+
+
+def _pages(connection):
+    return [dict(id=pid, topic=topic, body=body, citations=json.loads(citations), at=at)
+            for pid, topic, body, citations, at in connection.execute(
+                'SELECT p.id,p.topic,v.body,v.citations,v.created_at FROM knowledge_pages p JOIN page_versions v '
+                'ON v.id=(SELECT id FROM page_versions WHERE page_id=p.id ORDER BY id DESC LIMIT 1) ORDER BY p.topic')]
+
+
+def _topic_url(topic):
+    return '/topics?' + urlencode({'name': topic})
+
+
+def _topic_cards(proposals, pages, overview=False):
+    topics = sorted({p['topic'] for p in proposals + pages}, key=str.casefold)
+    if not topics:
+        return ('<div class="empty"><h3>Your map starts with a source.</h3>'
+                '<p>Topic memberships appear when analysis proposes a topic. Review a proposal to publish knowledge.</p></div>')
+    body = ''
+    if overview:
+        body = ('<section class="membership-map" aria-label="Archive topic membership map">'
+                '<div class="map-hub"><svg viewBox="0 0 64 64" fill="none" aria-hidden="true">'
+                '<path d="M32 5 56 18v28L32 59 8 46V18Z" stroke="currentColor"/>'
+                '<path d="m8 18 24 14 24-14M32 32v27M20 12v13l24 14v13M44 12v13L20 39v13" stroke="currentColor" opacity=".55"/>'
+                '<path d="m32 22 9 5v10l-9 5-9-5V27Z" fill="currentColor" opacity=".6"/></svg>'
+                '<div><p class="eyebrow">YOUR ARCHIVE</p><strong>Holocron</strong>'
+                f'<span>{len(topics)} topics connected by membership</span></div></div>'
+                '<p class="map-legend">Archive → topics → source evidence</p>')
+    body += '<div class="topic-map">'
+    for topic in topics:
+        related = [p for p in proposals if p['topic'] == topic]
+        published = [p for p in pages if p['topic'] == topic]
+        pending = sum(p['status'] in ('pending', 'defer') for p in related)
+        body += (f'<article class="topic-card"><p class="eyebrow">TOPIC MEMBERSHIP</p>'
+                 f'<h3><a href="{_esc(_topic_url(topic))}">{_esc(topic)}</a></h3>'
+                 f'<p class="meta">{len({p["item_id"] for p in related})} source items · {pending} awaiting review · '
+                 f'{len(published)} published pages</p></article>')
+    return body + '</div>' + ('</section>' if overview else '')
+
+
+def _page_cards(pages):
+    if not pages:
+        return ('<div class="empty"><h3>Your library starts with a review.</h3>'
+                '<p>Accept or correct a source-backed proposal to create a knowledge page.</p>'
+                '<a href="/review">Review proposals →</a></div>')
+    body = '<div class="library-grid">'
+    for page_record in pages:
+        body += (f'<article class="library-card"><p class="eyebrow">REVIEWED KNOWLEDGE</p>'
+                 f'<h2><a href="/pages/{page_record["id"]}">{_esc(page_record["topic"])}</a></h2>'
+                 f'<p>{_esc(page_record["body"][:280])}{"…" if len(page_record["body"]) > 280 else ""}</p>'
+                 f'<p class="meta">Updated {_esc(page_record["at"])} · {len(page_record["citations"])} citations</p>'
+                 f'<a href="{_esc(_topic_url(page_record["topic"]))}">Open topic index →</a></article>')
+    return body + '</div>'
+
+
+def _topic(connection, name, proposals, pages, items):
+    related = [p for p in proposals if p['topic'] == name]
+    published = [p for p in pages if p['topic'] == name]
+    item_ids = {p['item_id'] for p in related}
+    # Publications can cite evidence from prior sources as well as their latest proposal.
+    for page_record in published:
+        for citation in page_record['citations']:
+            row = connection.execute('SELECT item_id FROM source_versions WHERE id=?', (citation['version'],)).fetchone()
+            if row:
+                item_ids.add(row[0])
+    body = (f'<p class="eyebrow">TOPIC INDEX</p><h1>{_esc(name)}</h1>'
+            '<p class="lead">Published knowledge, proposed changes, and their retained source evidence.</p>'
+            '<p><a href="/topics">All topics</a> · <a href="/">Knowledge map</a></p>'
+            '<h2>Knowledge pages</h2>' + _page_cards(published) + '<h2>Proposals and reviews</h2>')
+    if not related:
+        body += '<p class="meta">No proposals assigned to this topic.</p>'
+    for proposal in related:
+        body += (f'<article class="proposal-card"><h3><a href="/proposals/{proposal["id"]}">{_esc(proposal["title"])}</a></h3>'
+                 f'<p class="meta">Proposal #{proposal["id"]} · {_esc(proposal["status"])}</p></article>')
+    body += '<h2>Cited claims</h2><p class="meta">Source-relative statements. Evidence links do not establish publisher correctness.</p>'
+    citations = [citation for proposal in related for citation in proposal['citations']]
+    if not citations:
+        body += '<p class="meta">No claims recorded for this topic.</p>'
+    for citation in citations:
+        passage = connection.execute('SELECT 1 FROM passages WHERE id=? AND version_id=?',
+                                     (citation.get('passage'), citation['version'])).fetchone()
+        link = (f'<a href="/sources/{citation["version"]}#passage-{citation["passage"]}">'
+                f'Source version #{citation["version"]}, passage #{citation["passage"]}</a>' if passage else
+                '<span class="warning">Missing citation: retained passage unavailable.</span>')
+        body += f'<blockquote><p>{_esc(citation["text"])}</p><footer>{link}</footer></blockquote>'
+    body += '<h2>Source items and personal notes</h2>' + _source_list([i for i in items if i['id'] in item_ids])
+    return name, body
+
+
+def render(connection, path):
+    """Return (title, body) for workspace routes; other readers return None."""
+    location = urlsplit(path)
+    if location.path not in ('/', '/inbox', '/topics', '/library'):
+        return None
+    proposals, pages, items = _proposals(connection), _pages(connection), _items(connection)
+    fields = parse_qs(location.query)
+    if location.path == '/topics':
+        name = fields.get('name', [''])[0].strip()
+        if name:
+            return _topic(connection, name, proposals, pages, items)
+        return 'Topic index', '<p class="eyebrow">CONNECTED BY SUBJECT</p><h1>Topic index</h1>' + _topic_cards(proposals, pages)
+    if location.path == '/library':
+        query = fields.get('q', [''])[0].strip()
+        selected = []
+        for page_record in pages:
+            evidence_items = set()
+            titles = []
+            for citation in page_record['citations']:
+                source = connection.execute('SELECT item_id,title FROM source_versions WHERE id=?',
+                                            (citation['version'],)).fetchone()
+                if source:
+                    evidence_items.add(source[0])
+                    titles.append(source[1])
+            notes = [note for item in items if item['id'] in evidence_items for (note,) in item['notes']]
+            searchable = [page_record['topic'], page_record['body'], *titles, *notes]
+            if not query or any(query.casefold() in text.casefold() for text in searchable):
+                selected.append(page_record)
+        search = ('<form method="get" action="/library" class="library-search">'
+                  '<label for="library-query">Topic, source title, claim, or personal note</label>'
+                  f'<input id="library-query" type="search" name="q" value="{_esc(query)}">'
+                  '<button type="submit">Find pages</button></form>')
+        results = (_page_cards(selected) if selected or not query else
+                   '<div class="empty"><h3>No matching knowledge pages.</h3>'
+                   '<p>Try a topic, source title, or words from a personal note.</p><a href="/library">Show all pages</a></div>')
+        return 'Knowledge library', ('<p class="eyebrow">REVIEWED KNOWLEDGE</p><h1>Your library</h1>'
+                                     '<p class="lead">Knowledge pages you can return to, organized by topic.</p>'
+                                     + search + results)
+    title = 'Knowledge map' if location.path == '/' else 'Source inbox'
+    heading = 'Your knowledge map' if location.path == '/' else 'Your reading queue'
+    waiting = connection.execute("SELECT COUNT(*) FROM jobs WHERE status='waiting'").fetchone()[0]
+    body = (f'<p class="eyebrow">COLLECT → UNDERSTAND → CONNECT</p><h1>{heading}</h1>'
+            '<p class="lead">Capture what matters. Connect it through retained evidence and your review.</p>'
+            + _capture() + f'<p class="meta">{waiting} waiting {"job" if waiting == 1 else "jobs"} · '
+            '<a href="/backlog">View work backlog</a></p>')
+    if location.path == '/':
+        body += ('<h2>Topics in your archive</h2><p class="meta">Membership comes from proposed topics and your corrections.</p>'
+                 + _topic_cards(proposals, pages, overview=True))
+    return title, body + '<h2>Source items</h2>' + _source_list(items)
