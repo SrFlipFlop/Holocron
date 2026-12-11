@@ -880,6 +880,147 @@ class ProcessingUsageAcceptanceTest(unittest.TestCase):
         self.assertIn("0 (+1 partial)", page)
         self.assertIn("~300 in / ~40 out (1/2 known) (est. tokens; 2 estimated)", page)
 
+    def test_supervisor_acquires_while_paused_then_analyzes_and_preserves_unchanged_refresh(self):
+        from holocron import runtime
+
+        credentials = self._fixture_credentials()
+        self.server.credentials = credentials
+        source_html = (
+            "<html><head><title>Paused Acquisition Paper</title></head>"
+            "<body><p>" + ("Telemetry pipelines must distinguish measured observations from local estimates. " * 4)
+            + "</p></body></html>"
+        )
+        fetch_urls = []
+
+        def fake_read_public(url, *_args, **_kwargs):
+            fetch_urls.append(url)
+            if url.endswith("/robots.txt"):
+                return "User-agent: *\nAllow: /\n"
+            return source_html
+
+        # Configure approved host with background analysis still disabled.
+        self.assertEqual(
+            self.request("/settings", data={"allowed_hosts": "example.com", "hosts_consent": "yes", "model": "gpt-6.2-sol"})[0],
+            200,
+        )
+        self.request("/capture", data={
+            "url": "https://example.com/paused-then-analyzed",
+            "note": "PRIVATE_SUPERVISOR_NOTE_SECRET",
+        })
+
+        supervisor = runtime.Supervisor(self.database, credentials)
+
+        # Phase 1: analysis disabled -> Supervisor runs acquire_only=True with zero inference.
+        with patch("holocron.worker._read_public", side_effect=fake_read_public), patch(
+            "holocron.worker.urllib.request.urlopen",
+            side_effect=AssertionError("Inference must not be called while analysis is disabled"),
+        ):
+            self.assertEqual(supervisor.tick_analysis(), "disabled")
+
+        self.assertIn("Retained readable content", self.request("/items/1")[1])
+        status, page_acq, _ = self.request("/processing")
+        self.assertEqual(status, 200)
+        self.assertIn("0 running", page_acq)
+        self.assertIn("<td><strong>source_acquisition</strong></td><td>1</td><td>No inference</td>", page_acq)
+        self.assertNotIn("<td><strong>source_analysis</strong></td>", page_acq)
+        self.assertIn("Source acquired; waiting for inference", page_acq)
+        _, d1, _ = self.request("/processing/attempts/1")
+        self.assertIn("source_acquisition", d1)
+        self.assertIn("acquired", d1)
+        self.assertIn("None (local)", d1)
+        self.assertIn("Local (no inference)", d1)
+        self.assertIn("No model inference performed", d1)
+        self.assertIn('href="/sources/1"', d1)
+
+        # Phase 2: enable analysis -> Supervisor runs inference reusing retained source without refetching.
+        self.assertEqual(
+            self.request(
+                "/settings",
+                data={
+                    "allowed_hosts": "example.com",
+                    "model": "gpt-6.2-sol",
+                    "analysis_enabled": "yes",
+                    "plan_consent": "yes",
+                },
+            )[0],
+            200,
+        )
+        completed_events = _sse_envelope(
+            {"type": "response.output_text.delta", "delta": json.dumps(ANALYSIS_FIXTURE)},
+            {
+                "type": "response.completed",
+                "response": {
+                    "id": "resp_after_acq_1",
+                    "status": "completed",
+                    "model": "gpt-6.2-sol",
+                    "usage": {"input_tokens": 640, "output_tokens": 160, "total_tokens": 800},
+                },
+            },
+        )
+        seen_requests = []
+
+        def fake_inference_open(req, timeout):
+            seen_requests.append(req.data.decode("utf-8"))
+            return _FakeHTTPResponse(completed_events)
+
+        with patch(
+            "holocron.worker._read_public",
+            side_effect=AssertionError("Resumed analysis must reuse already-acquired source"),
+        ), patch("holocron.worker.urllib.request.urlopen", side_effect=fake_inference_open):
+            self.assertEqual(supervisor.tick_analysis(), "proposed")
+            self.assertEqual(supervisor.tick_analysis(), "idle")
+
+        self.assertEqual(len(seen_requests), 1)
+        self.assertNotIn("PRIVATE_SUPERVISOR_NOTE_SECRET", seen_requests[0])
+
+        # Phase 3: pause analysis again and trigger an unchanged refresh -> acquire_only preserves completed state.
+        self.assertEqual(
+            self.request("/settings", data={"allowed_hosts": "example.com", "model": "gpt-6.2-sol"})[0],
+            200,
+        )
+        self.assertEqual(self.request("/items/1/refresh", data={})[0], 200)
+        with patch("holocron.worker._read_public", side_effect=fake_read_public), patch(
+            "holocron.worker.urllib.request.urlopen",
+            side_effect=AssertionError("Unchanged refresh while paused must not call inference"),
+        ):
+            self.assertEqual(supervisor.tick_analysis(), "disabled")
+
+        self.stop_server()
+        self.start_server()
+        self.server.credentials = credentials
+
+        status, page_final, _ = self.request("/processing")
+        self.assertEqual(status, 200)
+        self.assertIn("0 running", page_final)
+        self.assertIn("<td><strong>source_acquisition</strong></td><td>2</td><td>No inference</td>", page_final)
+        self.assertIn("<td><strong>source_analysis</strong></td><td>1</td><td>640 in / 160 out (800 total tokens; 1 measured)</td>", page_final)
+        self.assertIn('href="/processing/attempts/1"', page_final)
+        self.assertIn('href="/processing/attempts/2"', page_final)
+        self.assertIn('href="/processing/attempts/3"', page_final)
+        self.assertNotIn("PRIVATE_SUPERVISOR_NOTE_SECRET", page_final)
+
+        _, d3, _ = self.request("/processing/attempts/3")
+        self.assertIn("source_acquisition", d3)
+        self.assertIn("proposed", d3)
+        self.assertIn("No model inference performed", d3)
+
+        item_page = self.request("/items/1")[1]
+        self.assertEqual(item_page.count("Measured usage and local estimates must stay separate."), 1)
+        with connect(self.database) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM analyses").fetchone()[0], 1)
+            self.assertEqual(
+                connection.execute("SELECT COUNT(*) FROM processing_attempts WHERE status = 'running'").fetchone()[0],
+                0,
+            )
+            self.assertEqual(
+                connection.execute("SELECT status FROM jobs WHERE item_id = 1").fetchone()[0],
+                "proposed",
+            )
+            self.assertEqual(
+                connection.execute("SELECT status FROM source_items WHERE id = 1").fetchone()[0],
+                "proposed",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

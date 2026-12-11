@@ -141,7 +141,10 @@ class BacklogFlowTest(unittest.TestCase):
         self.request('/jobs/1/retry', data={})
         with self.assertRaises(ValueError):
             process_next(self.database, lambda _: (_ for _ in ()).throw(ValueError('Robots disallow source')), lambda _: RESULT)
-        self.assertIn('Needs_Owner_Action', self.request('/items/1')[1])
+        blocked = self.request('/items/1')[1]
+        self.assertIn('Status: Blocked', blocked)
+        self.assertIn('Robots disallow source', blocked)
+        self.assertIn('action="/jobs/1/retry"', blocked)
         self.request('/jobs/1/retry', data={})
         self.assertEqual(process_next(self.database, lambda _: SOURCE, lambda _: RESULT), 'proposed')
 

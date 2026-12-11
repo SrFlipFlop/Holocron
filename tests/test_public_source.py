@@ -31,6 +31,18 @@ class PublicSourceSizeTest(unittest.TestCase):
         source = self.fetch("https://arxiv.org/html/2612.02442v1", article)
         self.assertEqual(source["title"], "Paper")
         self.assertEqual(source["text"], "Evidence. " * 4000)
+        self.assertEqual(source["coverage"], "truncated")
+
+    def test_full_article_and_arxiv_abstract_have_explicit_coverage(self):
+        article = self.fetch("https://publisher.example/article", b"<title>Article</title><p>" + b"Evidence. " * 12 + b"</p>")
+        self.assertEqual(article["coverage"], "full")
+        abstract = self.fetch("https://arxiv.org/abs/2612.02442v1",
+            b'<title>Paper</title><meta name="citation_title" content="The paper">'
+            b'<meta name="citation_abstract" content="' + b'Abstract evidence. ' * 10 + b'">'
+            b'<p>Navigation and submission footer are not paper evidence.</p>')
+        self.assertEqual(abstract["coverage"], "abstract-only")
+        self.assertEqual(abstract["title"], "The paper")
+        self.assertNotIn("Navigation", abstract["text"])
 
     def test_arxiv_paper_html_rejects_more_than_four_mebibytes(self):
         with self.assertRaisesRegex(ValueError, "configured size limit"):
@@ -48,6 +60,11 @@ class PublicSourceSizeTest(unittest.TestCase):
         ):
             with self.subTest(url=url), self.assertRaisesRegex(ValueError, "configured size limit"):
                 self.fetch(url, b"x" * 512_001)
+
+    def test_boolean_class_attribute_does_not_block_readable_article(self):
+        source = self.fetch("https://publisher.example/article", b'<title>Readable</title><blockquote class>' + b'Retained evidence. ' * 10 + b'</blockquote>')
+        self.assertIn('Retained evidence.', source['text'])
+        self.assertEqual(source['coverage'], 'full')
 
     def test_generic_source_still_accepts_512000_bytes(self):
         source = self.fetch("https://publisher.example/article", b"<p>" + b"x" * 511_993 + b"</p>")

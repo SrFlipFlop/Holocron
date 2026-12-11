@@ -153,12 +153,12 @@ def render(connection, path):
         return '<h2>Review proposals</h2>' + ''.join(f'<p><a href="/proposals/{pid}">{esc(topic)}</a> · {esc(status)}</p>' for pid, topic, status in rows)
     if len(parts) == 2 and parts[0] == 'sources' and parts[1].isdigit():
         version_id = int(parts[1])
-        row = connection.execute('SELECT v.title,i.original_url,v.item_id FROM source_versions v JOIN source_items i ON i.id=v.item_id WHERE v.id=?', (version_id,)).fetchone()
+        row = connection.execute('SELECT v.title,i.original_url,v.item_id,v.coverage FROM source_versions v JOIN source_items i ON i.id=v.item_id WHERE v.id=?', (version_id,)).fetchone()
         if not row:
             return None
         versions = connection.execute('SELECT id FROM source_versions WHERE item_id=? ORDER BY id', (row[2],)).fetchall()
         passages = connection.execute('SELECT id,text FROM passages WHERE version_id=? ORDER BY ordinal', (version_id,)).fetchall()
-        return (f'<h2>Source version #{version_id}: {esc(row[0])}</h2><p><a href="/items/{row[2]}">Source item, summaries and capture history</a></p><a href="{esc(row[1], quote=True)}">Original source</a><h3>Source versions</h3>' +
+        return (f'<h2>Source version #{version_id}: {esc(row[0])}</h2><p><a href="/items/{row[2]}">Source item, summaries and capture history</a></p><a href="{esc(row[1], quote=True)}">Original source</a><p>Coverage: {esc(row[3])}. Evidence and explanations apply only to retained material.</p><h3>Source versions</h3>' +
                 ''.join(f'<a href="/sources/{v[0]}">Version #{v[0]}</a> ' for v in versions) +
                 ''.join(f'<p id="passage-{pid}">{esc(text)}</p>' for pid, text in passages))
     if len(parts) in (2, 4) and parts[0] == 'pages' and parts[1].isdigit():
