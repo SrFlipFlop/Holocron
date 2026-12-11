@@ -62,6 +62,7 @@ class ReaderFlowTest(unittest.TestCase):
             self.assertIn(f'name="decision" value="{decision}"', proposal)
         self.assertLess(proposal.index('value="accept"'), proposal.index('id="proposal-evidence"'))
         self.assertIn('Verifier findings', proposal)
+        self.assertNotIn('<details open>', proposal)
         self.assertIn('Proposed diff', proposal)
         self.assertIn('Retained source', proposal)
         self.assertEqual(self.request('/proposals/1/review', data={

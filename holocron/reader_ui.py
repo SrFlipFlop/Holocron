@@ -109,7 +109,8 @@ def _proposal(connection, pid):
     context = connection.execute('SELECT v.id,v.item_id,v.title,v.publisher,v.published_at FROM analyses a JOIN source_versions v ON v.id=a.version_id WHERE a.id=?', (aid,)).fetchone()
     vid, item_id, title, publisher, published = context
     side = f'<div class="hr-kicker">Your review</div><h2>{esc(topic)}</h2><p>Status: {esc(status)}</p>'
-    side += '<details open><summary>Verifier findings</summary>' + ''.join(f'<p>{esc(finding)}</p>' for finding in findings) + '</details>'
+    side += '<p>Inspect the findings before deciding; mechanical checks do not establish semantic support.</p>'
+    side += f'<details><summary>Verifier findings · {len(findings)}</summary>' + ''.join(f'<p>{esc(finding)}</p>' for finding in findings) + '</details>'
     if status in ('pending', 'defer'):
         side += f'<form method="post" action="/proposals/{pid}/review">'
         side += '<label><input type="checkbox" name="acknowledge" value="yes">I reviewed the evidence concerns and prior human edits.</label>'
@@ -126,7 +127,7 @@ def _proposal(connection, pid):
     if published_page or before:
         side += f'<p><a href="/pages/{published_page[0] if published_page else before[4]}">Published page</a></p>'
     body = f'<div class="hr-kicker">Retained source · Proposal #{pid}</div><h1>{esc(title)}</h1><p class="hr-byline">{esc(publisher)} · {esc(published or "Publication date not retained")}</p>'
-    body += f'<h2>Topic proposal: {esc(topic)}</h2><p>Only retained cited claims publish automatically. Explicit owner contributions remain separately labeled.</p>'
+    body += f'<h2>Topic proposal: {esc(topic)}</h2><p>When you accept, only retained cited claims are published. Explicit owner contributions remain separately labeled.</p>'
     old_row = connection.execute('SELECT body FROM page_versions WHERE id=?', (base,)).fetchone()
     old = old_row[0] if old_row else ''
     supported = '\n'.join(c['text'] for c in claims)
