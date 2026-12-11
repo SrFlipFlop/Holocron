@@ -19,11 +19,11 @@ Checked **2026-12-11** against official OpenAI documentation for **Sign in with 
 | Cached input tokens | `event.response.usage.input_tokens_details.cached_tokens` | `tokens` (integer, subset of input) | `provider_reported` |
 | Reasoning output tokens | `event.response.usage.output_tokens_details.reasoning_tokens` | `tokens` (integer, subset of output) | `provider_reported` |
 | Provider event ID | `event.response.id` | opaque string | Used for idempotency / preventing duplicate counting of a known event |
-| Served model | `event.response.model` | model slug | Retained alongside configured model |
-| Incomplete / failure usage | `response.incomplete` and `response.failed` `event.response.usage` (when supplied) | `tokens` (integer) | Retained on failed/incomplete attempts; never erased on retry |
+| Served model | `event.response.model` | model slug | Stored in `processing_attempts.model` when reported (falling back to the configured model; configured and served slugs are not stored in separate columns) |
+| Incomplete / failure usage | `response.incomplete` and `response.failed` `event.response.usage` (when supplied) | `tokens` (integer) | Retained on failed/incomplete attempts (including subsequent stream/parse/transport errors); never erased on retry |
 | Observed retry / reset | HTTP `Retry-After` header (seconds or HTTP-date) | UTC ISO-8601 timestamp | Enforced on `provider_pause` and job `retry_at` |
 | Rate-limit & request headers | HTTP `x-ratelimit-*`, `x-request-id` (when present) | safe header summary | Stored redacted in `rate_limit_note` |
-| SIWC error codes | Stream `error.code` or JSON HTTP error `error.code` (`subscription_sharing_usage_limit_exceeded`, `subscription_sharing_user_not_eligible`, `subscription_sharing_usage_unavailable`) | allowlisted safe code | Classified into owner-action pause (`429`/`403`) or bounded retry (`503`); raw response bodies are never stored |
+| SIWC error codes | Stream `error.code` or JSON HTTP error `error.code` (`subscription_sharing_usage_limit_exceeded`, `subscription_sharing_user_not_eligible`, `subscription_sharing_usage_unavailable`) | syntax-validated code (`[a-z0-9_.-]{1,80}`) | Syntax-filtered by `safe_error_code`; provider-pause classification uses a fixed set (`_PAUSE_ERROR_CODES`) for auth/quota/SIWC-limit pauses (`429`/`403`) while `503` uses bounded retry; raw response bodies are never stored |
 
 ## Unavailable signals (recorded honestly)
 

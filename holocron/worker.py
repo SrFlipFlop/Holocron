@@ -216,8 +216,24 @@ def chatgpt_analysis(payload, credentials, model):
     response_headers = None
     last_observation = None
 
+    def _remember(obs):
+        nonlocal last_observation
+        if not obs:
+            return
+        if last_observation and last_observation.get("usage_origin") == "provider_reported":
+            if obs.get("usage_origin") != "provider_reported":
+                return
+        last_observation = obs
+
+    def _attach_observation(exc, obs):
+        if obs and getattr(exc, "provider_observation", None) is None:
+            try:
+                exc.provider_observation = obs
+            except AttributeError:
+                pass
+
     def consume():
-        nonlocal complete, last_observation
+        nonlocal complete
         if not event_data:
             return
         event = json.loads("\n".join(event_data))
@@ -228,13 +244,13 @@ def chatgpt_analysis(payload, credentials, model):
                 raise ValueError("Model result is too large.")
         elif kind == "response.completed":
             complete = True
-            last_observation = activity.extract_responses_observation(
+            _remember(activity.extract_responses_observation(
                 event, headers=response_headers, provider="chatgpt", model=model, billing_mode="chatgpt_plan"
-            )
+            ))
         elif kind in ("response.failed", "response.incomplete", "error"):
-            last_observation = activity.extract_responses_observation(
+            _remember(activity.extract_responses_observation(
                 event, headers=response_headers, provider="chatgpt", model=model, billing_mode="chatgpt_plan"
-            )
+            ))
             detail = (event.get("response") or {}).get("error") or event.get("error") or {}
             code = activity.safe_error_code(detail.get("code")) or kind
             if code in _PAUSE_ERROR_CODES:
@@ -246,7 +262,7 @@ def chatgpt_analysis(payload, credentials, model):
                 else:
                     msg = f"Provider reported {code}; owner retry required."
                 exc = ProviderPause(msg)
-                exc.provider_observation = last_observation
+                _attach_observation(exc, last_observation)
                 raise exc
             if kind == "response.incomplete":
                 inc = (event.get("response") or {}).get("incomplete_details") or {}
@@ -254,7 +270,7 @@ def chatgpt_analysis(payload, credentials, model):
                 exc = RuntimeError(f"ChatGPT response ended incomplete ({reason_code}).")
             else:
                 exc = RuntimeError(f"ChatGPT response ended with {code}.")
-            exc.provider_observation = last_observation
+            _attach_observation(exc, last_observation)
             raise exc
         event_data.clear()
 
@@ -267,9 +283,24 @@ def chatgpt_analysis(payload, credentials, model):
                     consume()
                 elif line.startswith("data:") and line[5:].strip() != "[DONE]":
                     event_data.append(line[5:].lstrip(" "))
+        consume()
+        if not complete:
+            exc = RuntimeError("ChatGPT stream ended without response.completed.")
+            _attach_observation(exc, last_observation or {
+                "provider": "chatgpt",
+                "model": model,
+                "billing_mode": "chatgpt_plan",
+                "usage_origin": "unavailable",
+                "cost_origin": "not_applicable_plan",
+                "rate_limit_note": activity.extract_rate_limit_note(response_headers),
+                "usage_note": "Stream ended before terminal event; consumption unknown.",
+            })
+            raise exc
+        raw_output = "".join(chunks)
+        parsed = json.loads(raw_output)
     except urllib.error.HTTPError as exc:
         code = _extract_http_error_code(exc)
-        exc.provider_observation = {
+        _attach_observation(exc, {
             "provider": "chatgpt",
             "model": model,
             "billing_mode": "chatgpt_plan",
@@ -278,26 +309,23 @@ def chatgpt_analysis(payload, credentials, model):
             "rate_limit_note": activity.extract_rate_limit_note(exc.headers),
             "usage_note": f"HTTP {exc.code} before completion; consumption unknown.",
             "error_code": code,
-        }
+        })
         raise
-    consume()
-    if not complete:
-        exc = RuntimeError("ChatGPT stream ended without response.completed.")
-        exc.provider_observation = last_observation or {
-            "provider": "chatgpt",
-            "model": model,
-            "billing_mode": "chatgpt_plan",
-            "usage_origin": "unavailable",
-            "cost_origin": "not_applicable_plan",
-            "rate_limit_note": activity.extract_rate_limit_note(response_headers),
-            "usage_note": "Stream ended before terminal event; consumption unknown.",
-        }
-        raise exc
-    raw_output = "".join(chunks)
-    try:
-        parsed = json.loads(raw_output)
-    except ValueError as exc:
-        exc.provider_observation = last_observation
+    except Exception as exc:
+        fallback_obs = last_observation or (
+            {
+                "provider": "chatgpt",
+                "model": model,
+                "billing_mode": "chatgpt_plan",
+                "usage_origin": "unavailable",
+                "cost_origin": "not_applicable_plan",
+                "rate_limit_note": activity.extract_rate_limit_note(response_headers),
+                "usage_note": "Stream or response error before usage was reported; consumption unknown.",
+            }
+            if response_headers is not None
+            else None
+        )
+        _attach_observation(exc, fallback_obs)
         raise
     if last_observation and last_observation.get("usage_origin") == "provider_reported":
         return activity.ProviderResult(parsed, provider_observation=last_observation)

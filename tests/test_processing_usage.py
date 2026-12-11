@@ -714,6 +714,172 @@ class ProcessingUsageAcceptanceTest(unittest.TestCase):
         _, d2, _ = self.request("/processing/attempts/2")
         self.assertIn("subscription_sharing_usage_limit_exceeded", d2)
 
+    def test_observed_usage_survives_post_terminal_transport_and_parse_errors(self):
+        credentials = self._fixture_credentials()
+        self.request("/capture", data={"url": "https://example.com/disconnect-after-usage"})
+        self.request("/capture", data={"url": "https://example.com/parse-error-after-usage"})
+        analyzer = partial(chatgpt_analysis, credentials=credentials, model="gpt-6.2-sol")
+
+        # Case A: stream drops with ConnectionResetError after response.completed already supplied usage.
+        completed_events = _sse_envelope(
+            {"type": "response.output_text.delta", "delta": json.dumps(ANALYSIS_FIXTURE)},
+            {
+                "type": "response.completed",
+                "response": {
+                    "id": "resp_disconnect_1",
+                    "status": "completed",
+                    "model": "gpt-6.2-sol",
+                    "usage": {"input_tokens": 42, "output_tokens": 7, "total_tokens": 49},
+                },
+            },
+        )
+
+        class DisconnectAfterCompleted(_FakeHTTPResponse):
+            def __iter__(self):
+                yield from completed_events.splitlines(keepends=True)
+                raise ConnectionResetError("connection reset after terminal event")
+
+        with patch(
+            "holocron.worker.urllib.request.urlopen",
+            return_value=DisconnectAfterCompleted(completed_events),
+        ):
+            with self.assertRaises(ConnectionResetError):
+                process_next(self.database, lambda _: SOURCE_FIXTURE, analyzer, model="gpt-6.2-sol")
+
+        # Case B: trailing malformed SSE JSON arrives after response.completed already supplied usage.
+        trailing_bad_events = (
+            _sse_envelope(
+                {"type": "response.output_text.delta", "delta": json.dumps(ANALYSIS_FIXTURE)},
+                {
+                    "type": "response.completed",
+                    "response": {
+                        "id": "resp_trailing_parse_2",
+                        "status": "completed",
+                        "model": "gpt-6.2-sol",
+                        "usage": {"input_tokens": 100, "output_tokens": 25, "total_tokens": 125},
+                    },
+                },
+            )
+            + b"data: {malformed-trailing-json\n\n"
+        )
+        with patch(
+            "holocron.worker.urllib.request.urlopen",
+            return_value=_FakeHTTPResponse(trailing_bad_events),
+        ):
+            with self.assertRaises(ValueError):
+                process_next(self.database, lambda _: SOURCE_FIXTURE, analyzer, model="gpt-6.2-sol")
+
+        self.stop_server()
+        self.start_server()
+
+        status, page, _ = self.request("/processing")
+        self.assertEqual(status, 200)
+        self.assertIn("142 in / 32 out (174 total tokens; 2 measured)", page)
+
+        _, d1, _ = self.request("/processing/attempts/1")
+        self.assertIn("Provider-reported", d1)
+        self.assertIn("resp_disconnect_1", d1)
+        self.assertIn("42", d1)
+        self.assertIn("7", d1)
+        self.assertIn("49", d1)
+
+        _, d2, _ = self.request("/processing/attempts/2")
+        self.assertIn("Provider-reported", d2)
+        self.assertIn("resp_trailing_parse_2", d2)
+        self.assertIn("100", d2)
+        self.assertIn("25", d2)
+        self.assertIn("125", d2)
+
+    def test_mixed_partial_aggregates_label_incomplete_quantity_coverage(self):
+        from holocron import activity
+
+        with connect(self.database) as connection:
+            activity.record_attempt(
+                connection,
+                task_type="partial_mix_task",
+                status="completed",
+                started_at="2026-12-11T10:00:00+00:00",
+                ended_at="2026-12-11T10:00:01+00:00",
+                provider="chatgpt",
+                model="gpt-6.2-sol",
+                billing_mode="chatgpt_plan",
+                outcome="Complete usage.",
+                observation={
+                    "provider_event_id": "resp_mix_1",
+                    "usage_origin": "provider_reported",
+                    "usage_unit": "tokens",
+                    "input_quantity": 10,
+                    "output_quantity": 20,
+                    "total_quantity": 30,
+                    "cost_origin": "not_applicable_plan",
+                },
+            )
+            activity.record_attempt(
+                connection,
+                task_type="partial_mix_task",
+                status="completed",
+                started_at="2026-12-11T10:05:00+00:00",
+                ended_at="2026-12-11T10:05:01+00:00",
+                provider="chatgpt",
+                model="gpt-6.2-sol",
+                billing_mode="chatgpt_plan",
+                outcome="Input-only usage.",
+                observation={
+                    "provider_event_id": "resp_mix_2",
+                    "usage_origin": "provider_reported",
+                    "usage_unit": "tokens",
+                    "input_quantity": 50,
+                    "output_quantity": None,
+                    "total_quantity": None,
+                    "cost_origin": "not_applicable_plan",
+                },
+            )
+            activity.record_attempt(
+                connection,
+                task_type="partial_est_task",
+                status="completed",
+                started_at="2026-12-11T10:10:00+00:00",
+                ended_at="2026-12-11T10:10:01+00:00",
+                provider="fixture",
+                model="fixture",
+                billing_mode="fixture",
+                outcome="Full local estimate.",
+                observation={
+                    "usage_origin": "local_estimate",
+                    "estimate_input_quantity": 100,
+                    "estimate_output_quantity": 40,
+                    "estimate_unit": "est. tokens",
+                },
+            )
+            activity.record_attempt(
+                connection,
+                task_type="partial_est_task",
+                status="completed",
+                started_at="2026-12-11T10:15:00+00:00",
+                ended_at="2026-12-11T10:15:01+00:00",
+                provider="fixture",
+                model="fixture",
+                billing_mode="fixture",
+                outcome="Input-only local estimate.",
+                observation={
+                    "usage_origin": "local_estimate",
+                    "estimate_input_quantity": 200,
+                    "estimate_output_quantity": None,
+                    "estimate_unit": "est. tokens",
+                },
+            )
+
+        self.stop_server()
+        self.start_server()
+
+        status, page, _ = self.request("/processing")
+        self.assertEqual(status, 200)
+        # Must NOT imply 20 out / 30 total cover both measured attempts.
+        self.assertNotIn("60 in / 20 out (30 total tokens; 2 measured)", page)
+        self.assertIn("60 in / 20 out (1/2 known) (30 total tokens (1/2 known); 2 measured)", page)
+        self.assertIn("0 (+1 partial)", page)
+        self.assertIn("~300 in / ~40 out (1/2 known) (est. tokens; 2 estimated)", page)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -692,12 +692,18 @@ def _aggregate_rows(attempts, key_fn):
             "attempts": 0,
             "measured_attempts": 0,
             "in_qty": None,
+            "in_known": 0,
             "out_qty": None,
+            "out_known": 0,
             "tot_qty": None,
+            "tot_known": 0,
+            "partial_measured": 0,
             "units": set(),
             "estimated_attempts": 0,
             "est_in": None,
+            "est_in_known": 0,
             "est_out": None,
+            "est_out_known": 0,
             "est_units": set(),
             "unavailable_attempts": 0,
             "no_inference_attempts": 0,
@@ -712,18 +718,29 @@ def _aggregate_rows(attempts, key_fn):
             bucket["measured_attempts"] += 1
             if attempt["input_quantity"] is not None:
                 bucket["in_qty"] = (bucket["in_qty"] or 0) + attempt["input_quantity"]
+                bucket["in_known"] += 1
             if attempt["output_quantity"] is not None:
                 bucket["out_qty"] = (bucket["out_qty"] or 0) + attempt["output_quantity"]
+                bucket["out_known"] += 1
             if attempt["total_quantity"] is not None:
                 bucket["tot_qty"] = (bucket["tot_qty"] or 0) + attempt["total_quantity"]
+                bucket["tot_known"] += 1
+            if (
+                attempt["input_quantity"] is None
+                or attempt["output_quantity"] is None
+                or attempt["total_quantity"] is None
+            ):
+                bucket["partial_measured"] += 1
             if attempt["usage_unit"]:
                 bucket["units"].add(attempt["usage_unit"])
         elif origin == "local_estimate":
             bucket["estimated_attempts"] += 1
             if attempt["estimate_input_quantity"] is not None:
                 bucket["est_in"] = (bucket["est_in"] or 0) + attempt["estimate_input_quantity"]
+                bucket["est_in_known"] += 1
             if attempt["estimate_output_quantity"] is not None:
                 bucket["est_out"] = (bucket["est_out"] or 0) + attempt["estimate_output_quantity"]
+                bucket["est_out_known"] += 1
             if attempt["estimate_unit"]:
                 bucket["est_units"].add(attempt["estimate_unit"])
         elif origin == "not_applicable":
@@ -736,27 +753,40 @@ def _aggregate_rows(attempts, key_fn):
     return groups
 
 
+def _fmt_qty(value, known, total, label, *, prefix=""):
+    if known == 0 or value is None:
+        return f"unknown {label}"
+    text = f"{prefix}{_fmt_int(value)} {label}"
+    if known < total:
+        text += f" ({known}/{total} known)"
+    return text
+
+
 def _render_agg_cells(bucket):
     if bucket["measured_attempts"]:
+        m = bucket["measured_attempts"]
         unit = ", ".join(sorted(bucket["units"])) or "tokens"
-        in_str = f"{_fmt_int(bucket['in_qty'])} in" if bucket["in_qty"] is not None else "unknown in"
-        out_str = f"{_fmt_int(bucket['out_qty'])} out" if bucket["out_qty"] is not None else "unknown out"
-        tot_str = f"{_fmt_int(bucket['tot_qty'])} total {_esc(unit)}" if bucket["tot_qty"] is not None else f"unknown total {_esc(unit)}"
-        measured_cell = f"{in_str} / {out_str} ({tot_str}; {bucket['measured_attempts']} measured)"
+        in_str = _fmt_qty(bucket["in_qty"], bucket["in_known"], m, "in")
+        out_str = _fmt_qty(bucket["out_qty"], bucket["out_known"], m, "out")
+        tot_str = _fmt_qty(bucket["tot_qty"], bucket["tot_known"], m, f"total {_esc(unit)}")
+        measured_cell = f"{in_str} / {out_str} ({tot_str}; {m} measured)"
     elif bucket["no_inference_attempts"] == bucket["attempts"]:
         measured_cell = "No inference"
     else:
         measured_cell = "Unavailable"
 
     if bucket["estimated_attempts"]:
+        e = bucket["estimated_attempts"]
         est_unit = ", ".join(sorted(bucket["est_units"])) or "est. tokens"
-        ein = f"~{_fmt_int(bucket['est_in'])} in" if bucket["est_in"] is not None else "unknown in"
-        eout = f"~{_fmt_int(bucket['est_out'])} out" if bucket["est_out"] is not None else "unknown out"
-        est_cell = f"{ein} / {eout} ({_esc(est_unit)}; {bucket['estimated_attempts']} estimated)"
+        ein = _fmt_qty(bucket["est_in"], bucket["est_in_known"], e, "in", prefix="~")
+        eout = _fmt_qty(bucket["est_out"], bucket["est_out_known"], e, "out", prefix="~")
+        est_cell = f"{ein} / {eout} ({_esc(est_unit)}; {e} estimated)"
     else:
         est_cell = "None"
 
     unknown_cell = str(bucket["unavailable_attempts"])
+    if bucket["partial_measured"]:
+        unknown_cell += f" (+{bucket['partial_measured']} partial)"
     if bucket["known_cost_attempts"]:
         if bucket["known_cost_attempts"] == bucket["attempts"]:
             suffix = ""
