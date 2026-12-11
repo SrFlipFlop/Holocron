@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
+from . import runtime
+
 
 def _esc(value):
     return html.escape(str(value), quote=True)
@@ -228,6 +230,11 @@ def render(connection, path):
             '<p class="lead">Capture what matters. Connect it through retained evidence and your review.</p>'
             + _capture(expanded=location.path == '/inbox') + f'<p class="meta">{waiting} waiting {"job" if waiting == 1 else "jobs"} · '
             '<a href="/backlog">View work backlog</a></p>')
+    if not runtime.settings(connection)['analysis_enabled']:
+        body += ('<p class="warning"><strong>Background analysis is paused.</strong> '
+                 'Links and notes are saved. Queued background work will resume when analysis is enabled. '
+                 'An active analysis may finish. '
+                 '<a href="/settings">Enable analysis in Settings</a>.</p>')
     if location.path == '/':
         body += ('<h2>Topics in your archive</h2><p class="meta">Membership comes from proposed topics and your corrections.</p>'
                  + _topic_cards(proposals, pages, overview=True))
