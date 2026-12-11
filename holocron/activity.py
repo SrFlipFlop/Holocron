@@ -1212,7 +1212,7 @@ def render(connection, path, *, now=None):
         if error:
             reason = error
         elif status == "proposed":
-            reason = "Completed"
+            reason = "No pause recorded"
         elif status == "running":
             reason = "Analysis in progress"
         elif status == "waiting" and item_status == "waiting_for_inference":
