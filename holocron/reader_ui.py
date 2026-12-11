@@ -93,7 +93,8 @@ def _reader(connection, item_id, analysis_id=None):
     job = connection.execute('SELECT status,last_error,id,retry_at FROM jobs WHERE item_id=?', (item_id,)).fetchone()
     if job:
         paused = job[0] in ('waiting', 'running') and not runtime.settings(connection)['analysis_enabled']
-        work = 'Waiting for analysis' if job[0] == 'waiting' else 'Analyzed' if job[0] == 'proposed' else esc(state)
+        work = ('Waiting for analysis' if job[0] == 'waiting' else 'Analyzed' if job[0] == 'proposed' else
+                esc(state) if item[1] in ('preparing', 'waiting_for_inference', 'analyzing', 'needs_owner_action', 'retry_at') else esc(job[0].capitalize()))
         side += f'<p>Work: {work}</p>'
         if paused:
             pause_heading = 'Background analysis is paused.' if job[0] == 'running' else 'Analysis is paused.'

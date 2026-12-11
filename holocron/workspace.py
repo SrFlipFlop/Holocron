@@ -58,13 +58,18 @@ def _source_list(items):
         return '<div class="empty"><h3>No source items yet.</h3><p>Capture a public link or register a source to begin collecting.</p></div>'
     body = '<div class="source-list">'
     for item in items:
+        state = {'preparing': 'Acquiring', 'analyzing': 'Analyzing', 'proposed': 'Analyzed',
+                 'needs_owner_action': 'Blocked', 'retry_at': 'Blocked · waiting to retry'}.get(
+                     item['status'], item['status'].replace('_', ' ').capitalize())
         work = {'waiting': 'Waiting for analysis', 'waiting_for_inference': 'Waiting for inference',
                 'preparing': 'Preparing retained source', 'running': 'Analysis in progress',
                 'proposed': 'Analysis complete', 'needs_owner_action': 'Owner action needed'}.get(
                     item['job'], (item['job'] or 'Not queued for analysis').replace('_', ' '))
+        if item['job'] == 'running' and item['status'] in ('preparing', 'analyzing'):
+            work = state
         body += (f'<article class="source-row"><span class="source-glyph" aria-hidden="true">▤</span><div>'
                  f'<h3><a href="/items/{item["id"]}">{_esc(item["title"])}</a></h3>'
-                 f'<p class="meta">{_esc(item["status"].replace('_', ' ').capitalize())} · {_esc(work)}</p>')
+                 f'<p class="meta">{_esc(state)} · {_esc(work)}</p>')
         if item['error']:
             body += f'<p class="warning">Worker issue: {_esc(item["error"])}</p>'
         body += ''.join(f'<p class="personal-note"><span>Your note</span> {_esc(note)}</p>' for (note,) in item['notes'])
