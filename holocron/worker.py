@@ -137,7 +137,13 @@ def fetch_public_source(url, *, allowed_hosts=None):
     robots.parse(_read_public(robots_url, 128_000, html_only=False).splitlines())
     if not robots.can_fetch("Holocron", url):
         raise ValueError("Publisher robots rules disallow this URL.")
-    raw = _read_public(url, 512_000)
+    # Paper HTML includes substantial markup (for example MathML). Keep this
+    # larger transport bound specific to arXiv paper routes; extraction below
+    # still retains at most 40,000 characters.
+    paper_html = host == "arxiv.org" and re.fullmatch(
+        r"/html/[0-9]{4}\.[0-9]{4,5}(?:v[1-9][0-9]*)?", urlsplit(url).path
+    )
+    raw = _read_public(url, 4 * 1024 * 1024 if paper_html else 512_000)
     parser = _Text()
     parser.feed(raw)
     text = "\n".join(" ".join(part.split()) for part in "".join(parser.parts).split("\n") if part.strip())
