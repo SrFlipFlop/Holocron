@@ -87,6 +87,9 @@ def run_viewport_flow(browser, viewport_name: str, viewport: dict[str, int], scr
             assert_layout_and_controls(page, viewport, f"{viewport_name}:inbox-initial")
 
             # 2. Capture URL + private note.
+            capture_panel = page.locator('details.capture-panel')
+            if capture_panel.count() and capture_panel.get_attribute('open') is None:
+                capture_panel.locator('summary').click()
             page.fill('input[name="url"]', LONG_URL)
             page.fill('textarea[name="note"]', "Check after restart")
             page.click('button[type="submit"]')
@@ -99,6 +102,9 @@ def run_viewport_flow(browser, viewport_name: str, viewport: dict[str, int], scr
             # 3. Duplicate capture identity preserves same item and both notes.
             page.click('a[href="/"]')
             page.wait_for_url(base + "/")
+            capture_panel = page.locator('details.capture-panel')
+            if capture_panel.count() and capture_panel.get_attribute('open') is None:
+                capture_panel.locator('summary').click()
             page.fill('input[name="url"]', DUPLICATE_URL)
             page.fill('textarea[name="note"]', "Second private context")
             page.click('button[type="submit"]')
@@ -148,6 +154,9 @@ def run_viewport_flow(browser, viewport_name: str, viewport: dict[str, int], scr
             assert_layout_and_controls(page, viewport, f"{viewport_name}:proposal-1")
             if screenshots_dir is not None:
                 page.screenshot(path=str(screenshots_dir / f"{viewport_name}-proposal.png"), full_page=True)
+            correction = page.locator('details').filter(has=page.locator('textarea[name="body"]')).first
+            if correction.get_attribute('open') is None:
+                correction.locator('summary').first.click()
             page.fill('textarea[name="body"]', "")
             page.fill('textarea[name="claim_0"]', "Versions 1.0–1.4 are affected.")
             page.check('input[name="acknowledge"]')
@@ -156,10 +165,8 @@ def run_viewport_flow(browser, viewport_name: str, viewport: dict[str, int], scr
             assert "Status: correct" in page.inner_text("main")
 
             # 7. Search and open published page.
-            page.click('a[href="/search"]')
-            page.wait_for_url("**/search")
-            page.fill('input[name="q"]', "Security")
-            page.click('form[action="/search"] button')
+            page.fill('#global-search', "Security")
+            page.press('#global-search', 'Enter')
             page.wait_for_url("**/search?q=Security")
             assert_layout_and_controls(page, viewport, f"{viewport_name}:search")
             page.click('a[href="/pages/1"]')
@@ -179,6 +186,9 @@ def run_viewport_flow(browser, viewport_name: str, viewport: dict[str, int], scr
 
             # 9. Capture & review second contribution, then inspect historical page version.
             page.goto(base + "/")
+            capture_panel = page.locator('details.capture-panel')
+            if capture_panel.count() and capture_panel.get_attribute('open') is None:
+                capture_panel.locator('summary').click()
             page.fill('input[name="url"]', SECOND_URL)
             page.click('button[type="submit"]')
             page.wait_for_url("**/items/2")
@@ -221,6 +231,26 @@ def run_viewport_flow(browser, viewport_name: str, viewport: dict[str, int], scr
             assert "Versions 1.0–1.4 are affected." in hist_text
             assert "Restart services after applying the 1.5 update." not in hist_text
             assert_layout_and_controls(page, viewport, f"{viewport_name}:page-history-v1")
+            # Real map, cross-source topic index, library and runtime controls.
+            page.goto(base + "/")
+            assert "Security" in page.inner_text("main")
+            assert_layout_and_controls(page, viewport, f"{viewport_name}:map")
+            if screenshots_dir is not None:
+                page.screenshot(path=str(screenshots_dir / f"{viewport_name}-map.png"), full_page=True)
+            page.click('a[href="/topics?name=Security"]')
+            assert "Security Advisory" in page.inner_text("main")
+            assert "Follow-up Bulletin" in page.inner_text("main")
+            assert_layout_and_controls(page, viewport, f"{viewport_name}:topic")
+            if screenshots_dir is not None:
+                page.screenshot(path=str(screenshots_dir / f"{viewport_name}-topic.png"), full_page=True)
+            page.goto(base + "/library?q=Security")
+            assert "Security" in page.inner_text("main")
+            page.goto(base + "/settings")
+            assert not page.locator('input[name="analysis_enabled"]').is_checked()
+            assert not page.locator('input[name="discovery_enabled"]').is_checked()
+            assert_layout_and_controls(page, viewport, f"{viewport_name}:settings")
+            if screenshots_dir is not None:
+                page.screenshot(path=str(screenshots_dir / f"{viewport_name}-settings.png"), full_page=True)
             ctx.close()
 
             # 10. Restart server against the same SQLite database and read back in a new session.

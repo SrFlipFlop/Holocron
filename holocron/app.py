@@ -129,6 +129,8 @@ def initialize(database):
     with connect(database) as connection:
         connection.execute("PRAGMA journal_mode = WAL")
         connection.executescript(SCHEMA + review.SCHEMA + discovery.SCHEMA + kev.SCHEMA)
+        from . import runtime
+        runtime.initialize(connection)
         version_columns = {row[1] for row in connection.execute("PRAGMA table_info(source_versions)")}
         if "content_fingerprint" not in version_columns:
             connection.execute("ALTER TABLE source_versions ADD COLUMN content_fingerprint TEXT")
@@ -171,16 +173,9 @@ def capture(database, url, note):
     return item_id
 
 
-def page(title, body):
-    return f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{html.escape(title)} · Holocron</title><style>
-body{{font:1rem/1.5 system-ui,sans-serif;max-width:42rem;margin:0 auto;padding:1rem;color:#1b2634;background:#f7f9fc}}
-main{{background:white;padding:1.2rem;border-radius:.75rem;box-shadow:0 1px 5px #ccd3de}}
-input,textarea,button{{box-sizing:border-box;font:inherit;width:100%;padding:.7rem;margin:.3rem 0 1rem;border:1px solid #76879a;border-radius:.4rem}}
-button{{background:#174a78;color:white;border:0;cursor:pointer}}a{{overflow-wrap:anywhere}}li{{margin:.7rem 0}}small{{color:#485467}}
-pre{{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}}main{{min-width:0;overflow-wrap:anywhere}}p:target{{background:#fff0ac;outline:2px solid #977b00}}
-</style></head><body><main><h1>Holocron</h1>{body}</main></body></html>"""
+def page(title, body, active=''):
+    from .workspace import page as workspace_page
+    return workspace_page(title, body, active)
 
 
 class CaptureHandler(BaseHTTPRequestHandler):
@@ -216,6 +211,30 @@ class CaptureHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if not self.authenticated():
+            return
+        from . import workspace, reader_ui, runtime
+        if urlsplit(self.path).path == "/settings":
+            with connect(self.server.database) as connection:
+                body = runtime.render(connection, self.server.credentials, getattr(self.server, "supervisor", None))
+            self.respond(200, page("Settings", body))
+            return
+        with connect(self.server.database) as connection:
+            rendered = workspace.render(connection, self.path) or reader_ui.render(connection, self.path)
+        if rendered is not None:
+            headers = None
+            item_route = re.fullmatch(r"/items/(\d+)", urlsplit(self.path).path)
+            if item_route:
+                with connect(self.server.database) as connection:
+                    job = connection.execute("SELECT status FROM jobs WHERE item_id=?", (item_route[1],)).fetchone()
+                    enabled = runtime.settings(connection)["analysis_enabled"]
+                if enabled and job and job[0] in ("waiting", "running"):
+                    headers = {"Refresh": "5"}
+            route = urlsplit(self.path).path
+            active = ('/review' if route.startswith(('/proposals/', '/review')) else
+                      '/library' if route.startswith(('/pages/', '/library')) else
+                      '/inbox' if route.startswith(('/items/', '/analyses/')) else
+                      '/' if route.startswith('/topics') else '')
+            self.respond(200, page(*rendered, active=active), headers)
             return
         if self.path == "/backlog":
             with connect(self.server.database) as connection:
@@ -357,7 +376,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
         review_post = self.path.startswith("/proposals/") and self.path.endswith("/review") and self.path.split("/")[2].isdigit()
         refresh_post = self.path.startswith("/items/") and self.path.endswith("/refresh") and self.path.split("/")[2].isdigit()
         promote_post = re.fullmatch(r"/items/(\d+)/promote", self.path)
-        if self.path != "/capture" and not review_post and not refresh_post and not control and self.path not in ("/sources/register", "/sources/arxiv", "/sources/kev/register") and not promote_post:
+        if self.path != "/capture" and not review_post and not refresh_post and not control and self.path not in ("/sources/register", "/sources/arxiv", "/sources/kev/register", "/settings") and not promote_post:
             self.respond(404, page("Not found", "<p>Page not found.</p>"))
             return
         origin = self.headers.get("Origin")
@@ -373,6 +392,14 @@ class CaptureHandler(BaseHTTPRequestHandler):
             if size < 0 or size > 65536:
                 raise ValueError("Form is too large.")
             fields = parse_qs(self.rfile.read(size).decode("utf-8"), keep_blank_values=True, strict_parsing=True)
+            if self.path == "/settings":
+                from . import runtime
+                if any(len(values) != 1 for values in fields.values()):
+                    raise ValueError("Submit each setting once.")
+                with connect(self.server.database) as connection:
+                    runtime.save(connection, {key: values[0] for key, values in fields.items()}, self.server.credentials)
+                self.respond(303, "", {"Location": "/settings"})
+                return
             with connect(self.server.database) as connection:
                 location = discovery.post(connection, self.path, fields) or kev.post(connection, self.path, fields)
             if location:
@@ -441,6 +468,12 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 raise ValueError("Enter one URL and one optional note.")
             item_id = capture(self.server.database, fields["url"][0].strip(), fields.get("note", [""])[0])
         except (ValueError, UnicodeError) as error:
+            if self.path == "/settings":
+                from . import runtime
+                with connect(self.server.database) as connection:
+                    body = runtime.render(connection, self.server.credentials, getattr(self.server, "supervisor", None))
+                self.respond(400, page("Settings", f'<p class="error" role="alert">{html.escape(str(error))}</p>' + body))
+                return
             self.respond(400, page("Invalid capture", f'<p>{html.escape(str(error))}</p><p><a href="/">Back to inbox</a></p>'))
             return
         self.send_response(303)
@@ -450,7 +483,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
 
-def create_server(host, port, database, password):
+def create_server(host, port, database, password, *, credentials=Path("data/chatgpt-auth.json")):
     if not password:
         raise ValueError("Set a nonempty owner password.")
     database = Path(database)
@@ -458,6 +491,7 @@ def create_server(host, port, database, password):
     server = ThreadingHTTPServer((host, port), CaptureHandler)
     server.database = database
     server.password = password
+    server.credentials = Path(credentials)
     return server
 
 
@@ -466,16 +500,22 @@ def main():
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--database", type=Path, default=Path("data/holocron.sqlite3"))
+    parser.add_argument("--credentials", type=Path, default=Path("data/chatgpt-auth.json"))
     args = parser.parse_args()
     password = os.environ.get("HOLOCRON_PASSWORD")
     if not password:
         parser.error("set HOLOCRON_PASSWORD before starting")
-    with create_server(args.host, args.port, args.database, password) as server:
+    from .runtime import Supervisor
+    with create_server(args.host, args.port, args.database, password, credentials=args.credentials) as server:
+        server.supervisor = Supervisor(args.database, args.credentials)
+        server.supervisor.start()
         print(f"Holocron listening on http://{args.host}:{server.server_port}", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
+        finally:
+            server.supervisor.stop()
 
 
 if __name__ == "__main__":
