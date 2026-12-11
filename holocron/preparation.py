@@ -3,15 +3,15 @@
 
 def retained_version(connection, item_id):
     row = connection.execute(
-        'SELECT id,title,publisher,published_at,extraction_version FROM source_versions '
+        'SELECT id,title,publisher,published_at,extraction_version,coverage FROM source_versions '
         'WHERE item_id=? ORDER BY id DESC LIMIT 1', (item_id,)).fetchone()
     if row is None:
         return None
-    version_id, title, publisher, published, extraction = row
+    version_id, title, publisher, published, extraction, coverage = row
     passages = [p[0] for p in connection.execute(
         'SELECT text FROM passages WHERE version_id=? ORDER BY ordinal', (version_id,))]
     return {'version_id': version_id, 'title': title, 'publisher': publisher,
-            'published_at': published, 'extraction_version': extraction, 'text': '\n'.join(passages), 'passages': passages}
+            'published_at': published, 'extraction_version': extraction, 'coverage': coverage, 'text': '\n'.join(passages), 'passages': passages}
 
 
 def prepare_source(connection, item_id, refresh=False):

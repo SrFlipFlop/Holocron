@@ -62,6 +62,13 @@ def _reader(connection, item_id, analysis_id=None):
     body += f'<p><a href="{esc(item[0])}">Read original source ↗</a></p>'
     if analysis_id:
         body += f'<p><a href="/items/{item_id}">Current source item and capture history</a></p>'
+    if version:
+        coverage = connection.execute('SELECT coverage FROM source_versions WHERE id=?', (version[0],)).fetchone()[0]
+        body += f'<p class="hr-notice">Coverage: {esc(coverage)}. Explanations apply only to retained material; partial evidence is not a complete-paper analysis.</p>'
+        body += '<details open><summary>Retained readable content</summary>'
+        for pid, text in connection.execute('SELECT id,text FROM passages WHERE version_id=? ORDER BY ordinal', (version[0],)):
+            body += f'<p id="retained-passage-{pid}">{esc(text)} <a href="/sources/{version[0]}#passage-{pid}">Exact passage</a></p>'
+        body += '</details>'
     body += _analysis(connection, aid, version[0]) if aid else '<div class="hr-notice"><h2>Waiting for analysis</h2><p>No summary or takeaways have been generated for this retained item.</p></div>'
     if not aid and urlsplit(item[0]).hostname in ('lnkd.in', 'linkedin.com', 'www.linkedin.com'):
         body += ('<p class="hr-notice">This LinkedIn link is saved. Automatic analysis currently requires a direct public article URL; '
@@ -79,11 +86,15 @@ def _reader(connection, item_id, analysis_id=None):
             body += f'<p>Note: {esc(note)}</p></li>' if note else '</li>'
         body += '</ol></details>'
         body += discovery.item_metadata(connection, item_id) + kev.item_metadata(connection, item_id)
-    side = f'<div class="hr-kicker">Your workbench</div><h2>Source item #{item_id}</h2><p>Status: {esc(item[1].title())} · Captured {esc(item[2])}</p>'
-    job = connection.execute('SELECT status,last_error FROM jobs WHERE item_id=?', (item_id,)).fetchone()
+    state = {'captured': 'Saved · Captured', 'preparing': 'Acquiring', 'waiting_for_inference': 'Waiting for inference',
+             'analyzing': 'Analyzing', 'proposed': 'Analyzed', 'needs_owner_action': 'Blocked',
+             'retry_at': 'Blocked · waiting to retry'}.get(item[1], item[1].title())
+    side = f'<div class="hr-kicker">Your workbench</div><h2>Source item #{item_id}</h2><p>Status: {esc(state)} · Captured {esc(item[2])}</p>'
+    job = connection.execute('SELECT status,last_error,id,retry_at FROM jobs WHERE item_id=?', (item_id,)).fetchone()
     if job:
         paused = job[0] in ('waiting', 'running') and not runtime.settings(connection)['analysis_enabled']
-        work = 'Waiting for analysis' if job[0] == 'waiting' else esc(job[0].capitalize())
+        work = ('Waiting for analysis' if job[0] == 'waiting' else 'Analyzed' if job[0] == 'proposed' else
+                esc(state) if item[1] in ('preparing', 'waiting_for_inference', 'analyzing', 'needs_owner_action', 'retry_at') else esc(job[0].capitalize()))
         side += f'<p>Work: {work}</p>'
         if paused:
             pause_heading = 'Background analysis is paused.' if job[0] == 'running' else 'Analysis is paused.'
@@ -93,6 +104,13 @@ def _reader(connection, item_id, analysis_id=None):
                      '<a href="/settings">Enable analysis in Settings</a>.</p>')
         if job[1]:
             side += f'<p>Worker issue: {esc(job[1])}</p>'
+        if job[0] in ('retry_at', 'needs_owner_action'):
+            side += (f'<p>Next eligible: {esc(job[3] or "owner action required")}</p>'
+                     '<p>Check <a href="/settings">Settings</a> and <a href="/backlog">Work backlog</a> to resolve access or provider issues.</p>'
+                     f'<form method="post" action="/jobs/{job[2]}/retry"><button>Retry job</button></form>')
+        pause = connection.execute('SELECT reason,retry_at FROM provider_pause WHERE id=1').fetchone()
+        if pause and not aid:
+            side += f'<p class="hr-notice">Provider pause: {esc(pause[0])}. Next eligible: {esc(pause[1] or "owner retry required")}.</p>'
     proposals = connection.execute('SELECT p.id,p.status FROM proposals p JOIN analyses a ON a.id=p.analysis_id JOIN source_versions v ON v.id=a.version_id WHERE v.item_id=? ' + ('AND a.id=? ' if analysis_id else '') + 'ORDER BY p.id DESC', (item_id, aid) if analysis_id else (item_id,)).fetchall()
     side += '<h3>Page proposals</h3>' + (''.join(f'<p><a href="/proposals/{pid}">Review proposal #{pid}</a> · {esc(state)}</p>' for pid, state in proposals) or '<p>No proposal is ready for review.</p>')
     side += '<details><summary>Source and analysis history</summary>'

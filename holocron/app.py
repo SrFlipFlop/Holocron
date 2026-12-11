@@ -132,6 +132,9 @@ def initialize(database):
         from . import runtime
         runtime.initialize(connection)
         version_columns = {row[1] for row in connection.execute("PRAGMA table_info(source_versions)")}
+        if "coverage" not in version_columns:
+            connection.execute("ALTER TABLE source_versions ADD COLUMN coverage TEXT NOT NULL DEFAULT 'excerpt'")
+            connection.execute("UPDATE source_versions SET coverage='abstract-only' WHERE extraction_version='arxiv-abstract-v1'")
         if "content_fingerprint" not in version_columns:
             connection.execute("ALTER TABLE source_versions ADD COLUMN content_fingerprint TEXT")
             connection.execute("UPDATE source_versions SET content_fingerprint=fingerprint")

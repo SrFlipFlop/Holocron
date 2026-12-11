@@ -58,13 +58,18 @@ def _source_list(items):
         return '<div class="empty"><h3>No source items yet.</h3><p>Capture a public link or register a source to begin collecting.</p></div>'
     body = '<div class="source-list">'
     for item in items:
+        state = {'preparing': 'Acquiring', 'analyzing': 'Analyzing', 'proposed': 'Analyzed',
+                 'needs_owner_action': 'Blocked', 'retry_at': 'Blocked · waiting to retry'}.get(
+                     item['status'], item['status'].replace('_', ' ').capitalize())
         work = {'waiting': 'Waiting for analysis', 'waiting_for_inference': 'Waiting for inference',
                 'preparing': 'Preparing retained source', 'running': 'Analysis in progress',
                 'proposed': 'Analysis complete', 'needs_owner_action': 'Owner action needed'}.get(
                     item['job'], (item['job'] or 'Not queued for analysis').replace('_', ' '))
+        if item['job'] == 'running' and item['status'] in ('preparing', 'analyzing'):
+            work = state
         body += (f'<article class="source-row"><span class="source-glyph" aria-hidden="true">▤</span><div>'
                  f'<h3><a href="/items/{item["id"]}">{_esc(item["title"])}</a></h3>'
-                 f'<p class="meta">{_esc(item["status"].replace('_', ' ').capitalize())} · {_esc(work)}</p>')
+                 f'<p class="meta">{_esc(state)} · {_esc(work)}</p>')
         if item['error']:
             body += f'<p class="warning">Worker issue: {_esc(item["error"])}</p>'
         body += ''.join(f'<p class="personal-note"><span>Your note</span> {_esc(note)}</p>' for (note,) in item['notes'])
@@ -123,7 +128,7 @@ def _topic_cards(proposals, pages, overview=False):
 
 def _page_cards(pages):
     if not pages:
-        return ('<div class="empty"><h3>Your library starts with a review.</h3>'
+        return ('<div class="empty"><h3>No published knowledge pages yet.</h3>'
                 '<p>Accept or correct a source-backed proposal to create a knowledge page.</p>'
                 '<a href="/review">Review proposals →</a></div>')
     body = '<div class="library-grid">'
@@ -214,14 +219,30 @@ def render(connection, path):
             if not query or any(query.casefold() in text.casefold() for text in searchable):
                 selected.append(page_record)
         search = ('<form method="get" action="/library" class="library-search">'
-                  '<label for="library-query">Topic, source title, claim, or personal note</label>'
+                  '<label for="library-query">Topic, source title, retained explanation, claim, or personal note</label>'
                   f'<input id="library-query" type="search" name="q" value="{_esc(query)}">'
-                  '<button type="submit">Find pages</button></form>')
+                  '<button type="submit">Search library</button></form>')
         results = (_page_cards(selected) if selected or not query else
                    '<div class="empty"><h3>No matching knowledge pages.</h3>'
                    '<p>No published pages found. Try a topic, source title, or words from a personal note.</p><a href="/library">Show all pages</a></div>')
-        return 'Knowledge library', ('<p class="eyebrow">REVIEWED KNOWLEDGE</p><h1>Your library</h1>'
-                                     '<p class="lead">Knowledge pages you can return to, organized by topic.</p>'
+        source_results = []
+        for item in items:
+            explanations = connection.execute(
+                'SELECT v.title,a.brief_summary,a.detailed_summary FROM source_versions v '
+                'LEFT JOIN analyses a ON a.version_id=v.id WHERE v.item_id=?', (item['id'],)).fetchall()
+            takeaways = connection.execute(
+                'SELECT t.text FROM takeaways t JOIN analyses a ON a.id=t.analysis_id '
+                'JOIN source_versions v ON v.id=a.version_id WHERE v.item_id=? '
+                'UNION ALL SELECT c.text FROM claims c JOIN analyses a ON a.id=c.analysis_id '
+                'JOIN source_versions v ON v.id=a.version_id WHERE v.item_id=?', (item['id'], item['id'])).fetchall()
+            searchable = ([item['title']] + [text for row in explanations for text in row if text] +
+                          [t[0] for t in takeaways] + [p['topic'] for p in proposals if p['item_id'] == item['id']] +
+                          [note for (note,) in item['notes']])
+            if not query or any(query.casefold() in text.casefold() for text in searchable):
+                source_results.append(item)
+        results = '<h2>Source library</h2><p>Retained sources and explanations; no page publication required.</p>' + _source_list(source_results) + '<h2>Knowledge pages</h2>' + results
+        return 'Knowledge library', ('<p class="eyebrow">SOURCES AND REVIEWED KNOWLEDGE</p><h1>Your library</h1>'
+                                     '<p class="lead">Sources, retained explanations and reviewed knowledge, organized by topic.</p>'
                                      + search + results)
     title = 'Knowledge map' if location.path == '/' else 'Source inbox'
     heading = 'Your knowledge map' if location.path == '/' else 'Your reading queue'
