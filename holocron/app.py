@@ -189,6 +189,10 @@ def _capture_one(connection, url, note, now):
         "SELECT id FROM source_items WHERE canonical_url = ?", (identity,)
     ).fetchone()[0]
     connection.execute(
+        "UPDATE source_items SET status = 'captured' WHERE id = ? AND status = 'discovered'",
+        (item_id,),
+    )
+    connection.execute(
         "INSERT INTO captures (item_id, original_url, note, captured_at) VALUES (?, ?, ?, ?)",
         (item_id, url, note, now),
     )
@@ -295,6 +299,10 @@ def recover_direct_link(database, origin_item_id, target_url, note=""):
         connection.execute(
             "INSERT OR IGNORE INTO jobs (item_id, created_at) VALUES (?, ?)",
             (target_item_id, now),
+        )
+        connection.execute(
+            "UPDATE source_items SET status = 'captured' WHERE id = ? AND status = 'discovered'",
+            (target_item_id,),
         )
         connection.execute("UPDATE source_items SET status = 'resolved' WHERE id = ?", (origin_item_id,))
         connection.execute(

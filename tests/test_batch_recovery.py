@@ -404,6 +404,289 @@ class BatchCaptureAndRecoveryTest(unittest.TestCase):
         self.assertIn(f'href="{standalone_path}"', search_res)
         self.assertIn(f'href="{blocked_path}"', search_res)
 
+    def test_background_supervisor_processes_mixed_batch_and_recovers_blocked_items(self):
+        import time
+        from pathlib import Path
+        from unittest.mock import patch
+        from holocron import runtime
+
+        credentials = Path(self.directory.name) / "credentials.json"
+        credentials.write_text("{}")
+        self.server.credentials = credentials
+        self.request(
+            "/settings",
+            data={
+                "allowed_hosts": "example.com",
+                "hosts_consent": "yes",
+                "analysis_enabled": "yes",
+                "plan_consent": "yes",
+            },
+        )
+
+        # Submit mixed batch: one approved article, one blocked LinkedIn post, one duplicate, one invalid.
+        batch_urls = "\n".join([
+            "https://example.com/live-article",
+            "https://www.linkedin.com/posts/inaccessible-thread",
+            "https://example.com/live-article#top",
+            "ftp://invalid.example/bad",
+        ])
+        status, batch_page, batch_loc = self.request(
+            "/capture", data={"url": batch_urls, "note": "BATCH-PRIVATE-SECRET"}
+        )
+        self.assertEqual(status, 200)
+        batch_path = batch_loc.removeprefix(self.base)
+        self.assertIn("2 saved · 1 duplicate · 1 invalid", batch_page)
+
+        fetched_urls = []
+        provider_payloads = []
+
+        def read_public(url, *_args, **_kwargs):
+            fetched_urls.append(url)
+            if url.endswith("/robots.txt"):
+                return "User-agent: *\nAllow: /\n"
+            return (
+                "<title>Approved Public Article</title>"
+                "<p>" + "Verified public article passage for background analysis. " * 4 + "</p>"
+            )
+
+        def fake_chatgpt(payload, *, credentials, model):
+            provider_payloads.append(payload)
+            return {
+                "brief_summary": "Background summary for " + payload["title"],
+                "detailed_summary": "Background detail for " + payload["title"] + " (emerald beacon).",
+                "takeaways": [{"kind": "interpretation", "text": "Background takeaway for " + payload["title"]}],
+                "claims": [{"text": payload["passages"][0]["text"][:80], "passage_id": 1}],
+                "topic": "Background recovery",
+                "page_change": "Proposed note for " + payload["title"],
+            }
+
+        supervisor = runtime.Supervisor(self.database, credentials, interval=0.15)
+
+        def await_text(path, expected):
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                doc = self.request(path)[1]
+                if expected in doc:
+                    return doc
+                time.sleep(0.1)
+            self.fail(f"Timed out waiting for {expected!r} on {path}")
+
+        with patch("holocron.worker._read_public", side_effect=read_public), patch(
+            "holocron.worker.chatgpt_analysis", side_effect=fake_chatgpt
+        ):
+            supervisor.start()
+            try:
+                await_text("/items/1", "Background summary for Approved Public Article")
+                blocked_doc = await_text("/items/2", "Status: Blocked")
+                self.assertIn('action="/items/2/recover/text"', blocked_doc)
+                self.assertIn('action="/items/2/recover/link"', blocked_doc)
+
+                # Recover the blocked LinkedIn post with explicit pasted source text.
+                status, _, _ = self.request(
+                    "/items/2/recover/text",
+                    data={
+                        "title": "Supplied LinkedIn Thread",
+                        "coverage": "full",
+                        "source_text": "Owner-supplied standalone thread explaining durable ingestion workflows.",
+                        "note": "RECOVERY-PRIVATE-SECRET",
+                    },
+                )
+                self.assertEqual(status, 200)
+                await_text("/items/2", "Background summary for Supplied LinkedIn Thread")
+            finally:
+                supervisor.stop()
+
+        # Private notes never reached the model; blocked host was never fetched after text supply.
+        serialized = repr(provider_payloads)
+        self.assertNotIn("BATCH-PRIVATE-SECRET", serialized)
+        self.assertNotIn("RECOVERY-PRIVATE-SECRET", serialized)
+        self.assertFalse(any("linkedin.com" in u for u in fetched_urls))
+
+        # Restart and verify batch report, recovered explanation, provenance, and search.
+        self.stop_server()
+        self.start_server()
+        self.assertIn("2 saved · 1 duplicate · 1 invalid", self.request(batch_path)[1])
+        item2 = self.request("/items/2")[1]
+        self.assertIn("Owner-supplied source text", item2)
+        self.assertIn("Background summary for Supplied LinkedIn Thread", item2)
+        self.assertIn("RECOVERY-PRIVATE-SECRET", item2)
+        search = self.request("/library?q=emerald+beacon")[1]
+        self.assertIn('href="/items/1"', search)
+        self.assertIn('href="/items/2"', search)
+
+    def test_security_active_lease_and_source_version_lineage_preserved(self):
+        import threading
+        from holocron.app import connect
+        from holocron.worker import process_next
+
+        # Seed an item and publish a reviewed knowledge page to confirm existing decisions remain intact.
+        self.request("/capture", data={"url": "https://example.com/reviewed"})
+        process_next(
+            self.database,
+            fetcher=lambda _u: {
+                "title": "Original Reviewed Article",
+                "publisher": "Example Lab",
+                "coverage": "full",
+                "text": "Established fact retained in original review.",
+            },
+            analyzer=lambda _p: {
+                "brief_summary": "Original summary.",
+                "detailed_summary": "Original details.",
+                "takeaways": [],
+                "claims": [{"text": "Established fact retained in original review.", "passage_id": 1}],
+                "topic": "Preserved topic",
+            },
+        )
+        self.assertEqual(self.request("/proposals/1/review", data={"decision": "accept"})[0], 200)
+
+        # Capture a blocked item and test security gates on recovery and text-capture endpoints.
+        self.request("/capture", data={"url": "https://www.linkedin.com/posts/security-check"})
+        credential = base64.b64encode(b"owner:test-secret").decode()
+        for path, payload in (
+            ("/capture/text", {"source_text": "Valid supplied standalone text here.", "coverage": "full"}),
+            ("/items/2/recover/link", {"url": "https://example.com/reviewed"}),
+            ("/items/2/recover/text", {"source_text": "Valid supplied recovery text here.", "coverage": "excerpt"}),
+        ):
+            with self.subTest(path=path):
+                # Unauthenticated -> 401
+                self.assertEqual(self.request(path, data=payload, password=None)[0], 401)
+                # Cross-site Origin -> 403
+                bad_origin = Request(
+                    self.base + path,
+                    data=urlencode(payload).encode(),
+                    headers={
+                        "Authorization": f"Basic {credential}",
+                        "Origin": "https://attacker.test",
+                        "Content-Type": "application/x-www-form-urlencoded",
+                    },
+                )
+                with self.assertRaises(HTTPError) as err:
+                    urlopen(bad_origin)
+                self.assertEqual(err.exception.code, 403)
+                # Sec-Fetch-Site: cross-site -> 403
+                cross_site = Request(
+                    self.base + path,
+                    data=urlencode(payload).encode(),
+                    headers={
+                        "Authorization": f"Basic {credential}",
+                        "Sec-Fetch-Site": "cross-site",
+                        "Content-Type": "application/x-www-form-urlencoded",
+                    },
+                )
+                with self.assertRaises(HTTPError) as err2:
+                    urlopen(cross_site)
+                self.assertEqual(err2.exception.code, 403)
+
+        # Active worker lease prevents concurrent recovery mutations, and expired lease lets recovery supersede stale worker.
+        claimed = threading.Event()
+        release = threading.Event()
+        worker_outcome = []
+
+        def slow_fetch(_url):
+            claimed.set()
+            release.wait(10)
+            return {
+                "title": "Stale Worker Fetch",
+                "publisher": "Stale",
+                "coverage": "full",
+                "text": "Stale worker text that must not overwrite recovery.",
+            }
+
+        worker_thread = threading.Thread(
+            target=lambda: worker_outcome.append(
+                process_next(
+                    self.database,
+                    fetcher=slow_fetch,
+                    analyzer=lambda _p: self.fail("stale worker must not analyze"),
+                )
+            )
+        )
+        worker_thread.start()
+        try:
+            self.assertTrue(claimed.wait(5))
+            # While lease is active, recovery must be rejected (400).
+            self.assertEqual(
+                self.request("/items/2/recover/link", data={"url": "https://example.com/reviewed"})[0],
+                400,
+            )
+            self.assertEqual(
+                self.request(
+                    "/items/2/recover/text",
+                    data={"source_text": "Supplied text blocked while active lease holds.", "coverage": "full"},
+                )[0],
+                400,
+            )
+            # Expire the lease, then recover item #2 to item #1 -> stale worker must be superseded.
+            with connect(self.database) as connection:
+                connection.execute("UPDATE jobs SET lease_until='2000-01-01T00:00:00+00:00' WHERE item_id=2")
+            self.assertEqual(
+                self.request("/items/2/recover/link", data={"url": "https://example.com/reviewed"})[0],
+                200,
+            )
+        finally:
+            release.set()
+            worker_thread.join(10)
+
+        self.assertEqual(worker_outcome, ["superseded"])
+        # Existing published knowledge page remains completely intact.
+        page_doc = self.request("/pages/1")[1]
+        self.assertIn("Established fact retained in original review.", page_doc)
+        self.assertIn("/sources/1#passage-1", page_doc)
+
+        # Supplied text A -> B -> A preserves distinct source-version lineage and historical analyses.
+        _, _, loc = self.request(
+            "/capture/text",
+            data={
+                "title": "Versioned Post <alpha>",
+                "attribution": "Author <A>",
+                "coverage": "full",
+                "source_text": "Version A of the standalone post with durable lineage.",
+            },
+        )
+        item_path = loc.removeprefix(self.base)
+        for label in ("Version A", "Version B", "Version A again"):
+            if label == "Version B":
+                self.request(
+                    f"{item_path}/recover/text",
+                    data={
+                        "title": "Versioned Post <beta>",
+                        "coverage": "full",
+                        "source_text": "Version B revised standalone post text with updated details.",
+                    },
+                )
+            elif label == "Version A again":
+                self.request(
+                    f"{item_path}/recover/text",
+                    data={
+                        "title": "Versioned Post <alpha>",
+                        "attribution": "Author <A>",
+                        "coverage": "full",
+                        "source_text": "Version A of the standalone post with durable lineage.",
+                    },
+                )
+            self.assertEqual(
+                process_next(
+                    self.database,
+                    fetcher=lambda _u: self.fail("fetcher must not run"),
+                    analyzer=lambda p, lbl=label: {
+                        "brief_summary": "Summary for " + lbl,
+                        "detailed_summary": "Details for " + lbl,
+                        "takeaways": [],
+                        "claims": [{"text": p["passages"][0]["text"], "passage_id": 1}],
+                        "topic": "Lineage",
+                    },
+                ),
+                "proposed",
+            )
+        item_doc = self.request(item_path)[1]
+        self.assertIn("Versioned Post &lt;alpha&gt;", item_doc)
+        self.assertIn("Owner-supplied (Author &lt;A&gt;)", item_doc)
+        self.assertIn("Summary for Version A again", item_doc)
+        # All three revisions (A, B, A-again) are retained in source/analysis history.
+        self.assertIn("Source version #2", item_doc)
+        self.assertIn("Source version #3", item_doc)
+        self.assertIn("Source version #4", item_doc)
+
 
 if __name__ == "__main__":
     unittest.main()
