@@ -445,19 +445,25 @@ class Supervisor:
         try:
             with connect(self.database) as connection:
                 current = settings(connection)
+                pause = _provider_pause(connection)
+            provider_paused = bool(pause and (pause[1] is None or pause[1] > datetime.now(timezone.utc).isoformat()))
             allowed_hosts = frozenset(
                 host for host in current["allowed_hosts"].split(",") if host
             )
             with self._lifecycle_lock:
                 if self._stop.is_set():
                     return "stopped"
-            if allowed_hosts:
+            if allowed_hosts and (not current["analysis_enabled"] or provider_paused):
                 from . import worker
-                worker.process_next(self.database,
+                acquired = worker.process_next(self.database,
                     fetcher=partial(worker.fetch_public_source, allowed_hosts=allowed_hosts),
                     acquire_only=True)
+                if acquired != "idle":
+                    self._record_status(column_prefix="analysis", status=acquired, error=None)
             if not current["analysis_enabled"]:
                 return "disabled"
+            if provider_paused:
+                return "idle"
             runner = self._analyzer or _default_analyzer
             # Admission is this check, serialized with stop(). Once admitted,
             # the runner may finish without holding the lifecycle lock.

@@ -19,7 +19,7 @@ class SourceLibraryTest(unittest.TestCase):
             lambda _: {'brief_summary': 'A durable planning explanation.',
                        'detailed_summary': 'Unique retrieval phrase: amber lantern.',
                        'takeaways': [{'kind': 'application', 'text': 'Try retaining observations.'}],
-                       'claims': [{'text': 'Evidence is retained.', 'passage_id': 2}], 'topic': 'Planning'})
+                       'claims': [{'text': 'Evidence is retained.', 'passage_id': 2}], 'topic': 'Topic-only membership'})
         self.stop_server()
         self.start_server()
         document = self.request('/items/1')[1]
@@ -27,12 +27,13 @@ class SourceLibraryTest(unittest.TestCase):
                       'A retained passage without a generated claim.', 'amber lantern',
                       '/sources/1#passage-2', 'application', 'Private &lt;question&gt;'):
             self.assertIn(value, document)
-        for query in ('Planning+experiment', 'amber+lantern'):
+        for query in ('Planning+experiment', 'amber+lantern', 'Evidence+is+retained.',
+                      'Topic-only+membership', 'Private+%3Cquestion%3E'):
             document = self.request('/library?q=' + query)[1]
             self.assertIn('href="/items/1"', document)
             self.assertIn('Source library', document)
             self.assertNotIn('href="/pages/1"', document)
-        self.assertIn('href="/items/1"', self.request('/topics?name=Planning')[1])
+        self.assertIn('href="/items/1"', self.request('/topics?name=Topic-only+membership')[1])
         self.assertIn('TOPIC MEMBERSHIP', self.request('/')[1])
         self.assertEqual(self.request('/library?q=amber', password=None)[0], 401)
 
@@ -184,3 +185,67 @@ class SourceLibraryTest(unittest.TestCase):
             worker.join(10)
         self.assertFalse(worker.is_alive())
         self.assertIn('Analyzed', self.request('/items/1')[1])
+
+    def test_one_enabled_background_tick_claims_source_once(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from holocron import runtime
+        credentials = Path(self.directory.name) / 'credentials.json'
+        credentials.write_text('{}')
+        self.server.credentials = credentials
+        self.request('/settings', data={'allowed_hosts': 'example.com', 'hosts_consent': 'yes',
+                                       'analysis_enabled': 'yes', 'plan_consent': 'yes'})
+        self.request('/capture', data={'url': 'https://example.com/one-attempt'})
+        def read_public(url, *_args, **_kwargs):
+            return 'User-agent: *\nAllow: /\n' if url.endswith('/robots.txt') else '<title>One attempt</title><p>' + 'Evidence. ' * 10 + '</p>'
+        result = {'brief_summary': 'Complete.', 'detailed_summary': 'Retained evidence.',
+                  'takeaways': [], 'claims': [], 'topic': 'Attempts'}
+        with patch('holocron.worker._read_public', side_effect=read_public), patch('holocron.worker.chatgpt_analysis', return_value=result):
+            self.assertEqual(runtime.Supervisor(self.database, credentials).tick_analysis(), 'proposed')
+        self.assertIn('1 attempted · 1 completed', self.request('/backlog')[1])
+
+    def test_successful_paused_acquisition_clears_previous_runtime_error(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from holocron import runtime
+        self.request('/settings', data={'allowed_hosts': 'example.com', 'hosts_consent': 'yes'})
+        supervisor = runtime.Supervisor(self.database, Path(self.directory.name) / 'unused-credentials.json')
+        def read_public(url, *_args, **_kwargs):
+            if url.endswith('/robots.txt'):
+                return 'User-agent: *\nAllow: /\n'
+            return '<p>tiny</p>' if url.endswith('/bad') else '<title>Recovered</title><p>' + 'Readable source evidence. ' * 10 + '</p>'
+        with patch('holocron.worker._read_public', side_effect=read_public):
+            self.request('/capture', data={'url': 'https://example.com/bad'})
+            self.assertEqual(supervisor.tick_analysis(), 'error')
+            self.assertIn('Last analysis error:', self.request('/settings')[1])
+            self.request('/capture', data={'url': 'https://example.com/good'})
+            self.assertEqual(supervisor.tick_analysis(), 'disabled')
+        self.assertIn('Readable source evidence.', self.request('/items/2')[1])
+        settings = self.request('/settings')[1]
+        self.assertNotIn('Last analysis error:', settings)
+        self.assertIn('(acquired)', settings)
+
+    def test_observed_provider_pause_retains_new_source_without_another_model_call(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from holocron import runtime
+        from holocron.worker import ProviderPause
+        credentials = Path(self.directory.name) / 'credentials.json'
+        credentials.write_text('{}')
+        self.server.credentials = credentials
+        self.request('/settings', data={'allowed_hosts': 'example.com', 'hosts_consent': 'yes',
+                                       'analysis_enabled': 'yes', 'plan_consent': 'yes'})
+        supervisor = runtime.Supervisor(self.database, credentials)
+        def read_public(url, *_args, **_kwargs):
+            return 'User-agent: *\nAllow: /\n' if url.endswith('/robots.txt') else '<title>Paused source</title><p>' + 'Readable during provider pause. ' * 10 + '</p>'
+        with patch('holocron.worker._read_public', side_effect=read_public), patch(
+                'holocron.worker.chatgpt_analysis', side_effect=ProviderPause('usage_limit_reached')) as provider:
+            self.request('/capture', data={'url': 'https://example.com/first'})
+            self.assertEqual(supervisor.tick_analysis(), 'error')
+            self.request('/capture', data={'url': 'https://example.com/second'})
+            self.assertEqual(supervisor.tick_analysis(), 'idle')
+            self.assertEqual(provider.call_count, 1)
+        document = self.request('/items/2')[1]
+        self.assertIn('Readable during provider pause.', document)
+        self.assertIn('Provider pause:', document)
+        self.assertIn('owner retry required', document)

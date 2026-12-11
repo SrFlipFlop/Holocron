@@ -232,8 +232,12 @@ def render(connection, path):
                 'LEFT JOIN analyses a ON a.version_id=v.id WHERE v.item_id=?', (item['id'],)).fetchall()
             takeaways = connection.execute(
                 'SELECT t.text FROM takeaways t JOIN analyses a ON a.id=t.analysis_id '
-                'JOIN source_versions v ON v.id=a.version_id WHERE v.item_id=?', (item['id'],)).fetchall()
-            searchable = [item['title']] + [text for row in explanations for text in row if text] + [t[0] for t in takeaways]
+                'JOIN source_versions v ON v.id=a.version_id WHERE v.item_id=? '
+                'UNION ALL SELECT c.text FROM claims c JOIN analyses a ON a.id=c.analysis_id '
+                'JOIN source_versions v ON v.id=a.version_id WHERE v.item_id=?', (item['id'], item['id'])).fetchall()
+            searchable = ([item['title']] + [text for row in explanations for text in row if text] +
+                          [t[0] for t in takeaways] + [p['topic'] for p in proposals if p['item_id'] == item['id']] +
+                          [note for (note,) in item['notes']])
             if not query or any(query.casefold() in text.casefold() for text in searchable):
                 source_results.append(item)
         results = '<h2>Source library</h2><p>Retained sources and explanations; no page publication required.</p>' + _source_list(source_results) + '<h2>Knowledge pages</h2>' + results
