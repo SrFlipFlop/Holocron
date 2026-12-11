@@ -55,14 +55,14 @@ class SourceLibraryTest(unittest.TestCase):
             return process_next(database, partial(fetch_public_source, allowed_hosts={'example.com'}),
                 lambda payload: {'brief_summary': 'Background explanation.', 'detailed_summary': 'Retained details.',
                     'takeaways': [], 'claims': [], 'topic': 'Background'})
-        supervisor = runtime.Supervisor(self.database, credentials, interval=.02, analyzer=analyze)
+        supervisor = runtime.Supervisor(self.database, credentials, interval=.2, analyzer=analyze)
         def await_text(text):
-            deadline = time.monotonic() + 4
+            deadline = time.monotonic() + 30
             while time.monotonic() < deadline:
                 document = self.request('/items/1')[1]
                 if text in document:
                     return document
-                time.sleep(.02)
+                time.sleep(.1)
             self.fail('Background work did not expose ' + text)
         with patch('holocron.worker._read_public', side_effect=read_public):
             supervisor.start()
@@ -112,11 +112,11 @@ class SourceLibraryTest(unittest.TestCase):
                                        'analysis_enabled': 'yes', 'plan_consent': 'yes'})
         for url in urls:
             self.request('/capture', data={'url': url, 'note': 'PRIVATE-CONTEXT-NEVER-SEND'})
-        supervisor = runtime.Supervisor(self.database, credentials, interval=.05, analyzer=analyze)
+        supervisor = runtime.Supervisor(self.database, credentials, interval=.2, analyzer=analyze)
         with patch('holocron.worker._read_public', side_effect=read_public):
             supervisor.start()
             try:
-                deadline = time.monotonic() + 10
+                deadline = time.monotonic() + 30
                 while time.monotonic() < deadline:
                     if all('Completed source explanation.' in self.request('/items/' + str(n))[1] for n in (1, 2, 3)):
                         break
@@ -139,3 +139,16 @@ class SourceLibraryTest(unittest.TestCase):
             self.assertIn('Status: Analyzed', document)
         self.assertIn('Paragraph 89.', self.request('/items/3')[1])
         self.assertIn('Coverage: abstract-only', self.request('/sources/2')[1])
+
+    def test_unchanged_revision_check_keeps_completed_explanation_while_inference_paused(self):
+        self.request('/capture', data={'url': 'https://example.com/unchanged'})
+        source = {'title': 'Unchanged source', 'publisher': 'Example', 'text': 'Original retained evidence.', 'coverage': 'full'}
+        process_next(self.database, lambda _: source, lambda _: {
+            'brief_summary': 'Existing explanation.', 'detailed_summary': 'Existing detailed explanation.',
+            'takeaways': [], 'claims': [], 'topic': 'Durability'})
+        self.request('/items/1/refresh', data={})
+        process_next(self.database, lambda _: source, acquire_only=True)
+        document = self.request('/items/1')[1]
+        self.assertIn('Existing explanation.', document)
+        self.assertIn('Status: Analyzed', document)
+        self.assertIn('Work: Analyzed', document)

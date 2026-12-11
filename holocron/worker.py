@@ -356,9 +356,10 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                 connection.execute("BEGIN IMMEDIATE")
                 if not owns(connection):
                     return "superseded"
-                connection.execute("UPDATE jobs SET status='waiting',refresh_requested=0,lease_until=NULL,claim_token=NULL,last_error=NULL WHERE id=?", (job_id,))
-                connection.execute("UPDATE source_items SET status='waiting_for_inference' WHERE id=?", (item_id,))
-            return "acquired"
+                completed = connection.execute("SELECT 1 FROM analyses a JOIN proposals p ON p.analysis_id=a.id WHERE a.version_id=?", (version_id,)).fetchone()
+                connection.execute("UPDATE jobs SET status=?,refresh_requested=0,lease_until=NULL,claim_token=NULL,last_error=NULL WHERE id=?", ("proposed" if completed else "waiting", job_id))
+                connection.execute("UPDATE source_items SET status=? WHERE id=?", ("proposed" if completed else "waiting_for_inference", item_id))
+            return "proposed" if completed else "acquired"
         payload = {"url": url, "title": source["title"], "publisher": source["publisher"],
                    "source_version": version_id,
                    "coverage": source.get("coverage", "abstract-only" if source.get("extraction_version") == "arxiv-abstract-v1" else "excerpt"),
