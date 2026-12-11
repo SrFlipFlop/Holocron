@@ -21,3 +21,86 @@ Holocron is a private tool for me. I want to capture something quickly from a br
 The first useful experience is simple: save a source, turn it into a source-backed explanation, review a proposed addition to a knowledge page, and find that page again when it matters. I want to use that experience before adding more sources or interfaces. Browser access comes first; Telegram, Discord, and other ways to capture or receive information may follow if they prove useful.
 
 The longer-term ambition is a second brain that helps me keep up with fast-moving fields and turn what I encounter into things I can remember, check, and act on.
+
+## Run Holocron
+
+Use Python 3.12 or newer:
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+export HOLOCRON_PASSWORD='choose-a-long-private-password'
+.venv/bin/python -m holocron
+```
+
+Open `http://127.0.0.1:8765/` and sign in as `owner` with that password. The map opens your topic index; the inbox captures links and private notes; Review shows proposed changes; Library contains published knowledge pages. Sources registers discovery connectors, and Backlog shows work, errors, priorities and retries. All of these screens use the same durable SQLite database, `data/holocron.sqlite3` by default (`--database PATH` selects another).
+
+The app includes background analysis and discovery. Both start disabled. In **Settings**, choose what to enable; settings survive restart. Capturing a link always saves it before analysis, even while processing is paused. Review every proposed addition before publication; inspecting a citation does not establish semantic correctness.
+
+### Enable analysis
+
+Sign in once using Holocron's own official ChatGPT plan-usage flow:
+
+```bash
+.venv/bin/python -m holocron.chatgpt_auth sign-in
+.venv/bin/python -m holocron.chatgpt_auth models
+```
+
+Complete browser consent, then choose an available model in **Settings**. Review a publisher's access and retention rules, add its exact hostname to the approved-host list, and explicitly enable analysis. The app then processes queued items sequentially without manual worker commands. Private capture notes stay outside model requests. Observed provider limits and authentication failures remain visible in Backlog; pause processing or retry after resolving an issue. A missing or disallowing `robots.txt` prevents fetching.
+
+Credentials stay in ignored `data/chatgpt-auth.json`; `--credentials PATH` selects another file. The [official plan-usage flow](https://developers.openai.com/siwc/token-sharing-open-source/) has its own eligibility and shared limits; ordinary ChatGPT subscriptions do not provide general API credits.
+
+For an optional single analysis job while app-managed analysis is disabled:
+
+```bash
+export HOLOCRON_ALLOWED_HOSTS='example.org'
+.venv/bin/python -m holocron.worker --provider chatgpt --model '<available-model>'
+```
+
+The app listens on loopback. For phone access, use a private HTTPS reverse proxy or private network tunnel; Basic authentication needs HTTPS outside the local machine. Do not expose the HTTP listener directly to the internet.
+
+Run deterministic checks with `python3 -m unittest discover -s tests -v`. The [verification guide](docs/agents/verification.md) covers browser checks and isolated live trials.
+
+### Discover an approved publisher feed
+
+Open **Sources** from the private inbox. Register an actual publisher RSS 2.0 or Atom feed URL, its terms URL, a polling interval (15 minutes to seven days), and optional comma-separated relevance keywords. Check the approval box after reviewing the publisher's terms and polling rules. The source retains its owner, public/no-auth access method, validators, last success, cursor and next eligible poll. Only metadata is retained during discovery; feed content is never sent to inference automatically.
+
+Run one bounded discovery tick against the same database:
+
+```bash
+python3 -m holocron.discovery --database data/holocron.sqlite3
+```
+
+Enable discovery in **Settings** to let the running app poll registered sources when due. As an alternative when app-managed discovery is disabled, schedule the standalone command with the host's scheduler. For example, replace these paths:
+
+```cron
+*/15 * * * * cd /absolute/path/to/Holocron && /absolute/path/to/python3 -m holocron.discovery --database /absolute/path/to/Holocron/data/holocron.sqlite3 >> /absolute/path/to/Holocron/data/discovery.log 2>&1
+```
+
+Each invocation polls at most one due source, with a five-minute durable lease, a 20-second HTTP timeout, a 2 MB response limit and at most 500 entries. Replays deduplicate native IDs and article URLs, retain provenance from distinct feed events, and update metadata for edited native records. A successful response saves all entries and its validators/cursor atomically; failures retain the previous cursor and back off, honoring a longer `Retry-After`. A stopped invocation becomes eligible again when its lease expires. Missed polls recover entries still present in the publisher's bounded feed; entries already removed upstream cannot be recovered from RSS alone. Oversized or invalid feeds show an error on Sources and retain the prior cursor instead of silently truncating entries.
+
+Open a discovered source item to see its title, excerpt, publisher/author, native ID, publication/update timestamps, relevance keyword reason and URL novelty. These are simple metadata heuristics for owner selection, not model judgments. **Promote for analysis** queues one job through the existing analysis and review path. The discovery event retains publisher provenance; manual captures continue to receive worker priority. Full article fetching still requires the separate `HOLOCRON_ALLOWED_HOSTS` permission and publisher access checks described above.
+
+### Discover an arXiv subject
+
+On **Sources**, select one official arXiv subject (`cs.AI`, `cs.LG` or `cs.CR`) and approve its linked terms. Run `python3 -m holocron.arxiv --database data/holocron.sqlite3` from a scheduler using the same working directory/database as the app. Each tick requests at most one due subject, no more than daily, using the same response bounds, conditional requests, durable lease and retry rules as publisher discovery. Run one Holocron database for this connector; coordinate any other arXiv clients under your control with [arXiv's shared request limits](https://info.arxiv.org/help/api/tou.html).
+
+The inbox retains descriptive metadata only. Each explicit arXiv version becomes a separate source item with a stable versioned abstract URL, selected subject provenance, author and announcement/update timestamps. Replayed versions leave the first metadata observation intact; revisions retain earlier items and evidence. Daily feeds cannot recover announcements that disappeared before a missed poll. Unknown or absent version IDs stop the poll without advancing its cursor.
+
+Promote a selected paper to run the existing worker and review its cited knowledge-page proposal. For arXiv, the worker uses the retained abstract as source text and labels it **abstract metadata**; it fetches no PDF and makes no claim to analyse the full paper. This descriptive metadata, including abstracts, is reusable under arXiv's CC0 metadata terms. Claims and summaries must stay within the retained abstract's support. Owner review remains required.
+
+### Discover Hacker News stories
+
+Open **Sources** and register a supported official HN list (`newstories`, `topstories` or `beststories`), a maximum of 1–50 story records, an interval of at least 900 seconds and optional relevance keywords. Approve the official API documentation before registration. Poll a single due list with:
+
+```bash
+python3 -m holocron.hn --database data/holocron.sqlite3
+```
+
+Schedule that command conservatively alongside the publisher feed command. Each HN poll retains metadata only, without inference or comment traversal. Story identity/discussion context remains distinct from the original linked publisher URL. Keyword matches and URL novelty help owner selection; choose **Promote for analysis** to send a selected publisher source through the existing cited proposal and review path. HN context is not publisher claim evidence. Errors retain the last successful snapshot and use backoff; finite list windows and the configured bound cannot guarantee complete recovery of intervening stories.
+
+### Discover CISA KEV changes
+
+Open **Sources** and enable the official CISA Known Exploited Vulnerabilities catalog after reviewing its CC0 data terms. Run `python3 -m holocron.kev --database data/holocron.sqlite3` from a timer (for example hourly); each invocation polls at most one due KEV source, with a daily minimum interval, a five-minute lease, a 20-second timeout, and a 10 MB / 20,000-record bound. Failures retain the previous valid catalog and use bounded exponential backoff; a longer server `Retry-After` takes precedence. Validators avoid downloading unchanged catalogs.
+
+Each CVE has one source item. New or changed records appear in the inbox without creating analysis jobs. The item retains every observed distinct record as an immutable structured source version, linked to the CISA catalog and its catalog version, release time and observation time. **Promote for analysis** processes the latest retained record through the existing cited proposal and owner review path. A later changed record can be promoted again; its earlier evidence remains linked under retained revisions. The worker uses the selected structured record rather than fetching generic catalog HTML. Polling observes current snapshots; edits made and reverted between polls cannot be recovered.

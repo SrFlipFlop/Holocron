@@ -153,3 +153,8 @@ dmypy.json
 
 # Cython debug symbols
 cython_debug/
+# Local Holocron inbox
+data/
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal

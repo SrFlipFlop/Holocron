@@ -1,0 +1,432 @@
+"""Private browser capture backed by a durable SQLite inbox."""
+
+import argparse
+import base64
+import hmac
+import html
+import ipaddress
+import os
+import re
+import sqlite3
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit, urlunsplit
+
+from . import review, discovery, kev
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS provider_pause (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    reason TEXT NOT NULL,
+    retry_at TEXT
+);
+CREATE TABLE IF NOT EXISTS source_items (
+    id INTEGER PRIMARY KEY,
+    canonical_url TEXT NOT NULL UNIQUE,
+    original_url TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'captured',
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS captures (
+    id INTEGER PRIMARY KEY,
+    item_id INTEGER NOT NULL REFERENCES source_items(id),
+    original_url TEXT NOT NULL,
+    note TEXT NOT NULL,
+    provenance TEXT NOT NULL DEFAULT 'manual capture',
+    captured_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS jobs (
+    id INTEGER PRIMARY KEY,
+    item_id INTEGER NOT NULL UNIQUE REFERENCES source_items(id),
+    status TEXT NOT NULL DEFAULT 'waiting',
+    created_at TEXT NOT NULL,
+    lease_until TEXT,
+    last_error TEXT
+);
+CREATE TABLE IF NOT EXISTS source_versions (
+    id INTEGER PRIMARY KEY,
+    item_id INTEGER NOT NULL REFERENCES source_items(id),
+    title TEXT NOT NULL,
+    publisher TEXT NOT NULL,
+    published_at TEXT,
+    observed_at TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    extraction_version TEXT NOT NULL,
+    UNIQUE(item_id, fingerprint)
+);
+CREATE TABLE IF NOT EXISTS passages (
+    id INTEGER PRIMARY KEY,
+    version_id INTEGER NOT NULL REFERENCES source_versions(id),
+    ordinal INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    UNIQUE(version_id, ordinal)
+);
+CREATE TABLE IF NOT EXISTS analyses (
+    id INTEGER PRIMARY KEY,
+    version_id INTEGER NOT NULL UNIQUE REFERENCES source_versions(id),
+    brief_summary TEXT NOT NULL,
+    detailed_summary TEXT NOT NULL,
+    model TEXT NOT NULL,
+    prompt_version TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS takeaways (
+    id INTEGER PRIMARY KEY,
+    analysis_id INTEGER NOT NULL REFERENCES analyses(id),
+    ordinal INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    text TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS claims (
+    id INTEGER PRIMARY KEY,
+    analysis_id INTEGER NOT NULL REFERENCES analyses(id),
+    text TEXT NOT NULL,
+    passage_ordinal INTEGER NOT NULL,
+    supported INTEGER NOT NULL
+);
+"""
+
+
+def canonical_url(value):
+    if not value or len(value) > 2048 or any(char.isspace() for char in value):
+        raise ValueError("Enter a public HTTP or HTTPS URL (up to 2048 characters).")
+    try:
+        parts = urlsplit(value)
+        host = parts.hostname
+        port = parts.port
+    except ValueError as error:
+        raise ValueError("Enter a valid public URL.") from error
+    if parts.scheme.lower() not in ("http", "https") or not host or parts.username or parts.password:
+        raise ValueError("Enter a public HTTP or HTTPS URL without credentials.")
+    host = host.lower().rstrip(".")
+    if host == "localhost" or host.endswith(".localhost") or host.endswith(".local"):
+        raise ValueError("Enter a public URL.")
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        if "." not in host or any(not part for part in host.split(".")):
+            raise ValueError("Enter a public URL.") from None
+    else:
+        if not address.is_global:
+            raise ValueError("Enter a public URL.")
+    default_port = 80 if parts.scheme.lower() == "http" else 443
+    authority = host if port in (None, default_port) else f"{host}:{port}"
+    if ":" in host:
+        authority = f"[{host}]" if port in (None, default_port) else f"[{host}]:{port}"
+    return urlunsplit((parts.scheme.lower(), authority, parts.path or "/", parts.query, ""))
+
+
+def connect(database):
+    connection = sqlite3.connect(database, timeout=10)
+    connection.execute("PRAGMA foreign_keys = ON")
+    return connection
+
+
+def initialize(database):
+    database.parent.mkdir(parents=True, exist_ok=True)
+    with connect(database) as connection:
+        connection.execute("PRAGMA journal_mode = WAL")
+        connection.executescript(SCHEMA + review.SCHEMA + discovery.SCHEMA + kev.SCHEMA)
+        from . import runtime
+        runtime.initialize(connection)
+        version_columns = {row[1] for row in connection.execute("PRAGMA table_info(source_versions)")}
+        if "content_fingerprint" not in version_columns:
+            connection.execute("ALTER TABLE source_versions ADD COLUMN content_fingerprint TEXT")
+            connection.execute("UPDATE source_versions SET content_fingerprint=fingerprint")
+        review_columns = {row[1] for row in connection.execute("PRAGMA table_info(review_decisions)")}
+        if "citations" not in review_columns:
+            connection.execute("ALTER TABLE review_decisions ADD COLUMN citations TEXT NOT NULL DEFAULT '[]'")
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(jobs)")}
+        for name, declaration in {"priority": "INTEGER NOT NULL DEFAULT 0", "attempts": "INTEGER NOT NULL DEFAULT 0",
+                                  "retry_at": "TEXT", "claim_token": "TEXT", "refresh_requested": "INTEGER NOT NULL DEFAULT 0"}.items():
+            if name not in columns:
+                connection.execute(f"ALTER TABLE jobs ADD COLUMN {name} {declaration}")
+        if "lease_until" not in columns:
+            connection.execute("ALTER TABLE jobs ADD COLUMN lease_until TEXT")
+        if "last_error" not in columns:
+            connection.execute("ALTER TABLE jobs ADD COLUMN last_error TEXT")
+
+
+def capture(database, url, note):
+    if len(note) > 4096:
+        raise ValueError("Note must be 4096 characters or fewer.")
+    identity = canonical_url(url)
+    now = datetime.now(timezone.utc).isoformat()
+    with connect(database) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        connection.execute(
+            "INSERT OR IGNORE INTO source_items (canonical_url, original_url, created_at) VALUES (?, ?, ?)",
+            (identity, url, now),
+        )
+        item_id = connection.execute(
+            "SELECT id FROM source_items WHERE canonical_url = ?", (identity,)
+        ).fetchone()[0]
+        connection.execute(
+            "INSERT INTO captures (item_id, original_url, note, captured_at) VALUES (?, ?, ?, ?)",
+            (item_id, url, note, now),
+        )
+        connection.execute(
+            "INSERT OR IGNORE INTO jobs (item_id, created_at) VALUES (?, ?)", (item_id, now)
+        )
+    return item_id
+
+
+def page(title, body, active=''):
+    from .workspace import page as workspace_page
+    return workspace_page(title, body, active)
+
+
+class CaptureHandler(BaseHTTPRequestHandler):
+    def authenticated(self):
+        header = self.headers.get("Authorization", "")
+        try:
+            scheme, encoded = header.split(" ", 1)
+            decoded = base64.b64decode(encoded, validate=True).decode("utf-8")
+            username, password = decoded.split(":", 1)
+        except (ValueError, UnicodeError):
+            password = ""
+            scheme = ""
+            username = ""
+        if scheme.lower() == "basic" and username == "owner" and hmac.compare_digest(password, self.server.password):
+            return True
+        self.respond(401, page("Sign in", "<p>Sign in as owner to view your private inbox.</p>"), {"WWW-Authenticate": 'Basic realm="Holocron"'})
+        return False
+
+    def respond(self, status, body, extra=None):
+        content = body.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(content)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'")
+        self.send_header("Referrer-Policy", "same-origin")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        for key, value in (extra or {}).items():
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(content)
+
+    def do_GET(self):
+        if not self.authenticated():
+            return
+        from . import workspace, reader_ui, runtime
+        if urlsplit(self.path).path == "/settings":
+            with connect(self.server.database) as connection:
+                body = runtime.render(connection, self.server.credentials, getattr(self.server, "supervisor", None))
+            self.respond(200, page("Settings", body))
+            return
+        with connect(self.server.database) as connection:
+            rendered = workspace.render(connection, self.path) or reader_ui.render(connection, self.path)
+        if rendered is not None:
+            headers = None
+            item_route = re.fullmatch(r"/items/(\d+)", urlsplit(self.path).path)
+            if item_route:
+                with connect(self.server.database) as connection:
+                    job = connection.execute("SELECT status FROM jobs WHERE item_id=?", (item_route[1],)).fetchone()
+                    enabled = runtime.settings(connection)["analysis_enabled"]
+                if enabled and job and job[0] in ("waiting", "running"):
+                    headers = {"Refresh": "5"}
+            route = urlsplit(self.path).path
+            active = ('/review' if route.startswith(('/proposals/', '/review')) else
+                      '/library' if route.startswith(('/pages/', '/library', '/search')) else
+                      '/inbox' if route.startswith(('/items/', '/analyses/')) else
+                      '/sources' if route.startswith('/sources/') else
+                      '/' if route.startswith('/topics') else '')
+            self.respond(200, page(*rendered, active=active), headers)
+            return
+        if self.path == "/backlog":
+            with connect(self.server.database) as connection:
+                pause = connection.execute("SELECT reason, retry_at FROM provider_pause WHERE id = 1").fetchone()
+                jobs = connection.execute(
+                    "SELECT j.id, j.item_id, i.original_url, j.status, j.created_at, j.attempts, "
+                    "j.retry_at, j.last_error, j.priority, j.lease_until FROM jobs j "
+                    "JOIN source_items i ON i.id = j.item_id ORDER BY j.priority DESC, "
+                    "EXISTS(SELECT 1 FROM captures c WHERE c.item_id = j.item_id AND c.provenance = 'manual capture') DESC, j.id"
+                ).fetchall()
+            body = '<p><a href="/inbox">← Inbox</a></p><p>Higher priority first, then manual captures, then oldest jobs.</p>'
+            if pause:
+                body += f'<p>Provider pause: {html.escape(pause[0])} · Next eligible: {html.escape(pause[1] or "owner retry required")}</p>'
+            body += f'<p>{sum(job[5] for job in jobs)} attempted · {sum(job[3] == "proposed" for job in jobs)} completed</p>'
+            for jid, iid, url, status, created, attempts, retry, error, priority, lease in jobs:
+                eligible = retry or ('owner retry required' if status == 'needs_owner_action' else 'now')
+                if status == 'proposed':
+                    eligible = 'completed'
+                elif pause:
+                    eligible = pause[1] or 'owner retry required'
+                reason = error or ('Worker has not claimed this job' if not attempts else 'No pause recorded')
+                body += (f'<article><h2><a href="/items/{iid}">{html.escape(url)}</a></h2>'
+                         f'<p>State: {html.escape(status)} · Queued since: {html.escape(created)}</p>'
+                         f'<p>Attempts: {attempts} · Next eligible: {html.escape(eligible)}</p>'
+                         f'<p>Pause reason: {html.escape(reason)} · Lease: {html.escape(lease or "none")}</p>'
+                         f'<p>Priority: {priority}</p><form method="post" action="/jobs/{jid}/priority">'
+                         '<label>Priority (higher first)<input type="number" name="priority" min="-100" max="100" required></label>'
+                         '<button>Set priority</button></form>'
+                         f'<form method="post" action="/jobs/{jid}/retry"><button>Retry job</button></form></article>')
+            self.respond(200, page("Work backlog", body))
+            return
+        with connect(self.server.database) as connection:
+            review_body = discovery.render(connection, self.path)
+            kev_body = kev.render(connection, self.path)
+            if kev_body is not None:
+                review_body = (review_body or "") + kev_body
+            if review_body is None:
+                review_body = review.render(connection, self.path)
+        if review_body is not None:
+            self.respond(200, page("Sources", review_body, active="/sources"))
+            return
+        self.respond(404, page("Not found", "<p>Page not found.</p>"))
+
+    def do_POST(self):
+        if not self.authenticated():
+            return
+        control = re.fullmatch(r"/jobs/(\d+)/(priority|retry)", self.path)
+        review_post = self.path.startswith("/proposals/") and self.path.endswith("/review") and self.path.split("/")[2].isdigit()
+        refresh_post = self.path.startswith("/items/") and self.path.endswith("/refresh") and self.path.split("/")[2].isdigit()
+        promote_post = re.fullmatch(r"/items/(\d+)/promote", self.path)
+        if self.path != "/capture" and not review_post and not refresh_post and not control and self.path not in ("/sources/register", "/sources/arxiv", "/sources/kev/register", "/settings") and not promote_post:
+            self.respond(404, page("Not found", "<p>Page not found.</p>"))
+            return
+        origin = self.headers.get("Origin")
+        host = self.headers.get("Host")
+        if (origin and origin not in (f"http://{host}", f"https://{host}")) or self.headers.get("Sec-Fetch-Site") == "cross-site":
+            self.respond(403, page("Forbidden", "<p>Cross-site capture rejected.</p>"))
+            return
+        if self.headers.get("Content-Type", "").split(";", 1)[0] != "application/x-www-form-urlencoded":
+            self.respond(415, page("Unsupported form", "<p>Submit the capture form.</p>"))
+            return
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if size < 0 or size > 65536:
+                raise ValueError("Form is too large.")
+            fields = parse_qs(self.rfile.read(size).decode("utf-8"), keep_blank_values=True, strict_parsing=True)
+            if self.path == "/settings":
+                from . import runtime
+                if any(len(values) != 1 for values in fields.values()):
+                    raise ValueError("Submit each setting once.")
+                with connect(self.server.database) as connection:
+                    runtime.save(connection, {key: values[0] for key, values in fields.items()}, self.server.credentials)
+                self.respond(303, "", {"Location": "/settings"})
+                return
+            with connect(self.server.database) as connection:
+                location = discovery.post(connection, self.path, fields) or kev.post(connection, self.path, fields)
+            if location:
+                self.respond(303, "", {"Location": location})
+                return
+            if promote_post:
+                if fields:
+                    raise ValueError("Promotion accepts no fields.")
+                item_id = int(promote_post[1])
+                with connect(self.server.database) as connection:
+                    connection.execute("BEGIN IMMEDIATE")
+                    if not connection.execute("SELECT 1 FROM discoveries WHERE item_id=?", (item_id,)).fetchone():
+                        raise ValueError("Discovered source item not found.")
+                    now = datetime.now(timezone.utc).isoformat()
+                    connection.execute("INSERT OR IGNORE INTO jobs (item_id,created_at) VALUES (?,?)", (item_id,now))
+                    connection.execute("UPDATE jobs SET status='waiting' WHERE item_id=? AND status='proposed' AND EXISTS (SELECT 1 FROM source_versions v WHERE v.item_id=? AND v.id=(SELECT MAX(id) FROM source_versions WHERE item_id=v.item_id) AND NOT EXISTS (SELECT 1 FROM analyses a WHERE a.version_id=v.id))", (item_id,item_id))
+                    connection.execute("UPDATE source_items SET status='waiting' WHERE id=? AND EXISTS (SELECT 1 FROM jobs WHERE item_id=? AND status='waiting')", (item_id,item_id))
+                self.respond(303, "", {"Location": f"/items/{item_id}"})
+                return
+            if control:
+                job_id, action = control.groups()
+                if action == "priority":
+                    if set(fields) != {"priority"} or len(fields["priority"]) != 1:
+                        raise ValueError("Enter one priority.")
+                    priority = int(fields["priority"][0])
+                    if not -100 <= priority <= 100:
+                        raise ValueError("Priority must be between -100 and 100.")
+                elif fields:
+                    raise ValueError("Retry accepts no fields.")
+                with connect(self.server.database) as connection:
+                    connection.execute("BEGIN IMMEDIATE")
+                    job = connection.execute("SELECT item_id, status FROM jobs WHERE id = ?", (job_id,)).fetchone()
+                    if not job:
+                        raise ValueError("Job not found.")
+                    if action == "priority":
+                        connection.execute("UPDATE jobs SET priority = ? WHERE id = ?", (priority, job_id))
+                    elif job[1] not in ("running", "proposed"):
+                        # Unknown reset/auth pauses require an explicit owner retry; a known reset cannot be bypassed.
+                        connection.execute("DELETE FROM provider_pause WHERE retry_at IS NULL")
+                        connection.execute("UPDATE jobs SET status = 'waiting', retry_at = NULL WHERE id = ?", (job_id,))
+                        connection.execute("UPDATE source_items SET status = 'waiting' WHERE id = ?", (job[0],))
+                self.respond(303, "", {"Location": "/backlog"})
+                return
+            if review_post or refresh_post:
+                if any(len(values) != 1 for values in fields.values()):
+                    raise ValueError("Submit each field once.")
+                with connect(self.server.database) as connection:
+                    connection.execute("BEGIN IMMEDIATE")
+                    if review_post:
+                        if any(k not in {"decision", "topic", "body", "acknowledge"} and not (k.startswith("claim_") and k[6:].isdigit()) for k in fields):
+                            raise ValueError("Unknown review field.")
+                        location = review.decide(connection, int(self.path.split("/")[2]), {k: v[0] for k,v in fields.items()})
+                    else:
+                        item_id = int(self.path.split("/")[2])
+                        job = connection.execute("SELECT status FROM jobs WHERE item_id=?", (item_id,)).fetchone()
+                        if not job or job[0] == "running":
+                            raise ValueError("Source does not exist or is currently processing.")
+                        connection.execute("UPDATE jobs SET status='waiting', last_error=NULL, retry_at=NULL, refresh_requested=1 WHERE item_id=?", (item_id,))
+                        location = f"/items/{item_id}"
+                self.send_response(303)
+                self.send_header("Location", location)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if set(fields) - {"url", "note"} or len(fields.get("url", [])) != 1 or len(fields.get("note", [""])) != 1:
+                raise ValueError("Enter one URL and one optional note.")
+            item_id = capture(self.server.database, fields["url"][0].strip(), fields.get("note", [""])[0])
+        except (ValueError, UnicodeError) as error:
+            if self.path == "/settings":
+                from . import runtime
+                with connect(self.server.database) as connection:
+                    body = runtime.render(connection, self.server.credentials, getattr(self.server, "supervisor", None))
+                self.respond(400, page("Settings", f'<p class="error" role="alert">{html.escape(str(error))}</p>' + body))
+                return
+            self.respond(400, page("Invalid capture", f'<p>{html.escape(str(error))}</p><p><a href="/">Back to inbox</a></p>'))
+            return
+        self.send_response(303)
+        self.send_header("Location", f"/items/{item_id}")
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+
+def create_server(host, port, database, password, *, credentials=Path("data/chatgpt-auth.json")):
+    if not password:
+        raise ValueError("Set a nonempty owner password.")
+    database = Path(database)
+    initialize(database)
+    server = ThreadingHTTPServer((host, port), CaptureHandler)
+    server.database = database
+    server.password = password
+    server.credentials = Path(credentials)
+    return server
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Run the private Holocron capture inbox")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--database", type=Path, default=Path("data/holocron.sqlite3"))
+    parser.add_argument("--credentials", type=Path, default=Path("data/chatgpt-auth.json"))
+    args = parser.parse_args()
+    password = os.environ.get("HOLOCRON_PASSWORD")
+    if not password:
+        parser.error("set HOLOCRON_PASSWORD before starting")
+    from .runtime import Supervisor
+    with create_server(args.host, args.port, args.database, password, credentials=args.credentials) as server:
+        server.supervisor = Supervisor(args.database, args.credentials)
+        server.supervisor.start()
+        print(f"Holocron listening on http://{args.host}:{server.server_port}", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            server.supervisor.stop()
+
+
+if __name__ == "__main__":
+    main()

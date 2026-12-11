@@ -1,0 +1,243 @@
+"""Retained source reading and explicit owner review, without browser mutations."""
+import difflib
+import html
+import json
+from urllib.parse import urlsplit
+
+from . import discovery, kev, review, runtime
+
+CSS = '''<style>
+.hr-reader{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:22px;align-items:start;max-width:1320px;margin:auto}.hr-reader *{box-sizing:border-box}.hr-paper{grid-column:1;grid-row:1;background:#f0eee6;color:#263733;padding:clamp(24px,4vw,55px);border-radius:6px;min-width:0}.hr-paper a{color:#355e47}.hr-paper h1{font:400 clamp(29px,3vw,43px)/1.18 Georgia,serif;letter-spacing:-1px;margin:20px 0}.hr-kicker{font-size:11px;letter-spacing:1.6px;text-transform:uppercase;color:#637368}.hr-byline{color:#68756d;font-size:13px}.hr-paper h2,.hr-paper h3{margin-top:30px;font-weight:550}.hr-paper p,.hr-paper li{line-height:1.8}.hr-paper .hr-brief{font-size:18px;white-space:pre-line}.hr-reader pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;line-height:1.8}.hr-reader blockquote{margin:18px 0;padding:16px 20px;border-left:2px solid #9aab8f;background:#e6e8dd;white-space:pre-line;line-height:1.8}.hr-side{grid-column:2;grid-row:1;min-width:0;background:var(--panel,#192823);border:1px solid var(--line,#344b40);border-radius:5px;padding:22px;color:var(--ink,#e2e8e1)}.hr-side p{font-size:13px;line-height:1.7}.hr-side h2{font-size:20px;margin-top:8px}.hr-side h3{font-size:15px}.hr-side a{color:var(--accent,#a4d6b7)}.hr-side label{display:block;margin:14px 0;font-size:13px;line-height:1.6}.hr-side input:not([type=checkbox]),.hr-side textarea{display:block;width:100%;max-width:100%;box-sizing:border-box;background:#101d18;color:#e3e8df;border:1px solid #52685b;border-radius:3px;padding:10px;font:inherit}.hr-side textarea{min-height:100px}.hr-side input[type=checkbox]{width:auto;margin-right:8px}.hr-decisions{display:grid;grid-template-columns:1fr 1fr;gap:8px}.hr-decisions button,.hr-side button{min-height:44px;background:#24372f;color:#d4e4d7;border:1px solid #52715e;border-radius:3px;padding:8px 12px;cursor:pointer}.hr-decisions button[value=accept]{background:#a4d6b7;color:#193426}.hr-reader summary{cursor:pointer;min-height:44px;padding:12px 0}.hr-reader a,.hr-reader summary,.hr-reader button{touch-action:manipulation}.hr-reader :focus-visible{outline:2px solid #569273;outline-offset:3px}.hr-reader a{overflow-wrap:anywhere}.hr-note{border-left:2px solid #bba97e;padding-left:20px}.hr-notice{border:1px solid #bcad80;padding:14px;line-height:1.6}.hr-history{border-top:1px solid #ccd3c4;margin-top:30px;padding-top:12px}.hr-takeaways{padding-left:22px}.hr-takeaways li{padding:14px 0;border-bottom:1px solid #d5d9cd}.hr-type{display:block;text-transform:uppercase;font-size:11px;letter-spacing:1px;color:#687b68}.hr-ancillary{max-width:1000px}.hr-ancillary pre{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7}.hr-ancillary blockquote{border-left:2px solid var(--accent,#a4d6b7);padding-left:18px}.hr-ancillary p[id]{scroll-margin-top:24px;padding:18px;border:1px solid var(--line,#344b40);line-height:1.8}.hr-ancillary :target{outline:2px solid var(--gold,#c3b38b)}
+@media(max-width:800px){.hr-reader{grid-template-columns:minmax(0,1fr);gap:0}.hr-side{grid-column:1;grid-row:1;border-radius:5px 5px 0 0}.hr-paper{grid-column:1;grid-row:2;border-radius:0 0 5px 5px}.hr-decisions{grid-template-columns:repeat(4,minmax(0,1fr))}.hr-decisions button{padding:8px 4px;font-size:12px}.hr-paper h1{font-size:30px}}
+</style>'''
+
+
+def esc(value):
+    return html.escape(str(value), quote=True)
+
+
+def _citation(c):
+    if c['passage'] is None:
+        return '<strong>Unsupported: passage missing</strong>'
+    return (f'<a href="/sources/{c["version"]}#passage-{c["passage"]}">'
+            f'Source version #{c["version"]}, passage #{c["passage"]}</a>')
+
+
+def _analysis(connection, aid, version_id):
+    analysis = connection.execute('SELECT brief_summary,detailed_summary FROM analyses WHERE id=?', (aid,)).fetchone()
+    brief, detailed = analysis
+    body = f'<h2>Brief summary</h2><p class="hr-brief">{esc(brief)}</p>'
+    body += '<h2>Takeaways</h2><ol class="hr-takeaways">'
+    for kind, text in connection.execute('SELECT kind,text FROM takeaways WHERE analysis_id=? ORDER BY ordinal', (aid,)):
+        body += f'<li><span class="hr-type">{esc(kind)}</span>{esc(text)}</li>'
+    body += '</ol><details><summary>Detailed summary</summary><pre>' + esc(detailed) + '</pre></details>'
+    body += '<h2>Claims and source passages</h2>'
+    for text, passage_id, passage in connection.execute(
+            'SELECT c.text,p.id,p.text FROM claims c LEFT JOIN passages p ON p.version_id=? '
+            'AND p.ordinal=c.passage_ordinal WHERE c.analysis_id=? ORDER BY c.id', (version_id, aid)):
+        body += f'<p>{esc(text)} · {_citation({"version": version_id, "passage": passage_id})}</p>'
+        if passage is not None:
+            body += f'<blockquote id="passage-{passage_id}">{esc(passage)}</blockquote>'
+    return body
+
+
+def _reader(connection, item_id, analysis_id=None):
+    item = connection.execute('SELECT original_url,status,created_at FROM source_items WHERE id=?', (item_id,)).fetchone()
+    if not item:
+        return None
+    if analysis_id is None:
+        version = connection.execute('SELECT id,title,publisher,published_at,observed_at FROM source_versions WHERE item_id=? ORDER BY id DESC LIMIT 1', (item_id,)).fetchone()
+        analysis = connection.execute('SELECT id FROM analyses WHERE version_id=?', (version[0],)).fetchone() if version else None
+        aid = analysis[0] if analysis else None
+    else:
+        version = connection.execute('SELECT v.id,v.title,v.publisher,v.published_at,v.observed_at FROM source_versions v JOIN analyses a ON a.version_id=v.id WHERE a.id=?', (analysis_id,)).fetchone()
+        aid = analysis_id
+    title = version[1] if version else connection.execute('SELECT title FROM discoveries WHERE item_id=? ORDER BY id DESC LIMIT 1', (item_id,)).fetchone()
+    if not isinstance(title, str):
+        title = title[0] if title else item[0]
+    body = f'<div class="hr-kicker">Source reader · {"Historical analysis" if analysis_id else "Retained source item"}</div><h1>{esc(title)}</h1>'
+    if version:
+        body += (f'<p class="hr-byline">{esc(version[2])} · {esc(version[3] or "Publication date not retained")}<br>'
+                 f'Observed {esc(version[4])} · <a href="/sources/{version[0]}">Retained source version #{version[0]}</a></p>')
+    body += f'<p><a href="{esc(item[0])}">Read original source ↗</a></p>'
+    if analysis_id:
+        body += f'<p><a href="/items/{item_id}">Current source item and capture history</a></p>'
+    body += _analysis(connection, aid, version[0]) if aid else '<div class="hr-notice"><h2>Waiting for analysis</h2><p>No summary or takeaways have been generated for this retained item.</p></div>'
+    if not aid and urlsplit(item[0]).hostname in ('lnkd.in', 'linkedin.com', 'www.linkedin.com'):
+        body += ('<p class="hr-notice">This LinkedIn link is saved. Automatic analysis currently requires a direct public article URL; '
+                 'LinkedIn posts and short links are not supported. '
+                 '<a href="/inbox">Capture a direct article link in Inbox</a>.</p>')
+    # Capture notes belong to the item; historical analyses intentionally retain their own source context.
+    if analysis_id is None:
+        body += '<section class="hr-note"><h2>Personal notes · yours</h2>'
+        captures = connection.execute('SELECT original_url,note,provenance,captured_at FROM captures WHERE item_id=? ORDER BY id', (item_id,)).fetchall()
+        notes = [note for _, note, _, _ in captures if note]
+        body += ''.join(f'<p>{esc(note)}</p>' for note in notes) or '<p>No personal note retained.</p>'
+        body += '</section><details class="hr-history"><summary>Capture history</summary><ol>'
+        for url, note, provenance, at in captures:
+            body += f'<li><strong>{esc(provenance[:1].upper() + provenance[1:])}</strong> · {esc(at)}<br><a href="{esc(url)}">{esc(url)}</a>'
+            body += f'<p>Note: {esc(note)}</p></li>' if note else '</li>'
+        body += '</ol></details>'
+        body += discovery.item_metadata(connection, item_id) + kev.item_metadata(connection, item_id)
+    side = f'<div class="hr-kicker">Your workbench</div><h2>Source item #{item_id}</h2><p>Status: {esc(item[1].title())} · Captured {esc(item[2])}</p>'
+    job = connection.execute('SELECT status,last_error FROM jobs WHERE item_id=?', (item_id,)).fetchone()
+    if job:
+        paused = job[0] in ('waiting', 'running') and not runtime.settings(connection)['analysis_enabled']
+        work = 'Waiting for analysis' if job[0] == 'waiting' else esc(job[0].capitalize())
+        side += f'<p>Work: {work}</p>'
+        if paused:
+            pause_heading = 'Background analysis is paused.' if job[0] == 'running' else 'Analysis is paused.'
+            side += (f'<p class="hr-notice"><strong>{pause_heading}</strong> '
+                     'This source item and your notes are saved. Queued work will resume when analysis is enabled. '
+                     'An active analysis may finish. '
+                     '<a href="/settings">Enable analysis in Settings</a>.</p>')
+        if job[1]:
+            side += f'<p>Worker issue: {esc(job[1])}</p>'
+    proposals = connection.execute('SELECT p.id,p.status FROM proposals p JOIN analyses a ON a.id=p.analysis_id JOIN source_versions v ON v.id=a.version_id WHERE v.item_id=? ' + ('AND a.id=? ' if analysis_id else '') + 'ORDER BY p.id DESC', (item_id, aid) if analysis_id else (item_id,)).fetchall()
+    side += '<h3>Page proposals</h3>' + (''.join(f'<p><a href="/proposals/{pid}">Review proposal #{pid}</a> · {esc(state)}</p>' for pid, state in proposals) or '<p>No proposal is ready for review.</p>')
+    side += '<details><summary>Source and analysis history</summary>'
+    for vid, label, old_aid in connection.execute('SELECT v.id,v.title,a.id FROM source_versions v LEFT JOIN analyses a ON a.version_id=v.id WHERE v.item_id=? AND (? IS NULL OR v.id=?) ORDER BY v.id DESC', (item_id, version[0] if analysis_id else None, version[0] if analysis_id else None)):
+        side += f'<p><a href="/sources/{vid}">Source version #{vid}: {esc(label)}</a>'
+        if old_aid:
+            side += f' · <a href="/analyses/{old_aid}">Analysis #{old_aid}</a>'
+        side += '</p>'
+    side += '</details>'
+    if analysis_id is None:
+        side += f'<form method="post" action="/items/{item_id}/refresh"><button>Check source revision</button></form>'
+    return title, CSS + f'<div class="hr-reader"><article class="hr-paper">{body}</article><aside class="hr-side" aria-label="Source review and history">{side}</aside></div>'
+
+
+
+def _proposal(connection, pid):
+    row = connection.execute('SELECT topic,body,claims,findings,status,analysis_id,base_version FROM proposals WHERE id=?', (pid,)).fetchone()
+    if not row:
+        return None
+    topic, draft, raw_claims, raw_findings, status, aid, base = row
+    proposed_topic = topic
+    decision = connection.execute(
+        'SELECT topic,findings FROM review_decisions WHERE proposal_id=? ORDER BY id DESC LIMIT 1',
+        (pid,)).fetchone()
+    if decision:
+        topic = decision[0]
+    claims = json.loads(raw_claims)
+    final = status not in ('pending', 'defer')
+    findings = json.loads(decision[1] if final and decision else raw_findings)
+    before = review.current(connection, topic)
+    if not final and (before[0] if before else None) != base:
+        findings.append('Page changed since proposal: inspect current evidence and protected human edits before publishing.')
+    context = connection.execute('SELECT v.id,v.item_id,v.title,v.publisher,v.published_at FROM analyses a JOIN source_versions v ON v.id=a.version_id WHERE a.id=?', (aid,)).fetchone()
+    vid, item_id, title, publisher, published = context
+    side = f'<div class="hr-kicker">Your review</div><h2>{esc(topic)}</h2><p>Status: {esc(status)}</p>'
+    side += '<p>Inspect the findings before deciding; mechanical checks do not establish semantic support.</p>'
+    side += f'<details><summary>Verifier findings · {len(findings)}</summary>' + ''.join(f'<p>{esc(finding)}</p>' for finding in findings) + '</details>'
+    if status in ('pending', 'defer'):
+        side += f'<form method="post" action="/proposals/{pid}/review">'
+        side += '<label><input type="checkbox" name="acknowledge" value="yes">I reviewed the evidence concerns and prior human edits.</label>'
+        side += '<div class="hr-decisions">' + ''.join(f'<button type="submit" name="decision" value="{d}">{d.capitalize()}</button>' for d in ('accept', 'correct', 'reject', 'defer')) + '</div>'
+        side += '<details><summary>Correct topic, claims or owner contribution</summary><p>Correct publishes retained claims with your wording. Clear a claim to omit it. Changed owner text is labeled as an uncited contribution.</p>'
+        side += f'<label>Topic (for correction)<input name="topic" maxlength="160" value="{esc(topic)}"></label>'
+        for i, claim in enumerate(claims):
+            side += f'<label>Claim {i + 1} (correct wording; clear to omit)<textarea name="claim_{i}" maxlength="12000">{esc(claim["text"])}</textarea></label>'
+        side += f'<label>Owner contribution (for correction; changed text is uncited and labeled separately)<textarea name="body" maxlength="12000">{esc(draft)}</textarea></label></details></form>'
+    else:
+        side += '<p>This proposal has a final decision. Its source evidence and decision history remain available.</p>'
+    side += f'<p><a href="/analyses/{aid}">Source version summaries and takeaways</a></p><p><a href="/items/{item_id}">Current source item</a></p>'
+    published_page = connection.execute('SELECT page_id FROM page_versions WHERE proposal_id=?', (pid,)).fetchone()
+    if published_page or before:
+        side += f'<p><a href="/pages/{published_page[0] if published_page else before[4]}">Published page</a></p>'
+    body = f'<div class="hr-kicker">Retained source · Proposal #{pid}</div><h1>{esc(title)}</h1><p class="hr-byline">{esc(publisher)} · {esc(published or "Publication date not retained")}</p>'
+    body += f'<h2>Original proposed topic: {esc(proposed_topic)}</h2><p>When you accept, only retained cited claims are published. Explicit owner contributions remain separately labeled.</p>'
+    old_row = connection.execute('SELECT body FROM page_versions WHERE id=?', (base,)).fetchone()
+    old = old_row[0] if old_row else ''
+    supported = '\n'.join(c['text'] for c in claims)
+    diff = '\n'.join(difflib.unified_diff(old.splitlines(), (old + '\n\n' + supported).strip().splitlines(), fromfile='Published page', tofile='Proposed page', lineterm=''))
+    body += f'<h3>Proposed diff</h3><pre>{esc(diff)}</pre>'
+    if draft.strip() != supported.strip():
+        body += f'<details><summary>Model prose (excluded from publication)</summary><pre>{esc(draft)}</pre></details>'
+    body += '<section id="proposal-evidence"><h3>Cited claims</h3>'
+    for c in claims:
+        passage = connection.execute('SELECT text FROM passages WHERE id=? AND version_id=?', (c['passage'], c['version'])).fetchone()
+        body += f'<p>{esc(c["text"])} · {_citation(c)}</p><blockquote>{esc(passage[0] if passage else "Missing retained passage")}</blockquote>'
+    body += '</section>'
+    if before:
+        body += '<details><summary>Current page and prior evidence</summary>' + f'<pre>{esc(before[1])}</pre>'
+        for c in json.loads(before[2]):
+            body += f'<p>{esc(c["text"])} · {_citation(c)}</p>'
+        body += '</details>'
+    for decision, corrected_topic, text, checks, citations, at in connection.execute('SELECT decision,topic,body,findings,citations,created_at FROM review_decisions WHERE proposal_id=? ORDER BY id', (pid,)):
+        body += f'<section class="hr-history"><h3>Reviewed example: {esc(decision)}</h3><p>{esc(at)} · {esc(corrected_topic)}</p><pre>{esc(text)}</pre>'
+        for check in json.loads(checks):
+            body += f'<p>{esc(check)}</p>'
+        body += '<h4>Reviewed citations</h4>'
+        for c in json.loads(citations):
+            body += f'<p>{esc(c["text"])} · {_citation(c)}</p>'
+        body += '</section>'
+    return 'Review: ' + topic, CSS + f'<div class="hr-reader"><aside class="hr-side" aria-label="Review decision">{side}</aside><article class="hr-paper">{body}</article></div>'
+
+
+
+def _knowledge_page(connection, parts):
+    if len(parts) not in (2, 4) or (len(parts) == 4 and (parts[2] != 'versions' or not parts[3].isdigit())):
+        return None
+    page_id = int(parts[1])
+    versions = connection.execute('SELECT v.id,v.body,v.citations,p.topic,v.created_at,v.human_edited,v.proposal_id FROM page_versions v JOIN knowledge_pages p ON p.id=v.page_id WHERE p.id=? ORDER BY v.id DESC', (page_id,)).fetchall()
+    version = next((v for v in versions if len(parts) == 2 or v[0] == int(parts[3])), None)
+    if version is None:
+        return None
+    vid, text, raw_citations, topic, at, human_edited, proposal_id = version
+    citations = json.loads(raw_citations)
+    notice = ('Retained citations are available for inspection. Semantic support has not been verified; citations do not establish source truth or support every sentence in this page.' if citations else
+              'Insufficient evidence: No retained citations. Treat this page as an owner contribution, not a verified source claim.')
+    body = f'<div class="hr-kicker">Knowledge page · Reviewed synthesis</div><h1>{esc(topic)}</h1><p class="hr-byline">Page version #{vid} · {esc(at)}</p><p class="hr-notice">{notice}</p><pre>{esc(text)}</pre><h2>Cited claims</h2>'
+    for c in citations:
+        body += f'<p>{esc(c["text"])} · {_citation(c)}</p>'
+    side = '<div class="hr-kicker">Page history and evidence</div><h2>Read back the sources</h2>'
+    if human_edited:
+        side += '<p>Human edits are retained in this version. Later publication preserves prior corrections.</p>'
+    side += f'<p><a href="/proposals/{proposal_id}">Review decision for this version</a></p>'
+    side += f'<p><a href="/pages/{page_id}">Current page</a></p><h3>Previous versions</h3>'
+    for previous in versions:
+        side += f'<p><a href="/pages/{page_id}/versions/{previous[0]}">Version #{previous[0]}</a> · {esc(previous[4])}</p>'
+    side += '<details><summary>Retained source context</summary>'
+    for source_id in dict.fromkeys(c['version'] for c in citations):
+        source = connection.execute('SELECT title,publisher FROM source_versions WHERE id=?', (source_id,)).fetchone()
+        if source:
+            side += f'<p><a href="/sources/{source_id}">{esc(source[0])}</a><br>{esc(source[1])} · Source version #{source_id}</p>'
+        else:
+            side += f'<p>Missing retained source version #{source_id}</p>'
+    side += '</details>'
+    return topic, CSS + f'<div class="hr-reader"><article class="hr-paper">{body}</article><aside class="hr-side" aria-label="Knowledge page history">{side}</aside></div>'
+
+
+def _review_queue(connection):
+    rows = connection.execute('SELECT p.id,COALESCE((SELECT topic FROM review_decisions WHERE proposal_id=p.id ORDER BY id DESC LIMIT 1),p.topic),p.status,v.title,v.publisher FROM proposals p JOIN analyses a ON a.id=p.analysis_id JOIN source_versions v ON v.id=a.version_id ORDER BY CASE WHEN p.status IN ("pending","defer") THEN 0 ELSE 1 END,p.id DESC').fetchall()
+    body = '<div class="hr-kicker">Your workbench</div><h1>Review proposals</h1><p>Compare retained evidence before publishing a change to knowledge.</p>'
+    if not rows:
+        body += '<p>No proposals yet. Capture a source or promote a discovered item for analysis.</p><p><a href="/inbox">Open inbox</a></p>'
+    for pid, topic, status, title, publisher in rows:
+        body += f'<section class="hr-history"><span class="hr-type">{esc(status)}</span><h2><a href="/proposals/{pid}">{esc(topic)}</a></h2><p>{esc(title)} · {esc(publisher)}</p><a href="/proposals/{pid}">Review proposal #{pid}</a></section>'
+    return 'Review proposals', CSS + '<article class="hr-paper hr-ancillary">' + body + '</article>'
+
+
+def render(connection, path):
+    """Return a title and body for a retained reading route, or None."""
+    route = urlsplit(path).path
+    parts = route.strip('/').split('/')
+    if route == '/review':
+        return _review_queue(connection)
+    if parts[0] == 'pages' and len(parts) >= 2 and parts[1].isdigit():
+        return _knowledge_page(connection, parts)
+    if len(parts) == 2 and parts[1].isdigit():
+        if parts[0] == 'proposals':
+            return _proposal(connection, int(parts[1]))
+        if parts[0] == 'items':
+            return _reader(connection, int(parts[1]))
+        if parts[0] == 'analyses':
+            item = connection.execute('SELECT v.item_id FROM source_versions v JOIN analyses a ON a.version_id=v.id WHERE a.id=?', (int(parts[1]),)).fetchone()
+            return _reader(connection, item[0], int(parts[1])) if item else None
+    if parts[0] == 'sources' and len(parts) == 2 and parts[1].isdigit():
+        body = review.render(connection, path)
+        if body:
+            title = connection.execute('SELECT title FROM source_versions WHERE id=?', (int(parts[1]),)).fetchone()[0]
+            return title, CSS + '<article class="hr-ancillary">' + body + '</article>'
+    return None
