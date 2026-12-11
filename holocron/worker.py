@@ -119,10 +119,13 @@ def _read_public(url, max_bytes, *, html_only=True):
         return data.decode(response.headers.get_content_charset() or "utf-8", errors="replace")
 
 
-def fetch_public_source(url):
+def fetch_public_source(url, *, allowed_hosts=None):
     """Fetch only an owner-approved public host; decline absent or disallowing robots rules."""
     host = urlsplit(url).hostname
-    allowed = {name.strip().lower() for name in os.environ.get("HOLOCRON_ALLOWED_HOSTS", "").split(",") if name.strip()}
+    if allowed_hosts is None:
+        allowed = {name.strip().lower() for name in os.environ.get("HOLOCRON_ALLOWED_HOSTS", "").split(",") if name.strip()}
+    else:
+        allowed = {name.strip().lower() for name in allowed_hosts if name and name.strip()}
     if host not in allowed:
         raise ValueError("Add this publisher host to HOLOCRON_ALLOWED_HOSTS after checking retention rights.")
     from urllib.robotparser import RobotFileParser
