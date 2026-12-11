@@ -436,6 +436,284 @@ class ProcessingUsageAcceptanceTest(unittest.TestCase):
         self.assertIn("<td><strong>wiki_compilation</strong></td>", page_wiki)
         self.assertNotIn("<td><strong>recommendation</strong></td>", page_wiki)
 
+    def test_failed_and_incomplete_attempts_retain_usage_without_erasing_history_or_double_counting(self):
+        credentials = self._fixture_credentials()
+        self.request("/capture", data={"url": "https://example.com/retry-usage"})
+        analyzer = partial(chatgpt_analysis, credentials=credentials, model="gpt-6.2-sol")
+
+        # Attempt 1: response.incomplete still reports provider usage.
+        incomplete_events = _sse_envelope({
+            "type": "response.incomplete",
+            "response": {
+                "id": "resp_fail_inc_1",
+                "status": "incomplete",
+                "model": "gpt-6.2-sol",
+                "incomplete_details": {"reason": "max_output_tokens"},
+                "usage": {"input_tokens": 800, "output_tokens": 400, "total_tokens": 1200},
+            },
+        })
+        with patch("holocron.worker.urllib.request.urlopen", return_value=_FakeHTTPResponse(incomplete_events)):
+            with self.assertRaises(RuntimeError):
+                process_next(self.database, lambda _: SOURCE_FIXTURE, analyzer, model="gpt-6.2-sol")
+
+        self.request("/jobs/1/retry", data={})
+
+        # Attempt 2: response.completed reports usage, then local takeaway validation fails.
+        bad_result = dict(ANALYSIS_FIXTURE, takeaways=[{"kind": "unsupported_kind", "text": "Bad takeaway"}])
+        invalid_events = _sse_envelope(
+            {"type": "response.output_text.delta", "delta": json.dumps(bad_result)},
+            {
+                "type": "response.completed",
+                "response": {
+                    "id": "resp_bad_val_2",
+                    "status": "completed",
+                    "model": "gpt-6.2-sol",
+                    "usage": {"input_tokens": 800, "output_tokens": 200, "total_tokens": 1000},
+                },
+            },
+        )
+        with patch("holocron.worker.urllib.request.urlopen", return_value=_FakeHTTPResponse(invalid_events)):
+            with self.assertRaises(ValueError):
+                process_next(self.database, lambda _: SOURCE_FIXTURE, analyzer, model="gpt-6.2-sol")
+
+        self.request("/jobs/1/retry", data={})
+
+        # Attempt 3: valid completion commits once and preserves earlier failed usage.
+        ok_events = _sse_envelope(
+            {"type": "response.output_text.delta", "delta": json.dumps(ANALYSIS_FIXTURE)},
+            {
+                "type": "response.completed",
+                "response": {
+                    "id": "resp_ok_3",
+                    "status": "completed",
+                    "model": "gpt-6.2-sol",
+                    "usage": {"input_tokens": 800, "output_tokens": 300, "total_tokens": 1100},
+                },
+            },
+        )
+        with patch("holocron.worker.urllib.request.urlopen", return_value=_FakeHTTPResponse(ok_events)):
+            self.assertEqual(
+                process_next(self.database, lambda _: SOURCE_FIXTURE, analyzer, model="gpt-6.2-sol"),
+                "proposed",
+            )
+
+        # Replaying an already-accounted provider event must not silently double-count.
+        from holocron import activity
+        with connect(self.database) as connection:
+            duplicate_id = activity.record_attempt(
+                connection,
+                task_type="source_analysis",
+                status="proposed",
+                started_at="2026-12-11T15:00:00+00:00",
+                ended_at="2026-12-11T15:00:02+00:00",
+                job_id=1,
+                item_id=1,
+                provider="chatgpt",
+                model="gpt-6.2-sol",
+                billing_mode="chatgpt_plan",
+                observation={
+                    "provider_event_id": "resp_ok_3",
+                    "usage_origin": "provider_reported",
+                    "usage_unit": "tokens",
+                    "input_quantity": 800,
+                    "output_quantity": 300,
+                    "total_quantity": 1100,
+                },
+            )
+        self.assertEqual(duplicate_id, 3)
+
+        self.stop_server()
+        self.start_server()
+
+        status, page, _ = self.request("/processing")
+        self.assertEqual(status, 200)
+        self.assertIn("2,400 in / 900 out (3,300 total tokens; 3 measured)", page)
+        self.assertIn('href="/processing/attempts/1"', page)
+        self.assertIn('href="/processing/attempts/2"', page)
+        self.assertIn('href="/processing/attempts/3"', page)
+        # Inspect first failed attempt detail to verify retained usage and safe outcome.
+        _, d1, _ = self.request("/processing/attempts/1")
+        self.assertIn("800", d1)
+        self.assertIn("400", d1)
+        self.assertIn("1,200", d1)
+        self.assertIn("max_output_tokens", d1)
+        _, d2, _ = self.request("/processing/attempts/2")
+        self.assertIn("800", d2)
+        self.assertIn("200", d2)
+        self.assertIn("1,000", d2)
+        self.assertIn("unsupported_kind", d2)
+
+    def test_interrupted_call_remains_unknown_after_restart_and_reclaim(self):
+        credentials = self._fixture_credentials()
+        self.request("/capture", data={"url": "https://example.com/crashed-worker"})
+        start_time = datetime(2026, 12, 11, 10, 0, 0, tzinfo=timezone.utc)
+        after_expiry = start_time + timedelta(minutes=6)
+
+        # Simulate a worker that crashed mid-inference leaving an active lease and running attempt.
+        from holocron import activity
+        with connect(self.database) as connection:
+            connection.execute(
+                "UPDATE jobs SET status = 'running', attempts = 1, lease_until = ?, claim_token = 'crashed-tok' WHERE id = 1",
+                ((start_time + timedelta(minutes=5)).isoformat(),),
+            )
+            connection.execute("UPDATE source_items SET status = 'waiting_for_inference' WHERE id = 1")
+            attempt_id = activity.start_attempt(
+                connection,
+                job_id=1,
+                item_id=1,
+                task_type="source_analysis",
+                stage="inference",
+                provider="chatgpt",
+                model="gpt-6.2-sol",
+                billing_mode="chatgpt_plan",
+                started_at=start_time.isoformat(),
+                claim_token="crashed-tok",
+            )
+        self.assertEqual(attempt_id, 1)
+
+        self.stop_server()
+        self.start_server()
+
+        # After restart and lease expiry, interrupted attempt is explicitly unknown (never zero).
+        with patch("holocron.activity.datetime") as aclock:
+            aclock.now.return_value = after_expiry
+            _, page_before, _ = self.request("/processing")
+            _, detail_before, _ = self.request("/processing/attempts/1")
+        self.assertIn("interrupted", page_before)
+        self.assertIn("Unavailable (unknown", page_before)
+        self.assertIn("<td>Unavailable</td>", page_before)
+        self.assertIn("interrupted", detail_before)
+        self.assertIn("Unavailable (unknown", detail_before)
+
+        # Reclaiming the expired lease marks attempt #1 interrupted and records attempt #2 honestly.
+        ok_events = _sse_envelope(
+            {"type": "response.output_text.delta", "delta": json.dumps(ANALYSIS_FIXTURE)},
+            {
+                "type": "response.completed",
+                "response": {
+                    "id": "resp_reclaim_2",
+                    "status": "completed",
+                    "model": "gpt-6.2-sol",
+                    "usage": {"input_tokens": 700, "output_tokens": 150, "total_tokens": 850},
+                },
+            },
+        )
+        analyzer = partial(chatgpt_analysis, credentials=credentials, model="gpt-6.2-sol")
+        with patch("holocron.worker.datetime") as wclock, patch(
+            "holocron.worker.urllib.request.urlopen",
+            return_value=_FakeHTTPResponse(ok_events),
+        ):
+            wclock.now.return_value = after_expiry
+            self.assertEqual(
+                process_next(self.database, lambda _: SOURCE_FIXTURE, analyzer, model="gpt-6.2-sol"),
+                "proposed",
+            )
+
+        self.stop_server()
+        self.start_server()
+
+        _, page_after, _ = self.request("/processing")
+        self.assertIn("700 in / 150 out (850 total tokens; 1 measured)", page_after)
+        self.assertIn("<td>1</td><td>Included in plan</td>", page_after)
+        _, detail_one, _ = self.request("/processing/attempts/1")
+        self.assertIn("interrupted", detail_one)
+        self.assertIn("Unavailable (unknown", detail_one)
+
+    def test_private_access_csrf_and_credential_note_redaction_on_monitoring(self):
+        credentials = self._fixture_credentials()
+        self.request("/capture", data={
+            "url": "https://example.com/redaction-check",
+            "note": "MY_PRIVATE_MEDICAL_NOTE_XYZ",
+        })
+
+        # Unauthenticated and wrong-password access must be rejected with 401.
+        for path in ("/processing", "/backlog", "/processing/attempts/1"):
+            self.assertEqual(self.request(path, password=None)[0], 401)
+            self.assertEqual(self.request(path, password="wrong-password")[0], 401)
+
+        # Cross-site POSTs to backlog controls must be rejected with 403.
+        cred_header = "Basic " + base64.b64encode(b"owner:test-secret").decode()
+        for target_path, payload in (
+            ("/jobs/1/priority", {"priority": "5"}),
+            ("/jobs/1/retry", {}),
+        ):
+            req = Request(
+                self.base + target_path,
+                data=urlencode(payload).encode(),
+                headers={
+                    "Authorization": cred_header,
+                    "Origin": "https://evil.example",
+                    "Sec-Fetch-Site": "cross-site",
+                    "Content-Type": "application/x-www-form-urlencoded",
+                },
+            )
+            with self.assertRaises(HTTPError) as err:
+                urlopen(req)
+            self.assertEqual(err.exception.code, 403)
+
+        # Trigger an inference failure whose message contains secrets, tokens, emails, and HTML.
+        def leaking_analyzer(_):
+            raise RuntimeError(
+                'Auth failed: Bearer eyJhbGciOiJSUzI1NiJ9.LEAKED_JWT_BODY.LEAKED_SIG '
+                'sk-LIVE_API_SECRET_KEY_99999 {"access_token":"tok_secret_123","refresh_token":"rt_secret_456"} '
+                'Basic b3duZXI6dGVzdC1zZWNyZXQ= victim@private-account.example <script>alert(1)</script>'
+            )
+
+        with self.assertRaises(RuntimeError):
+            process_next(self.database, lambda _: SOURCE_FIXTURE, leaking_analyzer, model="gpt-6.2-sol")
+
+        self.request("/jobs/1/retry", data={})
+
+        # Trigger an HTTP 429 from ChatGPT adapter with secrets in the error response body.
+        raw_error_body = json.dumps({
+            "error": {
+                "code": "subscription_sharing_usage_limit_exceeded",
+                "message": "Raw body secret RAW_HTTP_BODY_SECRET access_token=tok_body_999",
+            }
+        }).encode()
+        http_429 = HTTPError(
+            "https://api.openai.com/v1/responses",
+            429,
+            "Too Many Requests",
+            Message(),
+            io.BytesIO(raw_error_body),
+        )
+        analyzer = partial(chatgpt_analysis, credentials=credentials, model="gpt-6.2-sol")
+        with patch("holocron.worker.urllib.request.urlopen", side_effect=http_429):
+            with self.assertRaises(HTTPError):
+                process_next(self.database, lambda _: SOURCE_FIXTURE, analyzer, model="gpt-6.2-sol")
+
+        for path in (
+            "/processing",
+            "/backlog",
+            "/processing/attempts/1",
+            "/processing/attempts/2",
+            "/processing?task_type=%3Cscript%3Ealert(9)%3C/script%3E",
+        ):
+            status, doc, _ = self.request(path)
+            self.assertEqual(status, 200)
+            for forbidden in (
+                "MY_PRIVATE_MEDICAL_NOTE_XYZ",
+                "LEAKED_JWT_BODY",
+                "LEAKED_SIG",
+                "sk-LIVE_API_SECRET_KEY_99999",
+                "tok_secret_123",
+                "rt_secret_456",
+                "b3duZXI6dGVzdC1zZWNyZXQ=",
+                "victim@private-account.example",
+                "RAW_HTTP_BODY_SECRET",
+                "tok_body_999",
+                "SECRET_ACCESS_PAYLOAD",
+                "SECRET_REFRESH_TOKEN_999",
+                "private-owner@secret.example",
+                "<script>alert(1)</script>",
+                "<script>alert(9)</script>",
+            ):
+                self.assertNotIn(forbidden, doc, f"{forbidden!r} leaked in {path}")
+
+        _, d2, _ = self.request("/processing/attempts/2")
+        self.assertIn("subscription_sharing_usage_limit_exceeded", d2)
+
 
 if __name__ == "__main__":
     unittest.main()
