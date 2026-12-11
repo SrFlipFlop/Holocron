@@ -86,6 +86,20 @@ CREATE TABLE IF NOT EXISTS claims (
     passage_ordinal INTEGER NOT NULL,
     supported INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS capture_batches (
+    id INTEGER PRIMARY KEY,
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS capture_batch_entries (
+    id INTEGER PRIMARY KEY,
+    batch_id INTEGER NOT NULL REFERENCES capture_batches(id),
+    ordinal INTEGER NOT NULL,
+    submitted_url TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    item_id INTEGER REFERENCES source_items(id),
+    error TEXT NOT NULL DEFAULT ''
+);
 """
 
 
@@ -152,28 +166,62 @@ def initialize(database):
             connection.execute("ALTER TABLE jobs ADD COLUMN last_error TEXT")
 
 
+def _capture_one(connection, url, note, now):
+    identity = canonical_url(url)
+    created = connection.execute(
+        "INSERT OR IGNORE INTO source_items (canonical_url, original_url, created_at) VALUES (?, ?, ?)",
+        (identity, url, now),
+    ).rowcount
+    item_id = connection.execute(
+        "SELECT id FROM source_items WHERE canonical_url = ?", (identity,)
+    ).fetchone()[0]
+    connection.execute(
+        "INSERT INTO captures (item_id, original_url, note, captured_at) VALUES (?, ?, ?, ?)",
+        (item_id, url, note, now),
+    )
+    connection.execute(
+        "INSERT OR IGNORE INTO jobs (item_id, created_at) VALUES (?, ?)", (item_id, now)
+    )
+    return item_id, bool(created)
+
+
 def capture(database, url, note):
     if len(note) > 4096:
         raise ValueError("Note must be 4096 characters or fewer.")
-    identity = canonical_url(url)
+    canonical_url(url)
     now = datetime.now(timezone.utc).isoformat()
     with connect(database) as connection:
         connection.execute("BEGIN IMMEDIATE")
-        connection.execute(
-            "INSERT OR IGNORE INTO source_items (canonical_url, original_url, created_at) VALUES (?, ?, ?)",
-            (identity, url, now),
-        )
-        item_id = connection.execute(
-            "SELECT id FROM source_items WHERE canonical_url = ?", (identity,)
-        ).fetchone()[0]
-        connection.execute(
-            "INSERT INTO captures (item_id, original_url, note, captured_at) VALUES (?, ?, ?, ?)",
-            (item_id, url, note, now),
-        )
-        connection.execute(
-            "INSERT OR IGNORE INTO jobs (item_id, created_at) VALUES (?, ?)", (item_id, now)
-        )
+        item_id, _ = _capture_one(connection, url, note, now)
     return item_id
+
+
+def capture_batch(database, urls, note):
+    if len(note) > 4096:
+        raise ValueError("Note must be 4096 characters or fewer.")
+    if not urls or len(urls) > 100:
+        raise ValueError("Submit between 1 and 100 URLs in a batch.")
+    now = datetime.now(timezone.utc).isoformat()
+    with connect(database) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        batch_id = connection.execute(
+            "INSERT INTO capture_batches (note, created_at) VALUES (?, ?)", (note, now)
+        ).lastrowid
+        for ordinal, raw_url in enumerate(urls, 1):
+            try:
+                item_id, created = _capture_one(connection, raw_url, note, now)
+                outcome = "saved" if created else "duplicate"
+                error = ""
+            except ValueError as err:
+                item_id = None
+                outcome = "invalid"
+                error = str(err)[:500]
+            connection.execute(
+                "INSERT INTO capture_batch_entries (batch_id, ordinal, submitted_url, outcome, item_id, error) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (batch_id, ordinal, raw_url[:2048], outcome, item_id, error),
+            )
+    return batch_id
 
 
 def page(title, body, active=''):
@@ -378,8 +426,17 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 return
             if set(fields) - {"url", "note"} or len(fields.get("url", [])) != 1 or len(fields.get("note", [""])) != 1:
-                raise ValueError("Enter one URL and one optional note.")
-            item_id = capture(self.server.database, fields["url"][0].strip(), fields.get("note", [""])[0])
+                raise ValueError("Enter one URL or batch of URLs and one optional note.")
+            note = fields.get("note", [""])[0]
+            lines = [line.strip() for line in fields["url"][0].splitlines() if line.strip()]
+            if not lines:
+                raise ValueError("Enter a public HTTP or HTTPS URL (up to 2048 characters).")
+            if len(lines) == 1:
+                item_id = capture(self.server.database, lines[0], note)
+                location = f"/items/{item_id}"
+            else:
+                batch_id = capture_batch(self.server.database, lines, note)
+                location = f"/inbox?batch={batch_id}"
         except (ValueError, UnicodeError) as error:
             if self.path == "/settings":
                 from . import runtime
@@ -390,7 +447,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
             self.respond(400, page("Invalid capture", f'<p>{html.escape(str(error))}</p><p><a href="/">Back to inbox</a></p>'))
             return
         self.send_response(303)
-        self.send_header("Location", f"/items/{item_id}")
+        self.send_header("Location", location)
         self.send_header("Content-Length", "0")
         self.send_header("Cache-Control", "no-store")
         self.end_headers()

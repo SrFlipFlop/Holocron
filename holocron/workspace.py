@@ -36,11 +36,57 @@ def page(title, body, active=''):
 
 
 def _capture(expanded=False):
-    return (f'<details class="capture-panel"{" open" if expanded else ""}><summary>Capture a link</summary>'
-            '<form method="post" action="/capture"><label for="url">Public URL</label>'
-            '<input id="url" name="url" type="url" required maxlength="2048" placeholder="https://publisher.example/article">'
-            '<label for="note">Private note (optional)</label><textarea id="note" name="note" maxlength="4096" rows="2"></textarea>'
-            '<button type="submit">Capture link</button></form></details>')
+    return (f'<details class="capture-panel"{" open" if expanded else ""}><summary>Capture a link or batch</summary>'
+            '<form method="post" action="/capture"><label for="url">Public URL or multiline batch (one URL per line; all valid entries are saved without interest filtering)</label>'
+            '<textarea id="url" name="url" required rows="3" placeholder="https://publisher.example/article&#10;https://arxiv.org/abs/2612.02443v1"></textarea>'
+            '<label for="note">Private note (optional — stored separately and never sent for analysis)</label><textarea id="note" name="note" maxlength="4096" rows="2"></textarea>'
+            '<button type="submit">Capture link(s)</button></form></details>')
+
+
+def _batch_report(connection, batch_id):
+    row = connection.execute('SELECT id, note, created_at FROM capture_batches WHERE id=?', (batch_id,)).fetchone()
+    if not row:
+        return ''
+    bid, note, created_at = row
+    entries = connection.execute(
+        'SELECT ordinal, submitted_url, outcome, item_id, error FROM capture_batch_entries WHERE batch_id=? ORDER BY ordinal',
+        (bid,),
+    ).fetchall()
+    saved = sum(1 for _, _, o, _, _ in entries if o == 'saved')
+    duplicates = sum(1 for _, _, o, _, _ in entries if o == 'duplicate')
+    invalid = sum(1 for _, _, o, _, _ in entries if o == 'invalid')
+    body = (f'<section class="capture-panel" aria-label="Batch capture summary"><h2>Batch capture summary · Batch #{bid}</h2>'
+            f'<p class="meta">Submitted {_esc(created_at)} · {saved} saved · {duplicates} duplicate · {invalid} invalid</p>')
+    if note:
+        body += f'<p class="personal-note"><span>Batch note</span> {_esc(note)}</p>'
+    body += '<ol>'
+    for _ordinal, submitted_url, outcome, item_id, error in entries:
+        label = {'saved': 'Saved', 'duplicate': 'Duplicate · capture context added', 'invalid': 'Invalid · not saved'}.get(outcome, outcome)
+        if item_id is not None:
+            body += f'<li><strong>{_esc(label)}</strong> · <a href="/items/{item_id}">{_esc(submitted_url)}</a></li>'
+        else:
+            body += (f'<li><strong class="warning">{_esc(label)}</strong> · {_esc(submitted_url)}'
+                     f'<br><span class="warning">{_esc(error)}</span></li>')
+    return body + '</ol></section>'
+
+
+def _recent_batches(connection):
+    rows = connection.execute(
+        'SELECT b.id, b.created_at, '
+        "SUM(CASE WHEN e.outcome='saved' THEN 1 ELSE 0 END), "
+        "SUM(CASE WHEN e.outcome='duplicate' THEN 1 ELSE 0 END), "
+        "SUM(CASE WHEN e.outcome='invalid' THEN 1 ELSE 0 END) "
+        'FROM capture_batches b LEFT JOIN capture_batch_entries e ON e.batch_id=b.id '
+        'GROUP BY b.id ORDER BY b.id DESC LIMIT 5'
+    ).fetchall()
+    if not rows:
+        return ''
+    items = ''.join(
+        f'<li><a href="/inbox?batch={bid}">Batch #{bid}</a> · {_esc(at)} · '
+        f'{saved or 0} saved, {dups or 0} duplicate, {inv or 0} invalid</li>'
+        for bid, at, saved, dups, inv in rows
+    )
+    return f'<details><summary>Recent batch captures ({len(rows)})</summary><ul>{items}</ul></details>'
 
 
 def _items(connection):
@@ -251,6 +297,11 @@ def render(connection, path):
             '<p class="lead">Capture what matters. Connect it through retained evidence and your review.</p>'
             + _capture(expanded=location.path == '/inbox') + f'<p class="meta">{waiting} waiting {"job" if waiting == 1 else "jobs"} · '
             '<a href="/backlog">View work backlog</a></p>')
+    if location.path == '/inbox':
+        batch_param = fields.get('batch', [''])[0].strip()
+        if batch_param.isdigit():
+            body += _batch_report(connection, int(batch_param))
+        body += _recent_batches(connection)
     if not runtime.settings(connection)['analysis_enabled']:
         body += ('<p class="warning"><strong>Background analysis is paused.</strong> '
                  'Links and notes are saved. Queued background work will resume when analysis is enabled. '
