@@ -396,8 +396,8 @@ class Supervisor:
 
     def stop(self, timeout=None):
         """Signal both loops to stop starting new work and wait for active calls to finish."""
-        self._stop.set()
         with self._lifecycle_lock:
+            self._stop.set()
             threads = (self._analysis_thread, self._discovery_thread)
         for thread in threads:
             if thread is not None and thread.is_alive():
@@ -451,6 +451,11 @@ class Supervisor:
                 host for host in current["allowed_hosts"].split(",") if host
             )
             runner = self._analyzer or _default_analyzer
+            # Admission is this check, serialized with stop(). Once admitted,
+            # the runner may finish without holding the lifecycle lock.
+            with self._lifecycle_lock:
+                if self._stop.is_set():
+                    return "stopped"
             outcome = runner(
                 self.database,
                 model=current["model"],
@@ -485,8 +490,13 @@ class Supervisor:
             outcomes = []
             errors = []
             for poller in pollers:
-                if self._stop.is_set() and self.running:
+                with connect(self.database) as connection:
+                    current = settings(connection)
+                if not current["discovery_enabled"]:
                     break
+                with self._lifecycle_lock:
+                    if self._stop.is_set():
+                        break
                 try:
                     outcomes.append(str(poller(self.database) or "idle"))
                 except Exception as error:
