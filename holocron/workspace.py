@@ -14,10 +14,11 @@ def _esc(value):
 def page(title, body, active=''):
     """Wrap server-rendered content in the private Holocron workspace."""
     active = active or {'Knowledge map': '/', 'Source inbox': '/inbox', 'Knowledge library': '/library',
-                        'Work backlog': '/backlog', 'Settings': '/settings'}.get(title, '')
+                        'Work backlog': '/backlog', 'Processing & usage': '/backlog',
+                        'Settings': '/settings'}.get(title, '')
     navigation = [('/', '◇', 'Map'), ('/inbox', '▤', 'Inbox'), ('/review', '⌕', 'Review'),
                   ('/library', '▥', 'Library'), ('/sources', '⌁', 'Sources'),
-                  ('/backlog', '◷', 'Work backlog'), ('/settings', '⚙', 'Settings')]
+                  ('/backlog', '◷', 'Processing & usage'), ('/settings', '⚙', 'Settings')]
     links = ''.join(f'<a href="{path}"{(" aria-current=\"page\"" if active == path else "")}>'
                     f'<span aria-hidden="true">{icon}</span>{label}</a>' for path, icon, label in navigation)
     css = Path(__file__).with_name('workspace.css').read_text(encoding='utf-8')

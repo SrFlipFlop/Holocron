@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from . import activity
 from .app import canonical_url, connect, initialize
 from .review import propose
 from .preparation import prepare_source
@@ -153,6 +154,36 @@ def fetch_public_source(url, *, allowed_hosts=None):
             "published_at": parser.published_at, "text": text[:40_000]}
 
 
+_PAUSE_ERROR_CODES = frozenset({
+    "rate_limit_exceeded",
+    "usage_limit_reached",
+    "insufficient_quota",
+    "invalid_api_key",
+    "authentication_error",
+    "subscription_sharing_usage_limit_exceeded",
+    "subscription_sharing_user_not_eligible",
+})
+
+
+def _extract_http_error_code(error):
+    try:
+        raw = error.read(8192)
+    except Exception:
+        return None
+    if not raw:
+        return None
+    try:
+        body = json.loads(raw.decode("utf-8", errors="replace"))
+    except (ValueError, TypeError):
+        return None
+    if isinstance(body, dict):
+        err = body.get("error")
+        if isinstance(err, dict):
+            return activity.safe_error_code(err.get("code"))
+        return activity.safe_error_code(body.get("code"))
+    return None
+
+
 def chatgpt_analysis(payload, credentials, model):
     from .chatgpt_auth import access_token
 
@@ -182,9 +213,11 @@ def chatgpt_analysis(payload, credentials, model):
     chunks = []
     complete = False
     event_data = []
+    response_headers = None
+    last_observation = None
 
     def consume():
-        nonlocal complete
+        nonlocal complete, last_observation
         if not event_data:
             return
         event = json.loads("\n".join(event_data))
@@ -195,25 +228,89 @@ def chatgpt_analysis(payload, credentials, model):
                 raise ValueError("Model result is too large.")
         elif kind == "response.completed":
             complete = True
+            last_observation = activity.extract_responses_observation(
+                event, headers=response_headers, provider="chatgpt", model=model, billing_mode="chatgpt_plan"
+            )
         elif kind in ("response.failed", "response.incomplete", "error"):
+            last_observation = activity.extract_responses_observation(
+                event, headers=response_headers, provider="chatgpt", model=model, billing_mode="chatgpt_plan"
+            )
             detail = (event.get("response") or {}).get("error") or event.get("error") or {}
-            code = detail.get("code") or kind
-            if code in ("rate_limit_exceeded", "usage_limit_reached", "insufficient_quota", "invalid_api_key", "authentication_error"):
-                raise ProviderPause(f"Provider reported {code}; owner retry required.")
-            raise RuntimeError(f"ChatGPT response ended with {code}.")
+            code = activity.safe_error_code(detail.get("code")) or kind
+            if code in _PAUSE_ERROR_CODES:
+                if code == "subscription_sharing_usage_limit_exceeded":
+                    msg = (f"Provider reported {code}; check ChatGPT Settings -> Usage "
+                           "and retry when eligible (reset time not supplied).")
+                elif code == "subscription_sharing_user_not_eligible":
+                    msg = f"Provider reported {code}; ChatGPT plan usage is not eligible for this account."
+                else:
+                    msg = f"Provider reported {code}; owner retry required."
+                exc = ProviderPause(msg)
+                exc.provider_observation = last_observation
+                raise exc
+            if kind == "response.incomplete":
+                inc = (event.get("response") or {}).get("incomplete_details") or {}
+                reason_code = activity.safe_error_code(inc.get("reason")) or "incomplete"
+                exc = RuntimeError(f"ChatGPT response ended incomplete ({reason_code}).")
+            else:
+                exc = RuntimeError(f"ChatGPT response ended with {code}.")
+            exc.provider_observation = last_observation
+            raise exc
         event_data.clear()
 
-    with urllib.request.urlopen(request, timeout=120) as response:
-        for raw in response:
-            line = raw.decode("utf-8").rstrip("\r\n")
-            if not line:
-                consume()
-            elif line.startswith("data:") and line[5:].strip() != "[DONE]":
-                event_data.append(line[5:].lstrip(" "))
+    try:
+        with urllib.request.urlopen(request, timeout=120) as response:
+            response_headers = getattr(response, "headers", None)
+            for raw in response:
+                line = raw.decode("utf-8").rstrip("\r\n")
+                if not line:
+                    consume()
+                elif line.startswith("data:") and line[5:].strip() != "[DONE]":
+                    event_data.append(line[5:].lstrip(" "))
+    except urllib.error.HTTPError as exc:
+        code = _extract_http_error_code(exc)
+        exc.provider_observation = {
+            "provider": "chatgpt",
+            "model": model,
+            "billing_mode": "chatgpt_plan",
+            "usage_origin": "unavailable",
+            "cost_origin": "not_applicable_plan",
+            "rate_limit_note": activity.extract_rate_limit_note(exc.headers),
+            "usage_note": f"HTTP {exc.code} before completion; consumption unknown.",
+            "error_code": code,
+        }
+        raise
     consume()
     if not complete:
-        raise RuntimeError("ChatGPT stream ended without response.completed.")
-    return json.loads("".join(chunks))
+        exc = RuntimeError("ChatGPT stream ended without response.completed.")
+        exc.provider_observation = last_observation or {
+            "provider": "chatgpt",
+            "model": model,
+            "billing_mode": "chatgpt_plan",
+            "usage_origin": "unavailable",
+            "cost_origin": "not_applicable_plan",
+            "rate_limit_note": activity.extract_rate_limit_note(response_headers),
+            "usage_note": "Stream ended before terminal event; consumption unknown.",
+        }
+        raise exc
+    raw_output = "".join(chunks)
+    try:
+        parsed = json.loads(raw_output)
+    except ValueError as exc:
+        exc.provider_observation = last_observation
+        raise
+    if last_observation and last_observation.get("usage_origin") == "provider_reported":
+        return activity.ProviderResult(parsed, provider_observation=last_observation)
+    est = activity.local_estimate_observation(
+        payload,
+        raw_output,
+        provider="chatgpt",
+        model=(last_observation or {}).get("model") or model,
+        billing_mode="chatgpt_plan",
+        provider_event_id=(last_observation or {}).get("provider_event_id"),
+        rate_limit_note=(last_observation or {}).get("rate_limit_note"),
+    )
+    return activity.ProviderResult(parsed, provider_observation=est)
 
 
 def _validate(result, passage_count):
@@ -253,11 +350,31 @@ def _validate(result, passage_count):
             raise ValueError("Invalid claim.")
 
 
-def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fixture"):
+def _infer_provider_and_billing(analyzer, model, provider, billing_mode):
+    target = getattr(analyzer, "func", analyzer)
+    if provider is None:
+        if target is chatgpt_analysis:
+            provider = "chatgpt"
+        elif model == "fixture":
+            provider = "fixture"
+        else:
+            provider = "custom"
+    if billing_mode is None:
+        if provider == "chatgpt":
+            billing_mode = "chatgpt_plan"
+        elif provider == "fixture":
+            billing_mode = "fixture"
+        else:
+            billing_mode = "unknown"
+    return provider, billing_mode
+
+
+def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fixture", *, provider=None, billing_mode=None):
     """Claim one waiting item, retain source, and commit its reviewable analysis."""
     initialize(Path(database))
     if analyzer is None:
         raise ValueError("Choose an enabled analyzer before processing.")
+    inferred_provider, inferred_billing = _infer_provider_and_billing(analyzer, model, provider, billing_mode)
     started = datetime.now(timezone.utc)
     now = started.isoformat()
     lease_until = (started + timedelta(minutes=5)).isoformat()
@@ -284,7 +401,22 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
         connection.execute("UPDATE jobs SET status = 'running', lease_until = ?, claim_token = ?, "
                            "attempts = attempts + 1, retry_at = NULL WHERE id = ?", (lease_until, token, job_id))
         connection.execute("UPDATE source_items SET status = 'preparing' WHERE id = ?", (item_id,))
+        attempt_id = activity.start_attempt(
+            connection,
+            job_id=job_id,
+            item_id=item_id,
+            task_type="source_analysis",
+            stage="prepare",
+            provider=None,
+            model=None,
+            billing_mode="local_no_inference",
+            started_at=now,
+            claim_token=token,
+        )
     stage = "prepare"
+    version_id = None
+    observation = None
+
     def owns(connection):
         return connection.execute("SELECT 1 FROM jobs WHERE id = ? AND status = 'running' "
                                   "AND claim_token = ? AND lease_until > ?",
@@ -307,6 +439,13 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
             with connect(database) as connection:
                 connection.execute("BEGIN IMMEDIATE")
                 if not owns(connection):
+                    activity.finish_attempt(
+                        connection, attempt_id, status="superseded",
+                        outcome="Worker lease expired during preparation; work discarded.",
+                        ended_at=datetime.now(timezone.utc), task_type="source_acquisition", stage="prepare",
+                        provider=None, model=None, billing_mode="local_no_inference",
+                        observation={"usage_origin": "not_applicable", "usage_note": "Superseded before inference."},
+                    )
                     return "superseded"
                 latest = connection.execute(
                     "SELECT id,content_fingerprint FROM source_versions WHERE item_id=? ORDER BY id DESC LIMIT 1",
@@ -333,6 +472,13 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
         with connect(database) as connection:
             connection.execute("BEGIN IMMEDIATE")
             if not owns(connection):
+                activity.finish_attempt(
+                    connection, attempt_id, status="superseded",
+                    outcome="Worker lease expired before inference; work discarded.",
+                    ended_at=datetime.now(timezone.utc), task_type="source_acquisition", stage="prepare",
+                    source_version_id=version_id, provider=None, model=None, billing_mode="local_no_inference",
+                    observation={"usage_origin": "not_applicable", "usage_note": "Superseded before inference."},
+                )
                 return "superseded"
             if connection.execute(
                 "SELECT 1 FROM analyses a JOIN proposals p ON p.analysis_id = a.id WHERE a.version_id = ?",
@@ -344,14 +490,37 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                     (job_id,),
                 )
                 connection.execute("UPDATE source_items SET status = 'proposed' WHERE id = ?", (item_id,))
+                activity.finish_attempt(
+                    connection, attempt_id, status="proposed",
+                    outcome="Reused existing committed analysis; no inference call made.",
+                    ended_at=datetime.now(timezone.utc), task_type="source_acquisition", stage="prepare",
+                    source_version_id=version_id, provider=None, model=None, billing_mode="local_no_inference",
+                    observation={"usage_origin": "not_applicable", "usage_note": "Existing committed analysis reused; no inference call made."},
+                )
                 return "proposed"
             payload['existing_topics'] = [row[0] for row in connection.execute('SELECT topic FROM knowledge_pages ORDER BY topic LIMIT 100')]
+            activity.mark_inference_started(
+                connection, attempt_id, source_version_id=version_id,
+                provider=inferred_provider, model=model, billing_mode=inferred_billing,
+            )
         stage = "inference"
         result = analyzer(payload)
+        observation = getattr(result, "provider_observation", None)
+        if observation is None:
+            observation = activity.local_estimate_observation(
+                payload, result, provider=inferred_provider, model=model, billing_mode=inferred_billing,
+            )
         _validate(result, len(passages))
         with connect(database) as connection:
             connection.execute("BEGIN IMMEDIATE")
             if not owns(connection):
+                activity.finish_attempt(
+                    connection, attempt_id, status="superseded",
+                    outcome="Worker lease expired before commit; stale result discarded.",
+                    ended_at=datetime.now(timezone.utc), source_version_id=version_id,
+                    provider=inferred_provider, model=model, billing_mode=inferred_billing,
+                    observation=observation,
+                )
                 return "superseded"
             inserted = connection.execute("INSERT OR IGNORE INTO analyses "
                                "(version_id, brief_summary, detailed_summary, model, prompt_version, created_at) "
@@ -370,11 +539,20 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
             propose(connection, analysis_id, version_id, result)
             connection.execute("UPDATE jobs SET status = 'proposed', refresh_requested = 0, lease_until = NULL, claim_token = NULL, last_error = NULL, retry_at = NULL WHERE id = ?", (job_id,))
             connection.execute("UPDATE source_items SET status = 'proposed' WHERE id = ?", (item_id,))
+            activity.finish_attempt(
+                connection, attempt_id, status="proposed",
+                outcome="Analysis committed and proposal queued.",
+                ended_at=datetime.now(timezone.utc), source_version_id=version_id,
+                provider=inferred_provider, model=model, billing_mode=inferred_billing,
+                observation=observation,
+            )
         return "proposed"
     except Exception as error:
-        retry_at = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()
+        ended_dt = datetime.now(timezone.utc)
+        retry_at = (ended_dt + timedelta(minutes=15)).isoformat()
         state = "retry_at"
-        reason = str(error)[:500]
+        reason = activity.redact_text(str(error), max_len=500) or type(error).__name__
+        error_obs = getattr(error, "provider_observation", None)
         provider_error = stage == "inference" and (isinstance(error, ProviderPause) or
                          isinstance(error, urllib.error.HTTPError) and error.code in (401, 403, 429))
         if stage == "prepare":
@@ -386,11 +564,20 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
         if provider_error:
             state = "needs_owner_action"
             retry_at = None
-            reason = str(error) if isinstance(error, ProviderPause) else f"Provider HTTP {error.code}; owner retry required unless reset supplied."
+            err_code = (error_obs or {}).get("error_code")
+            if isinstance(error, ProviderPause):
+                reason = activity.redact_text(str(error), max_len=500) or "Provider pause; owner retry required."
+            elif err_code == "subscription_sharing_usage_limit_exceeded":
+                reason = (f"Provider HTTP {error.code} ({err_code}); check ChatGPT Settings -> Usage "
+                          "and retry when eligible (reset time not supplied).")
+            elif err_code == "subscription_sharing_user_not_eligible":
+                reason = f"Provider HTTP {error.code} ({err_code}); ChatGPT plan usage is not eligible for this account."
+            else:
+                reason = f"Provider HTTP {error.code}; owner retry required unless reset supplied."
             reset = error.headers.get("Retry-After") if isinstance(error, urllib.error.HTTPError) and error.headers else None
             if reset:
                 try:
-                    retry_at = (datetime.now(timezone.utc) + timedelta(seconds=max(0, int(reset)))).isoformat()
+                    retry_at = (ended_dt + timedelta(seconds=max(0, int(reset)))).isoformat()
                 except (ValueError, OverflowError):
                     try:
                         retry_at = parsedate_to_datetime(reset).astimezone(timezone.utc).isoformat()
@@ -399,9 +586,39 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
             if retry_at:
                 state = "retry_at"
                 reason = f"Provider HTTP {error.code}; waiting for observed reset."
+        elif stage == "inference" and isinstance(error, urllib.error.HTTPError) and error.code == 503:
+            err_code = (error_obs or {}).get("error_code")
+            if err_code:
+                reason = f"Provider HTTP 503 ({err_code}); scheduled bounded retry."
+        if stage == "prepare":
+            final_task = "source_acquisition"
+            final_provider = None
+            final_model = None
+            final_billing = "local_no_inference"
+            final_obs = {"usage_origin": "not_applicable", "usage_note": "Failed during source acquisition before inference."}
+        else:
+            final_task = "source_analysis"
+            final_provider = inferred_provider
+            final_model = model
+            final_billing = inferred_billing
+            final_obs = error_obs or observation or {
+                "provider": inferred_provider,
+                "model": model,
+                "billing_mode": inferred_billing,
+                "usage_origin": "unavailable",
+                "cost_origin": "not_applicable_plan" if inferred_billing == "chatgpt_plan" else "unavailable",
+                "rate_limit_note": activity.extract_rate_limit_note(getattr(error, "headers", None)),
+                "usage_note": "Attempt failed without provider-reported usage; consumption unknown.",
+            }
         with connect(database) as connection:
             connection.execute("BEGIN IMMEDIATE")
             if not owns(connection):
+                activity.finish_attempt(
+                    connection, attempt_id, status="superseded", outcome=reason, ended_at=ended_dt,
+                    task_type=final_task, stage=stage, source_version_id=version_id,
+                    provider=final_provider, model=final_model, billing_mode=final_billing,
+                    observation=final_obs, retry_at=retry_at,
+                )
                 return "superseded"
             if provider_error:
                 connection.execute("INSERT OR REPLACE INTO provider_pause (id, reason, retry_at) VALUES (1, ?, ?)",
@@ -409,6 +626,12 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
             connection.execute("UPDATE jobs SET status = ?, lease_until = NULL, claim_token = NULL, "
                                "last_error = ?, retry_at = ? WHERE id = ?", (state, reason, retry_at, job_id))
             connection.execute("UPDATE source_items SET status = ? WHERE id = ?", (state, item_id))
+            activity.finish_attempt(
+                connection, attempt_id, status=state, outcome=reason, ended_at=ended_dt,
+                task_type=final_task, stage=stage, source_version_id=version_id,
+                provider=final_provider, model=final_model, billing_mode=final_billing,
+                observation=final_obs, retry_at=retry_at,
+            )
         raise
 
 

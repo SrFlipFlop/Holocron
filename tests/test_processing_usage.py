@@ -1,0 +1,261 @@
+"""End-to-end acceptance tests for Processing & usage activity monitoring (issue #19)."""
+
+import base64
+import io
+import json
+import threading
+import unittest
+from datetime import datetime, timedelta, timezone
+from email.message import Message
+from functools import partial
+from pathlib import Path
+from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+import test_capture
+from holocron.app import connect
+from holocron.worker import chatgpt_analysis, process_next
+
+
+SOURCE_FIXTURE = {
+    "title": "Reliable Telemetry Notes",
+    "publisher": "Example Lab",
+    "published_at": "2026-12-01",
+    "text": (
+        "Telemetry pipelines must distinguish measured observations from local estimates.\n"
+        "Interrupted work cannot report exact token balances after a crash."
+    ),
+}
+
+ANALYSIS_FIXTURE = {
+    "brief_summary": "Measured usage and local estimates must stay separate.",
+    "detailed_summary": "The note explains why measured observations, estimates, and unknown values must not be mixed.",
+    "takeaways": [
+        {"kind": "claim", "text": "Measured usage must remain separate from local estimates."}
+    ],
+    "claims": [
+        {"text": "Telemetry pipelines must distinguish measured observations from local estimates.", "passage_id": 1}
+    ],
+    "topic": "Observability",
+    "page_change": "Record telemetry honesty rules.",
+}
+
+
+class _FakeHTTPResponse(io.BytesIO):
+    """Deterministic urllib response body carrying HTTP response headers."""
+
+    def __init__(self, body, headers=None):
+        super().__init__(body)
+        self.headers = Message()
+        for key, value in (headers or {}).items():
+            self.headers[key] = value
+
+
+def _sse_envelope(*events):
+    return b"".join(("data: " + json.dumps(event) + "\n\n").encode("utf-8") for event in events)
+
+
+class ProcessingUsageAcceptanceTest(unittest.TestCase):
+    setUp = test_capture.CaptureFlowTest.setUp
+    tearDown = test_capture.CaptureFlowTest.tearDown
+    start_server = test_capture.CaptureFlowTest.start_server
+    stop_server = test_capture.CaptureFlowTest.stop_server
+    request = test_capture.CaptureFlowTest.request
+
+    def _fixture_credentials(self):
+        credentials = Path(self.directory.name) / "fixture-chatgpt-auth.json"
+        credentials.write_text(json.dumps({
+            "client_id": "oaiapp_fixture_client",
+            "scopes": ["chatgpt.tokens.use.direct"],
+            "access_token": "eyJhbGciOiJSUzI1NiJ9.SECRET_ACCESS_PAYLOAD.SIGNATURE_PART",
+            "refresh_token": "rt_SECRET_REFRESH_TOKEN_999",
+            "id_token": "eyJhbGciOiJSUzI1NiJ9.SECRET_ID_PAYLOAD.SIG",
+            "email": "private-owner@secret.example",
+            "expires_at": 4102444800,
+        }))
+        credentials.chmod(0o600)
+        return credentials
+
+    def test_completed_chatgpt_analysis_records_measured_usage_and_task_drilldown(self):
+        credentials = self._fixture_credentials()
+        self.request("/capture", data={
+            "url": "https://example.com/telemetry-notes",
+            "note": "TOP_SECRET_OWNER_NOTE_DO_NOT_LEAK",
+        })
+        events = _sse_envelope(
+            {"type": "response.output_text.delta", "delta": json.dumps(ANALYSIS_FIXTURE)},
+            {
+                "type": "response.completed",
+                "response": {
+                    "id": "resp_measured_001",
+                    "status": "completed",
+                    "model": "gpt-6.2-sol",
+                    "usage": {
+                        "input_tokens": 1250,
+                        "output_tokens": 340,
+                        "total_tokens": 1590,
+                        "input_tokens_details": {"cached_tokens": 200},
+                        "output_tokens_details": {"reasoning_tokens": 90},
+                    },
+                },
+            },
+        )
+        headers = {
+            "x-request-id": "req_safe_001",
+            "x-ratelimit-remaining-requests": "49",
+        }
+        now = datetime(2026, 12, 11, 14, 30, 0, tzinfo=timezone.utc)
+        analyzer = partial(chatgpt_analysis, credentials=credentials, model="gpt-6.2-sol")
+        with patch("holocron.worker.datetime") as clock, patch(
+            "holocron.worker.urllib.request.urlopen",
+            return_value=_FakeHTTPResponse(events, headers),
+        ):
+            clock.now.return_value = now
+            self.assertEqual(
+                process_next(self.database, lambda _: SOURCE_FIXTURE, analyzer, model="gpt-6.2-sol"),
+                "proposed",
+            )
+
+        self.stop_server()
+        self.start_server()
+
+        status, page, _ = self.request("/processing")
+        self.assertEqual(status, 200)
+        self.assertIn("Processing &amp; usage", page)
+        self.assertIn("source_analysis", page)
+        self.assertIn("chatgpt", page)
+        self.assertIn("gpt-6.2-sol", page)
+        self.assertIn("ChatGPT plan", page)
+        self.assertIn("1,250", page)
+        self.assertIn("340", page)
+        self.assertIn("1,590", page)
+        self.assertIn("Provider-reported", page)
+        self.assertIn("tokens", page)
+        self.assertIn('href="/items/1"', page)
+        self.assertIn('href="/processing/attempts/1"', page)
+        self.assertNotIn("TOP_SECRET_OWNER_NOTE_DO_NOT_LEAK", page)
+        self.assertNotIn("SECRET_ACCESS_PAYLOAD", page)
+        self.assertNotIn("SECRET_REFRESH_TOKEN_999", page)
+        self.assertNotIn("private-owner@secret.example", page)
+
+        detail_status, detail, _ = self.request("/processing/attempts/1")
+        self.assertEqual(detail_status, 200)
+        self.assertIn("source_analysis", detail)
+        self.assertIn("proposed", detail)
+        self.assertIn("chatgpt", detail)
+        self.assertIn("gpt-6.2-sol", detail)
+        self.assertIn("2026-12-11T14:30:00+00:00", detail)
+        self.assertIn("1,250", detail)
+        self.assertIn("340", detail)
+        self.assertIn("1,590", detail)
+        self.assertIn("200", detail)
+        self.assertIn("90", detail)
+        self.assertIn("resp_measured_001", detail)
+        self.assertIn("Included in plan", detail)
+        self.assertIn('href="/items/1"', detail)
+        self.assertIn('href="/sources/1"', detail)
+        self.assertNotIn("TOP_SECRET_OWNER_NOTE_DO_NOT_LEAK", detail)
+        self.assertNotIn("SECRET_ACCESS_PAYLOAD", detail)
+
+    def test_current_work_queued_age_waiting_reasons_and_acquired_state(self):
+        credentials = self._fixture_credentials()
+        self.request("/capture", data={"url": "https://example.com/active-item"})
+        self.request("/capture", data={"url": "https://example.com/queued-item"})
+        self.request("/capture", data={"url": "https://example.com/acquired-item"})
+        with connect(self.database) as connection:
+            connection.execute("UPDATE jobs SET created_at = ? WHERE item_id = 1", ("2026-12-11T10:00:00+00:00",))
+            connection.execute("UPDATE jobs SET created_at = ? WHERE item_id = 2", ("2026-12-11T12:00:00+00:00",))
+            connection.execute("UPDATE jobs SET created_at = ?, attempts = 1 WHERE item_id = 3", ("2026-12-11T13:00:00+00:00",))
+            connection.execute("UPDATE source_items SET status = 'waiting_for_inference' WHERE id = 3")
+            from holocron import activity
+            activity.record_attempt(
+                connection,
+                task_type="source_acquisition",
+                stage="prepare",
+                status="acquired",
+                started_at="2026-12-11T13:05:00+00:00",
+                ended_at="2026-12-11T13:05:04+00:00",
+                job_id=3,
+                item_id=3,
+                provider=None,
+                model=None,
+                billing_mode="local_no_inference",
+                outcome="Source acquired; waiting for inference.",
+                observation={"usage_origin": "not_applicable", "usage_note": "Acquisition only; no inference."},
+            )
+
+        entered = threading.Event()
+        release = threading.Event()
+        now = datetime(2026, 12, 11, 14, 30, 0, tzinfo=timezone.utc)
+
+        def blocking_analyzer(payload):
+            entered.set()
+            release.wait(timeout=5)
+            return ANALYSIS_FIXTURE
+
+        worker_result = []
+
+        def run_worker():
+            with patch("holocron.worker.datetime") as wclock:
+                wclock.now.return_value = now
+                worker_result.append(
+                    process_next(
+                        self.database,
+                        lambda _: SOURCE_FIXTURE,
+                        blocking_analyzer,
+                        model="gpt-6.2-sol",
+                        provider="chatgpt",
+                        billing_mode="chatgpt_plan",
+                    )
+                )
+
+        thread = threading.Thread(target=run_worker, daemon=True)
+        thread.start()
+        try:
+            self.assertTrue(entered.wait(timeout=3), "worker did not enter inference")
+            with patch("holocron.activity.datetime") as aclock:
+                aclock.now.return_value = now
+                status, page, _ = self.request("/processing")
+                backlog_status, backlog_page, _ = self.request("/backlog")
+            self.assertEqual(status, 200)
+            self.assertEqual(backlog_status, 200)
+            self.assertIn('href="/backlog" aria-current="page"', backlog_page)
+            self.assertIn("1 running", page)
+            self.assertIn("Running: <strong>source_analysis</strong> (inference)", page)
+            self.assertIn("age 2h 30m", page)
+            self.assertIn("Source acquired; waiting for inference", page)
+            self.assertIn("source_acquisition", page)
+            self.assertIn("No inference", page)
+            self.assertIn('action="/jobs/2/priority"', page)
+            self.assertIn('action="/jobs/2/retry"', page)
+        finally:
+            release.set()
+            thread.join(timeout=5)
+        self.assertEqual(worker_result, ["proposed"])
+
+        # SIWC usage limit without Retry-After requires owner action without inventing a reset time.
+        siwc_events = _sse_envelope({
+            "type": "response.failed",
+            "response": {
+                "id": "resp_siwc_limit_001",
+                "status": "failed",
+                "error": {"code": "subscription_sharing_usage_limit_exceeded"},
+            },
+        })
+        analyzer = partial(chatgpt_analysis, credentials=credentials, model="gpt-6.2-sol")
+        with patch("holocron.worker.urllib.request.urlopen", return_value=_FakeHTTPResponse(siwc_events)):
+            with self.assertRaises(RuntimeError):
+                process_next(self.database, lambda _: SOURCE_FIXTURE, analyzer, model="gpt-6.2-sol")
+
+        status, page, _ = self.request("/processing")
+        self.assertEqual(status, 200)
+        self.assertIn("Provider pause:", page)
+        self.assertIn("subscription_sharing_usage_limit_exceeded", page)
+        self.assertIn("ChatGPT Settings", page)
+        self.assertIn("owner retry required", page)
+
+
+if __name__ == "__main__":
+    unittest.main()
