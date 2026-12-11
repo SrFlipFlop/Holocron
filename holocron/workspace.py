@@ -128,7 +128,7 @@ def _topic_cards(proposals, pages, overview=False):
 
 def _page_cards(pages):
     if not pages:
-        return ('<div class="empty"><h3>Your library starts with a review.</h3>'
+        return ('<div class="empty"><h3>No published knowledge pages yet.</h3>'
                 '<p>Accept or correct a source-backed proposal to create a knowledge page.</p>'
                 '<a href="/review">Review proposals →</a></div>')
     body = '<div class="library-grid">'
@@ -237,7 +237,7 @@ def render(connection, path):
             if not query or any(query.casefold() in text.casefold() for text in searchable):
                 source_results.append(item)
         results = '<h2>Source library</h2><p>Retained sources and explanations; no page publication required.</p>' + _source_list(source_results) + '<h2>Knowledge pages</h2>' + results
-        return 'Knowledge library', ('<p class="eyebrow">REVIEWED KNOWLEDGE</p><h1>Your library</h1>'
+        return 'Knowledge library', ('<p class="eyebrow">SOURCES AND REVIEWED KNOWLEDGE</p><h1>Your library</h1>'
                                      '<p class="lead">Sources, retained explanations and reviewed knowledge, organized by topic.</p>'
                                      + search + results)
     title = 'Knowledge map' if location.path == '/' else 'Source inbox'
