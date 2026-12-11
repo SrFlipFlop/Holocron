@@ -87,13 +87,6 @@ class MVPAppTests(unittest.TestCase):
                 proposed.set()
             return outcome
 
-        # Automatic acquisition runs independently of the injected inference runner.
-        # Substitute its external source response too, keeping the real worker path.
-        from unittest.mock import patch
-        source_response = patch('holocron.worker._read_public', side_effect=lambda url, *_a, **_kw:
-            'User-agent: *\nAllow: /\n' if url.endswith('/robots.txt') else
-            '<title>Retaining evidence</title><p>' + 'Source records retain evidence. ' * 4 + '</p>')
-        source_response.start()
         supervisor = Supervisor(self.database, self.credentials, interval=0.2, analyzer=run_analysis, pollers=[])
         supervisor.start()
         try:
@@ -112,7 +105,6 @@ class MVPAppTests(unittest.TestCase):
             self.assertIn('Durable knowledge', self.request('/topics?name=Durable+knowledge')[1])
         finally:
             supervisor.stop()
-            source_response.stop()
         self.stop()
         self.start()
         status, body = self.request('/pages/1')
