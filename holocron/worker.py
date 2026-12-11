@@ -75,7 +75,7 @@ class _Text(html.parser.HTMLParser):
         self.abstract_meta = ""
 
     def handle_starttag(self, tag, attrs):
-        if tag == "blockquote" and "abstract" in dict(attrs).get("class", "").split():
+        if tag == "blockquote" and "abstract" in (dict(attrs).get("class") or "").split():
             self.in_abstract = True
         if tag == "meta":
             fields = dict(attrs)

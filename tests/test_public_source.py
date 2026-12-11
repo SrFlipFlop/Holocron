@@ -61,6 +61,11 @@ class PublicSourceSizeTest(unittest.TestCase):
             with self.subTest(url=url), self.assertRaisesRegex(ValueError, "configured size limit"):
                 self.fetch(url, b"x" * 512_001)
 
+    def test_boolean_class_attribute_does_not_block_readable_article(self):
+        source = self.fetch("https://publisher.example/article", b'<title>Readable</title><blockquote class>' + b'Retained evidence. ' * 10 + b'</blockquote>')
+        self.assertIn('Retained evidence.', source['text'])
+        self.assertEqual(source['coverage'], 'full')
+
     def test_generic_source_still_accepts_512000_bytes(self):
         source = self.fetch("https://publisher.example/article", b"<p>" + b"x" * 511_993 + b"</p>")
         self.assertEqual(source["text"], "x" * 40_000)
