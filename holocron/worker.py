@@ -317,6 +317,20 @@ def chatgpt_analysis(payload, credentials, model):
             raise exc
         raw_output = "".join(chunks)
         parsed = json.loads(raw_output)
+        if not isinstance(parsed, dict):
+            raise ValueError("Model result must be an object.")
+        if last_observation and last_observation.get("usage_origin") == "provider_reported":
+            return activity.ProviderResult(parsed, provider_observation=last_observation)
+        est = activity.local_estimate_observation(
+            payload,
+            raw_output,
+            provider="chatgpt",
+            model=(last_observation or {}).get("model") or model,
+            billing_mode="chatgpt_plan",
+            provider_event_id=(last_observation or {}).get("provider_event_id"),
+            rate_limit_note=(last_observation or {}).get("rate_limit_note"),
+        )
+        return activity.ProviderResult(parsed, provider_observation=est)
     except urllib.error.HTTPError as exc:
         code = _extract_http_error_code(exc)
         _attach_observation(exc, {
@@ -346,18 +360,6 @@ def chatgpt_analysis(payload, credentials, model):
         )
         _attach_observation(exc, fallback_obs)
         raise
-    if last_observation and last_observation.get("usage_origin") == "provider_reported":
-        return activity.ProviderResult(parsed, provider_observation=last_observation)
-    est = activity.local_estimate_observation(
-        payload,
-        raw_output,
-        provider="chatgpt",
-        model=(last_observation or {}).get("model") or model,
-        billing_mode="chatgpt_plan",
-        provider_event_id=(last_observation or {}).get("provider_event_id"),
-        rate_limit_note=(last_observation or {}).get("rate_limit_note"),
-    )
-    return activity.ProviderResult(parsed, provider_observation=est)
 
 
 def _validate(result, passage_count):

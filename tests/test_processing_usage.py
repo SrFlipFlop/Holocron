@@ -790,6 +790,74 @@ class ProcessingUsageAcceptanceTest(unittest.TestCase):
         self.assertIn("25", d2)
         self.assertIn("125", d2)
 
+    def test_observed_usage_survives_invalid_json_result_shape(self):
+        credentials = self._fixture_credentials()
+        self.request("/capture", data={
+            "url": "https://example.com/null-result-shape",
+            "note": "PRIVATE_SHAPE_NOTE_DO_NOT_LEAK",
+        })
+        self.request("/capture", data={"url": "https://example.com/list-result-shape"})
+        analyzer = partial(chatgpt_analysis, credentials=credentials, model="gpt-6.2-sol")
+
+        null_events = _sse_envelope(
+            {"type": "response.output_text.delta", "delta": "null"},
+            {
+                "type": "response.completed",
+                "response": {
+                    "id": "resp_shape_null",
+                    "status": "completed",
+                    "model": "gpt-6.2-sol",
+                    "usage": {"input_tokens": 42, "output_tokens": 7, "total_tokens": 49},
+                },
+            },
+        )
+        list_events = _sse_envelope(
+            {"type": "response.output_text.delta", "delta": "[1, 2]"},
+            {
+                "type": "response.completed",
+                "response": {
+                    "id": "resp_shape_list",
+                    "status": "completed",
+                    "model": "gpt-6.2-sol",
+                    "usage": {"input_tokens": 58, "output_tokens": 13, "total_tokens": 71},
+                },
+            },
+        )
+
+        with patch("holocron.worker.urllib.request.urlopen", return_value=_FakeHTTPResponse(null_events)):
+            with self.assertRaisesRegex(ValueError, "Model result must be an object"):
+                process_next(self.database, lambda _: SOURCE_FIXTURE, analyzer, model="gpt-6.2-sol")
+
+        with patch("holocron.worker.urllib.request.urlopen", return_value=_FakeHTTPResponse(list_events)):
+            with self.assertRaisesRegex(ValueError, "Model result must be an object"):
+                process_next(self.database, lambda _: SOURCE_FIXTURE, analyzer, model="gpt-6.2-sol")
+
+        self.stop_server()
+        self.start_server()
+
+        status, page, _ = self.request("/processing")
+        self.assertEqual(status, 200)
+        self.assertIn("100 in / 20 out (120 total tokens; 2 measured)", page)
+        self.assertIn("Model result must be an object.", page)
+        self.assertNotIn("PRIVATE_SHAPE_NOTE_DO_NOT_LEAK", page)
+
+        _, d1, _ = self.request("/processing/attempts/1")
+        self.assertIn("Provider-reported", d1)
+        self.assertIn("resp_shape_null", d1)
+        self.assertIn("42", d1)
+        self.assertIn("7", d1)
+        self.assertIn("49", d1)
+        self.assertIn("retry_at", d1)
+        self.assertIn("Model result must be an object.", d1)
+        self.assertNotIn("PRIVATE_SHAPE_NOTE_DO_NOT_LEAK", d1)
+
+        _, d2, _ = self.request("/processing/attempts/2")
+        self.assertIn("Provider-reported", d2)
+        self.assertIn("resp_shape_list", d2)
+        self.assertIn("58", d2)
+        self.assertIn("13", d2)
+        self.assertIn("71", d2)
+
     def test_mixed_partial_aggregates_label_incomplete_quantity_coverage(self):
         from holocron import activity
 
