@@ -318,10 +318,11 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                     # to older content is a new revision with its own analysis and review.
                     revision = hashlib.sha256(f"{fingerprint}:{latest[0]}".encode()).hexdigest() if latest else fingerprint
                     version_id = connection.execute("INSERT INTO source_versions "
-                        "(item_id,title,publisher,published_at,observed_at,fingerprint,extraction_version,content_fingerprint) "
-                        "VALUES (?,?,?,?,?,?,?,?)",
+                        "(item_id,title,publisher,published_at,observed_at,fingerprint,extraction_version,content_fingerprint,coverage) "
+                        "VALUES (?,?,?,?,?,?,?,?,?)",
                         (item_id, source["title"], source["publisher"], source.get("published_at"), now,
-                         revision, source.get("extraction_version", "html-v1"), fingerprint)).lastrowid
+                         revision, source.get("extraction_version", "html-v1"), fingerprint,
+                         source.get("coverage", "abstract-only" if source.get("extraction_version") == "arxiv-abstract-v1" else "excerpt"))).lastrowid
                 for ordinal, passage in enumerate(passages, 1):
                     connection.execute("INSERT OR IGNORE INTO passages (version_id, ordinal, text) VALUES (?, ?, ?)",
                                        (version_id, ordinal, passage))

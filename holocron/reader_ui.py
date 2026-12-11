@@ -62,6 +62,13 @@ def _reader(connection, item_id, analysis_id=None):
     body += f'<p><a href="{esc(item[0])}">Read original source ↗</a></p>'
     if analysis_id:
         body += f'<p><a href="/items/{item_id}">Current source item and capture history</a></p>'
+    if version:
+        coverage = connection.execute('SELECT coverage FROM source_versions WHERE id=?', (version[0],)).fetchone()[0]
+        body += f'<p class="hr-notice">Coverage: {esc(coverage)}. Explanations apply only to retained material; partial evidence is not a complete-paper analysis.</p>'
+        body += '<details open><summary>Retained readable content</summary>'
+        for pid, text in connection.execute('SELECT id,text FROM passages WHERE version_id=? ORDER BY ordinal', (version[0],)):
+            body += f'<p id="retained-passage-{pid}">{esc(text)} <a href="/sources/{version[0]}#passage-{pid}">Exact passage</a></p>'
+        body += '</details>'
     body += _analysis(connection, aid, version[0]) if aid else '<div class="hr-notice"><h2>Waiting for analysis</h2><p>No summary or takeaways have been generated for this retained item.</p></div>'
     if not aid and urlsplit(item[0]).hostname in ('lnkd.in', 'linkedin.com', 'www.linkedin.com'):
         body += ('<p class="hr-notice">This LinkedIn link is saved. Automatic analysis currently requires a direct public article URL; '

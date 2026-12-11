@@ -214,14 +214,26 @@ def render(connection, path):
             if not query or any(query.casefold() in text.casefold() for text in searchable):
                 selected.append(page_record)
         search = ('<form method="get" action="/library" class="library-search">'
-                  '<label for="library-query">Topic, source title, claim, or personal note</label>'
+                  '<label for="library-query">Topic, source title, retained explanation, claim, or personal note</label>'
                   f'<input id="library-query" type="search" name="q" value="{_esc(query)}">'
-                  '<button type="submit">Find pages</button></form>')
+                  '<button type="submit">Search library</button></form>')
         results = (_page_cards(selected) if selected or not query else
                    '<div class="empty"><h3>No matching knowledge pages.</h3>'
                    '<p>No published pages found. Try a topic, source title, or words from a personal note.</p><a href="/library">Show all pages</a></div>')
+        source_results = []
+        for item in items:
+            explanations = connection.execute(
+                'SELECT v.title,a.brief_summary,a.detailed_summary FROM source_versions v '
+                'LEFT JOIN analyses a ON a.version_id=v.id WHERE v.item_id=?', (item['id'],)).fetchall()
+            takeaways = connection.execute(
+                'SELECT t.text FROM takeaways t JOIN analyses a ON a.id=t.analysis_id '
+                'JOIN source_versions v ON v.id=a.version_id WHERE v.item_id=?', (item['id'],)).fetchall()
+            searchable = [item['title']] + [text for row in explanations for text in row if text] + [t[0] for t in takeaways]
+            if not query or any(query.casefold() in text.casefold() for text in searchable):
+                source_results.append(item)
+        results = '<h2>Source library</h2><p>Retained sources and explanations; no page publication required.</p>' + _source_list(source_results) + '<h2>Knowledge pages</h2>' + results
         return 'Knowledge library', ('<p class="eyebrow">REVIEWED KNOWLEDGE</p><h1>Your library</h1>'
-                                     '<p class="lead">Knowledge pages you can return to, organized by topic.</p>'
+                                     '<p class="lead">Sources, retained explanations and reviewed knowledge, organized by topic.</p>'
                                      + search + results)
     title = 'Knowledge map' if location.path == '/' else 'Source inbox'
     heading = 'Your knowledge map' if location.path == '/' else 'Your reading queue'
