@@ -310,9 +310,18 @@ def start_attempt(
     if job_id is not None:
         connection.execute(
             "UPDATE processing_attempts SET status = 'interrupted', ended_at = ?, "
-            "usage_origin = CASE WHEN usage_origin = 'provider_reported' THEN usage_origin ELSE 'unavailable' END, "
-            "outcome = COALESCE(outcome, 'Interrupted before completion (lease expired or restart); consumption unknown.'), "
-            "usage_note = CASE WHEN usage_origin = 'provider_reported' THEN usage_note "
+            "usage_origin = CASE "
+            "WHEN usage_origin = 'provider_reported' THEN 'provider_reported' "
+            "WHEN usage_origin = 'not_applicable' OR stage = 'prepare' THEN 'not_applicable' "
+            "ELSE 'unavailable' END, "
+            "outcome = COALESCE(outcome, CASE "
+            "WHEN usage_origin = 'not_applicable' OR stage = 'prepare' "
+            "THEN 'Interrupted during local preparation before inference (lease expired or restart); no inference call made.' "
+            "ELSE 'Interrupted before completion (lease expired or restart); consumption unknown.' END), "
+            "usage_note = CASE "
+            "WHEN usage_origin = 'provider_reported' THEN usage_note "
+            "WHEN usage_origin = 'not_applicable' OR stage = 'prepare' "
+            "THEN 'Interrupted during local preparation before any inference call; no model usage.' "
             "ELSE 'Interrupted before provider reported usage; consumption unknown.' END "
             "WHERE job_id = ? AND status = 'running'",
             (now, job_id),
@@ -647,8 +656,22 @@ def _effective_status(attempt, job_map, now_iso):
     return status
 
 
+def _is_local_no_inference(attempt):
+    return attempt["usage_origin"] == "not_applicable" or attempt["stage"] == "prepare"
+
+
+def _default_interrupted_outcome(attempt):
+    if attempt["effective_usage_origin"] == "not_applicable":
+        return "Interrupted during local preparation before inference; no inference call made."
+    return "Interrupted before completion; consumption unknown."
+
+
 def _usage_summary_text(attempt, effective_status):
-    origin = attempt["usage_origin"]
+    origin = attempt.get("effective_usage_origin") or attempt["usage_origin"]
+    if origin == "not_applicable":
+        if effective_status == "interrupted":
+            return "No inference (interrupted during local preparation)"
+        return "No inference (local step)"
     if effective_status == "interrupted" and origin != "provider_reported":
         return "Unavailable (unknown — interrupted before completion)"
     if origin == "provider_reported":
@@ -669,8 +692,6 @@ def _usage_summary_text(attempt, effective_status):
         if attempt["estimate_output_quantity"] is not None:
             parts.append(f"~{_fmt_int(attempt['estimate_output_quantity'])} out")
         return f"Local estimate (unmeasured): {' / '.join(parts)} {unit}"
-    if origin == "not_applicable":
-        return "No inference (local step)"
     return "Unavailable (unknown)"
 
 
@@ -888,11 +909,14 @@ def _load_attempts(connection, job_map, now_iso):
             "source_label": row[30],
         }
         item["effective_status"] = _effective_status(item, job_map, now_iso)
-        item["effective_usage_origin"] = (
-            "unavailable"
-            if item["effective_status"] == "interrupted" and item["usage_origin"] != "provider_reported"
-            else item["usage_origin"]
-        )
+        if item["usage_origin"] == "provider_reported":
+            item["effective_usage_origin"] = "provider_reported"
+        elif _is_local_no_inference(item):
+            item["effective_usage_origin"] = "not_applicable"
+        elif item["effective_status"] == "interrupted":
+            item["effective_usage_origin"] = "unavailable"
+        else:
+            item["effective_usage_origin"] = item["usage_origin"]
         attempts.append(item)
     return attempts
 
@@ -966,7 +990,7 @@ def _render_attempt_detail(connection, attempt_id, *, now=None):
         + f'<dt>Next eligible / reset</dt><dd>{_esc(attempt["retry_at"] or "None recorded")}</dd>'
         + f'<dt>Rate-limit signal</dt><dd>{_esc(attempt["rate_limit_note"] or "Not reported")}</dd>'
         + f'<dt>Usage provenance note</dt><dd>{_esc(attempt["usage_note"] or "None")}</dd>'
-        + f'<dt>Attempt outcome</dt><dd>{_esc(attempt["outcome"] or ("Interrupted before completion; consumption unknown." if eff_status == "interrupted" else "No outcome recorded"))}</dd>'
+        + f'<dt>Attempt outcome</dt><dd>{_esc(attempt["outcome"] or (_default_interrupted_outcome(attempt) if eff_status == "interrupted" else "No outcome recorded"))}</dd>'
         + "</dl></div></section>"
     )
     return f"Attempt #{attempt['id']}", body
@@ -1200,7 +1224,7 @@ def render(connection, path, *, now=None):
                 "fixture": "Fixture",
             }.get(attempt["billing_mode"], attempt["billing_mode"])
             outcome_text = attempt["outcome"] or (
-                "Interrupted before completion; consumption unknown."
+                _default_interrupted_outcome(attempt)
                 if eff_status == "interrupted"
                 else "In progress" if eff_status == "running" else "Completed"
             )

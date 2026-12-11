@@ -1089,6 +1089,130 @@ class ProcessingUsageAcceptanceTest(unittest.TestCase):
                 "proposed",
             )
 
+    def test_interrupted_acquisition_keeps_no_inference_while_interrupted_inference_is_unknown(self):
+        credentials = self._fixture_credentials()
+        self.request("/capture", data={"url": "https://example.com/interrupted-acq"})
+        t0 = datetime(2026, 12, 11, 10, 0, 0, tzinfo=timezone.utc)
+        t1 = t0 + timedelta(minutes=6)
+        t2 = t1 + timedelta(minutes=6)
+
+        def crash_fetch(_):
+            raise KeyboardInterrupt("simulated crash during local fetch")
+
+        # Part A: local acquire_only interrupted during fetch -> never entered inference.
+        with patch("holocron.worker.datetime") as wclock:
+            wclock.now.return_value = t0
+            with self.assertRaises(KeyboardInterrupt):
+                process_next(self.database, crash_fetch, acquire_only=True)
+
+        self.stop_server()
+        self.start_server()
+
+        # Before reclaim (lease expired at +6m): displays interrupted + No inference, NOT unknown model usage.
+        with patch("holocron.activity.datetime") as aclock:
+            aclock.now.return_value = t1
+            status, page_before, _ = self.request("/processing")
+            _, detail_before, _ = self.request("/processing/attempts/1")
+        self.assertEqual(status, 200)
+        self.assertIn("interrupted", page_before)
+        self.assertIn("No inference (interrupted during local preparation)", page_before)
+        self.assertNotIn("Unavailable (unknown", page_before)
+        self.assertIn("<td><strong>source_acquisition</strong></td><td>1</td><td>No inference</td><td>None</td><td>0</td>", page_before)
+        self.assertIn("No model inference performed", detail_before)
+        self.assertIn("no inference call made", detail_before.lower())
+
+        # Reclaim expired acquisition lease -> attempt #1 stays not_applicable durably.
+        with patch("holocron.worker.datetime") as wclock:
+            wclock.now.return_value = t1
+            self.assertEqual(
+                process_next(self.database, lambda _: SOURCE_FIXTURE, acquire_only=True),
+                "acquired",
+            )
+
+        self.stop_server()
+        self.start_server()
+
+        with connect(self.database) as connection:
+            acq_row = connection.execute(
+                "SELECT task_type, stage, status, usage_origin, usage_note FROM processing_attempts WHERE id = 1"
+            ).fetchone()
+        self.assertEqual(acq_row[:4], ("source_acquisition", "prepare", "interrupted", "not_applicable"))
+        self.assertNotIn("provider reported usage", acq_row[4].lower())
+
+        # Part B: genuine inference interrupted mid-call -> explicitly unknown before & after reclaim.
+        def crash_inference(_):
+            raise KeyboardInterrupt("simulated crash during model inference")
+
+        with patch("holocron.worker.datetime") as wclock:
+            wclock.now.return_value = t1
+            with self.assertRaises(KeyboardInterrupt):
+                process_next(
+                    self.database,
+                    lambda _: SOURCE_FIXTURE,
+                    crash_inference,
+                    model="gpt-6.2-sol",
+                    provider="chatgpt",
+                    billing_mode="chatgpt_plan",
+                )
+
+        self.stop_server()
+        self.start_server()
+
+        with patch("holocron.activity.datetime") as aclock:
+            aclock.now.return_value = t2
+            _, page_inf_before, _ = self.request("/processing")
+            _, detail_inf_before, _ = self.request("/processing/attempts/3")
+        self.assertIn("Unavailable (unknown — interrupted before completion)", page_inf_before)
+        self.assertIn("<td><strong>source_analysis</strong></td><td>1</td><td>Unavailable</td><td>None</td><td>1</td>", page_inf_before)
+        self.assertIn("Unavailable (unknown", detail_inf_before)
+
+        ok_events = _sse_envelope(
+            {"type": "response.output_text.delta", "delta": json.dumps(ANALYSIS_FIXTURE)},
+            {
+                "type": "response.completed",
+                "response": {
+                    "id": "resp_after_inf_crash",
+                    "status": "completed",
+                    "model": "gpt-6.2-sol",
+                    "usage": {"input_tokens": 300, "output_tokens": 100, "total_tokens": 400},
+                },
+            },
+        )
+        analyzer = partial(chatgpt_analysis, credentials=credentials, model="gpt-6.2-sol")
+        with patch("holocron.worker.datetime") as wclock, patch(
+            "holocron.worker.urllib.request.urlopen",
+            return_value=_FakeHTTPResponse(ok_events),
+        ):
+            wclock.now.return_value = t2
+            self.assertEqual(
+                process_next(self.database, lambda _: SOURCE_FIXTURE, analyzer, model="gpt-6.2-sol"),
+                "proposed",
+            )
+
+        self.stop_server()
+        self.start_server()
+
+        with connect(self.database) as connection:
+            rows = connection.execute(
+                "SELECT id, task_type, stage, status, usage_origin FROM processing_attempts ORDER BY id"
+            ).fetchall()
+        self.assertEqual(
+            rows,
+            [
+                (1, "source_acquisition", "prepare", "interrupted", "not_applicable"),
+                (2, "source_acquisition", "prepare", "acquired", "not_applicable"),
+                (3, "source_analysis", "inference", "interrupted", "unavailable"),
+                (4, "source_analysis", "inference", "proposed", "provider_reported"),
+            ],
+        )
+
+        _, page_final, _ = self.request("/processing")
+        self.assertIn("<td><strong>source_acquisition</strong></td><td>2</td><td>No inference</td><td>None</td><td>0</td>", page_final)
+        self.assertIn(
+            "<td><strong>source_analysis</strong></td><td>2</td><td>300 in / 100 out (400 total tokens; 1 measured)</td><td>None</td><td>1</td>",
+            page_final,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
