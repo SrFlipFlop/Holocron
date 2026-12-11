@@ -31,6 +31,18 @@ class PublicSourceSizeTest(unittest.TestCase):
         source = self.fetch("https://arxiv.org/html/2612.02442v1", article)
         self.assertEqual(source["title"], "Paper")
         self.assertEqual(source["text"], "Evidence. " * 4000)
+        self.assertEqual(source["coverage"], "truncated")
+
+    def test_full_article_and_arxiv_abstract_have_explicit_coverage(self):
+        article = self.fetch("https://publisher.example/article", b"<title>Article</title><p>" + b"Evidence. " * 12 + b"</p>")
+        self.assertEqual(article["coverage"], "full")
+        abstract = self.fetch("https://arxiv.org/abs/2612.02442v1",
+            b'<title>Paper</title><meta name="citation_title" content="The paper">'
+            b'<meta name="citation_abstract" content="' + b'Abstract evidence. ' * 10 + b'">'
+            b'<p>Navigation and submission footer are not paper evidence.</p>')
+        self.assertEqual(abstract["coverage"], "abstract-only")
+        self.assertEqual(abstract["title"], "The paper")
+        self.assertNotIn("Navigation", abstract["text"])
 
     def test_arxiv_paper_html_rejects_more_than_four_mebibytes(self):
         with self.assertRaisesRegex(ValueError, "configured size limit"):
