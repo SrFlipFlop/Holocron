@@ -44,3 +44,16 @@ All six have native parent links to spec #15, verified blocking dependencies and
 ## Next-session checkpoint
 
 Verified 2026-12-11: PR #11 merged into main at `a630e3efcdfb62e58b4c925317f2d0252bbd0ba5`; old spec #1 and issues #2–#10/#12–#14 closed. Spec #15 and child issues #16–#21 remain open. The product realignment documents are pushed on `docs/ingestion-spec` and still need integration into main/the new spec integration branch before implementation; do not revert to the old mandatory-review-first product scope. Start #15 with #16 and #19 as the independent frontier. Use Codex and official Antigravity, one worktree per issue, and peer review per the shared workflow. Keep the pinned serving worktree and owner database intact; no new live trial is authorized by starting implementation. #21 retains its bounded owner-authorized acceptance gate.
+
+## Spec #15 implementation in progress
+
+Planning documents integrated into `spec-15-integration` at `9a0e696` from current main (`a630e3e`) and `docs/ingestion-spec` (`8aeaaea`). Draft PR [#22](https://github.com/SrFlipFlop/Holocron/pull/22) tracks the complete spec. Codex coordinates; initial independent assignments:
+
+| Issue | Tool | Branch | Worktree | Next action |
+| --- | --- | --- | --- | --- |
+| #16 | Fresh Codex implementer | `issue-16-source-library` | `/tmp/holocron-spec15-issue16` | Implement at confirmed HTTP/browser + worker boundary, then Agy review. |
+| #19 | Official Agy, Gemini 4 Neon High | `issue-19-processing-usage` | `/tmp/holocron-spec15-issue19` | Implement usage/history with credit overages disabled, then fresh Codex review. |
+
+Both issue branches start at `9a0e696`. Context snapshots and Agy brief/log are in `/tmp/holocron-spec15-context`; GitHub and committed spec remain authoritative. Temporary paths may be recreated from saved branches. The first Agy invocation was incomplete because a headless `read_file` permission was denied; retry uses documented `action(target)` syntax with scoped paths. No implementation is yet merged at this checkpoint.
+
+After #16 merges, dispatch #17; after #19 merges, dispatch #20; #18 follows #17. Use fresh implementer contexts, separate issue worktrees, peer review and one merger at a time. #21 remains blocked on completed deterministic acceptance plus owner-selected material, explicit bounded live-call authorization and owner quality feedback. Keep PR #22 draft until that gate and final review complete. The serving worktree and owner database are untouched.
