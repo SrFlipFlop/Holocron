@@ -79,6 +79,57 @@ class ReaderFlowTest(unittest.TestCase):
         self.assertIn('href="/pages/1">Published page', reviewed)
         self.assertIn('id="passage-1"', self.read('/sources/1'))
 
+    def test_final_corrected_review_uses_reviewed_topic_and_recorded_findings(self):
+        self.request('/capture', data={'url': 'https://example.com/first'})
+        self.analyze()
+        self.request('/proposals/1/review', data={'decision': 'correct', 'topic': 'Evidence planning',
+                     'claim_0': 'Corrected retained wording.', 'body': 'My recorded owner contribution.',
+                     'acknowledge': 'yes'})
+        self.request('/capture', data={'url': 'https://example.com/later'})
+        self.analyze('Later planning paper', 'Unrelated original-topic evidence.')
+        self.request('/proposals/2/review', data={'decision': 'accept', 'acknowledge': 'yes'})
+        self.stop_server()
+        self.start_server()
+        status, document, _ = self.request('/proposals/1')
+        self.assertEqual(status, 200)
+        self.assertIn('<title>Review: Evidence planning', document)
+        self.assertIn('<h2>Evidence planning</h2>', document)
+        self.assertIn('Original proposed topic: Planning', document)
+        self.assertNotIn('Page changed since proposal', document)
+        self.assertNotIn('Unrelated original-topic evidence.', document)
+        self.assertIn('Corrected retained wording.', document)
+        self.assertIn('My recorded owner contribution.', document)
+        self.assertIn('href="/pages/1">Published page', document)
+        queue = self.request('/review')[1]
+        self.assertIn('href="/proposals/1">Evidence planning</a>', queue)
+        page = self.request('/pages/1')[1]
+        self.assertIn('Corrected retained wording.', page)
+        self.assertIn('My recorded owner contribution.', page)
+        # Correcting another proposal into the existing destination records its
+        # changed-base finding at decision time; read it back without recomputing.
+        self.request('/capture', data={'url': 'https://example.com/third'})
+        self.analyze('Third planning paper')
+        self.request('/proposals/3/review', data={'decision': 'correct', 'topic': 'Evidence planning',
+                     'body': '', 'acknowledge': 'yes'})
+        final = self.request('/proposals/3')[1]
+        self.assertIn('Page changed since proposal: prior versions and human edits will be retained.', final)
+        self.assertNotIn('Page changed since proposal: inspect current evidence', final)
+        self.assertIn('href="/pages/1">Published page', final)
+
+    def test_pending_and_deferred_reviews_still_notice_later_owner_changes(self):
+        for number in range(1, 4):
+            self.request('/capture', data={'url': f'https://example.com/change-{number}'})
+            self.analyze(f'Planning source {number}')
+        self.request('/proposals/2/review', data={'decision': 'defer'})
+        self.request('/proposals/3/review', data={'decision': 'correct',
+                     'body': 'Protected owner revision.', 'acknowledge': 'yes'})
+        for pid in (1, 2):
+            document = self.request(f'/proposals/{pid}')[1]
+            self.assertIn('Page changed since proposal: inspect current evidence and protected human edits', document)
+            self.assertIn('Protected owner revision.', document)
+            self.assertIn('name="decision"', document)
+        self.assertNotIn('Page changed since proposal', self.request('/proposals/3')[1])
+
     def test_missing_citation_is_visible_and_cannot_publish(self):
         self.request('/capture', data={'url': 'https://example.com/missing'})
         process_next(self.database, lambda _: {'title': 'Uncertain report', 'publisher': 'Lab', 'text': 'A retained excerpt.'},

@@ -27,7 +27,7 @@ SCHEMA += hn.SCHEMA
 def render(connection, path):
     if path != '/sources':
         return None
-    body = ('<p><a href="/">Inbox</a></p><h2>Approved sources</h2>'
+    body = ('<p><a href="/inbox">Inbox</a></p><h2>Approved sources</h2>'
             '<p>Metadata only. Promote selected source items to request analysis.</p>'
             '<form method="post" action="/sources/register">'
             '<label>Publisher name<input name="name" required maxlength="200"></label>'

@@ -46,6 +46,24 @@ class RetrievalFlowTest(unittest.TestCase):
         self.assertNotIn('Owner correction: investigate', prior)
         self.assertIn('No published pages found', self.request('/search?q=unrelated')[1])
 
+    def test_header_and_legacy_search_find_reviewed_body_and_notes_in_workspace(self):
+        self.propose()
+        self.request('/capture', data={'url': 'https://example.com/advisory', 'note': 'Private needle'})
+        self.request('/proposals/1/review', data={'decision': 'correct',
+                     'body': 'Owner body needle', 'acknowledge': 'yes'})
+        self.assertIn('action="/library" role="search"', self.request('/')[1])
+        for route in ('/library', '/search'):
+            for query in ('Owner+body+needle', 'Private+needle'):
+                document = self.request(route + '?q=' + query)[1]
+                self.assertIn('Your library', document)
+                self.assertIn('href="/pages/1"', document)
+                self.assertIn('href="/library" aria-current="page"', document)
+        for route, active in (('/sources', '/sources'), ('/sources/1', '/sources'), ('/backlog', '/backlog')):
+            document = self.request(route)[1]
+            self.assertIn(f'href="{active}" aria-current="page"', document)
+            self.assertNotIn('href="/">Inbox', document)
+            self.assertNotIn('href="/">← Inbox', document)
+
     def test_owner_contribution_without_citations_is_visibly_insufficient_after_restart(self):
         self.propose(claim='Versions 1.0–1.5 are affected.')
         self.request('/proposals/1/review', data={

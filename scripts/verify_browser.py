@@ -167,7 +167,7 @@ def run_viewport_flow(browser, viewport_name: str, viewport: dict[str, int], scr
             # 7. Search and open published page.
             page.fill('#global-search', "Security")
             page.press('#global-search', 'Enter')
-            page.wait_for_url("**/search?q=Security")
+            page.wait_for_url("**/library?q=Security")
             assert_layout_and_controls(page, viewport, f"{viewport_name}:search")
             page.click('a[href="/pages/1"]')
             page.wait_for_url("**/pages/1")
@@ -261,7 +261,7 @@ def run_viewport_flow(browser, viewport_name: str, viewport: dict[str, int], scr
                 http_credentials={"username": "owner", "password": password},
             )
             page2 = ctx2.new_page()
-            page2.goto(base + "/search?q=Security")
+            page2.goto(base + "/library?q=Security")
             page2.click('a[href="/pages/1"]')
             page2.wait_for_url("**/pages/1")
             restarted_text = page2.inner_text("main")

@@ -28,7 +28,7 @@ def page(title, body, active=''):
             f'<nav aria-label="Workspace">{links}</nav><p class="sidebar-note">Private knowledge.<br>Retained evidence.<br>Your review.</p></aside>'
             '<div class="workspace-content"><header class="toolbar">'
             f'<span>Workspace <span aria-hidden="true">/</span> <strong>{_esc(title)}</strong></span>'
-            '<form method="get" action="/search" role="search"><label class="visually-hidden" for="global-search">Search knowledge</label>'
+            '<form method="get" action="/library" role="search"><label class="visually-hidden" for="global-search">Search knowledge</label>'
             '<input id="global-search" type="search" name="q" placeholder="Search knowledge…"></form></header>'
             f'<main id="content">{body}</main></div></div></body></html>')
 
@@ -177,7 +177,7 @@ def _topic(connection, name, proposals, pages, items):
 def render(connection, path):
     """Return (title, body) for workspace routes; other readers return None."""
     location = urlsplit(path)
-    if location.path not in ('/', '/inbox', '/topics', '/library'):
+    if location.path not in ('/', '/inbox', '/topics', '/library', '/search'):
         return None
     proposals, pages, items = _proposals(connection), _pages(connection), _items(connection)
     fields = parse_qs(location.query)
@@ -186,12 +186,21 @@ def render(connection, path):
         if name:
             return _topic(connection, name, proposals, pages, items)
         return 'Topic index', '<p class="eyebrow">CONNECTED BY SUBJECT</p><h1>Topic index</h1>' + _topic_cards(proposals, pages)
-    if location.path == '/library':
+    if location.path in ('/library', '/search'):
         query = fields.get('q', [''])[0].strip()
         selected = []
         for page_record in pages:
-            evidence_items = set()
-            titles = []
+            # A reviewed owner contribution keeps its source context even when
+            # unsupported claims were cleared. Include every published contribution,
+            # without turning those contextual sources into supporting citations.
+            contributions = connection.execute(
+                'SELECT v.item_id,v.title FROM page_versions pv '
+                'JOIN proposals p ON p.id=pv.proposal_id '
+                'JOIN analyses a ON a.id=p.analysis_id '
+                'JOIN source_versions v ON v.id=a.version_id WHERE pv.page_id=?',
+                (page_record['id'],)).fetchall()
+            evidence_items = {item_id for item_id, _ in contributions}
+            titles = [title for _, title in contributions]
             for citation in page_record['citations']:
                 source = connection.execute('SELECT item_id,title FROM source_versions WHERE id=?',
                                             (citation['version'],)).fetchone()
@@ -208,7 +217,7 @@ def render(connection, path):
                   '<button type="submit">Find pages</button></form>')
         results = (_page_cards(selected) if selected or not query else
                    '<div class="empty"><h3>No matching knowledge pages.</h3>'
-                   '<p>Try a topic, source title, or words from a personal note.</p><a href="/library">Show all pages</a></div>')
+                   '<p>No published pages found. Try a topic, source title, or words from a personal note.</p><a href="/library">Show all pages</a></div>')
         return 'Knowledge library', ('<p class="eyebrow">REVIEWED KNOWLEDGE</p><h1>Your library</h1>'
                                      '<p class="lead">Knowledge pages you can return to, organized by topic.</p>'
                                      + search + results)

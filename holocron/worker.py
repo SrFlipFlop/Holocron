@@ -127,6 +127,9 @@ def fetch_public_source(url, *, allowed_hosts=None):
     else:
         allowed = {name.strip().lower() for name in allowed_hosts if name and name.strip()}
     if host not in allowed:
+        if allowed_hosts is not None:
+            raise ValueError("Approve this publisher host in Settings (/settings) after checking retention rights, "
+                             "then retry this job in Work backlog (/backlog).")
         raise ValueError("Add this publisher host to HOLOCRON_ALLOWED_HOSTS after checking retention rights.")
     from urllib.robotparser import RobotFileParser
     robots_url = f"{urlsplit(url).scheme}://{urlsplit(url).netloc}/robots.txt"

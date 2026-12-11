@@ -3,6 +3,7 @@
 import unittest
 import io
 import json
+import os
 import tempfile
 import threading
 import time
@@ -12,7 +13,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import urlopen
 
 import test_capture
-from holocron.worker import chatgpt_analysis, process_next
+from holocron.worker import chatgpt_analysis, fetch_public_source, process_next
 from holocron.chatgpt_auth import _b64url, _validate_id_token, sign_in
 
 
@@ -61,6 +62,22 @@ class AnalysisFlowTest(unittest.TestCase):
         self.assertEqual(process_next(self.database, lambda url: source, analyze), "idle")
         self.assertEqual(len(seen), 1)
 
+    def test_managed_host_rejection_directs_owner_to_settings_and_backlog_retry(self):
+        self.request('/capture', data={'url': 'https://example.com/unapproved'})
+        with patch.dict(os.environ, {'HOLOCRON_ALLOWED_HOSTS': 'example.com'}):
+            with self.assertRaisesRegex(ValueError, 'Settings'):
+                process_next(self.database, lambda url: fetch_public_source(url, allowed_hosts=frozenset()),
+                             lambda _: self.fail('Unapproved source must not reach inference'))
+        backlog = self.request('/backlog')[1]
+        self.assertIn('Settings', backlog)
+        self.assertIn('Work backlog', backlog)
+        self.assertIn('retry', backlog.lower())
+        self.assertNotIn('HOLOCRON_ALLOWED_HOSTS', backlog)
+        self.assertIn('State: needs_owner_action', backlog)
+        with patch.dict(os.environ, {'HOLOCRON_ALLOWED_HOSTS': ''}):
+            with self.assertRaisesRegex(ValueError, 'HOLOCRON_ALLOWED_HOSTS'):
+                fetch_public_source('https://example.com/unapproved')
+
     def test_failed_model_keeps_source_and_retry_commits_once(self):
         _, _, location = self.request("/capture", data={"url": "https://example.com/report"})
         source = {"title": "Report", "publisher": "Example", "published_at": None,
@@ -92,7 +109,10 @@ class AnalysisFlowTest(unittest.TestCase):
         page = self.request(urlsplit(location).path)[1]
         self.assertIn("A report about one claim", page)
         self.assertIn("Retained source version #1", page)
-        self.assertIn('href="#passage-1"', page)
+        self.assertIn('href="/sources/1#passage-1"', page)
+        source_page = self.request('/sources/1#passage-1')[1]
+        self.assertIn('id="passage-1"', source_page)
+        self.assertIn('The first passage supports the claim.', source_page)
 
 
 class ChatGPTAdapterTest(unittest.TestCase):

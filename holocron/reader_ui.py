@@ -101,10 +101,17 @@ def _proposal(connection, pid):
     if not row:
         return None
     topic, draft, raw_claims, raw_findings, status, aid, base = row
+    proposed_topic = topic
+    decision = connection.execute(
+        'SELECT topic,findings FROM review_decisions WHERE proposal_id=? ORDER BY id DESC LIMIT 1',
+        (pid,)).fetchone()
+    if decision:
+        topic = decision[0]
     claims = json.loads(raw_claims)
-    findings = json.loads(raw_findings)
+    final = status not in ('pending', 'defer')
+    findings = json.loads(decision[1] if final and decision else raw_findings)
     before = review.current(connection, topic)
-    if (before[0] if before else None) != base:
+    if not final and (before[0] if before else None) != base:
         findings.append('Page changed since proposal: inspect current evidence and protected human edits before publishing.')
     context = connection.execute('SELECT v.id,v.item_id,v.title,v.publisher,v.published_at FROM analyses a JOIN source_versions v ON v.id=a.version_id WHERE a.id=?', (aid,)).fetchone()
     vid, item_id, title, publisher, published = context
@@ -127,7 +134,7 @@ def _proposal(connection, pid):
     if published_page or before:
         side += f'<p><a href="/pages/{published_page[0] if published_page else before[4]}">Published page</a></p>'
     body = f'<div class="hr-kicker">Retained source · Proposal #{pid}</div><h1>{esc(title)}</h1><p class="hr-byline">{esc(publisher)} · {esc(published or "Publication date not retained")}</p>'
-    body += f'<h2>Topic proposal: {esc(topic)}</h2><p>When you accept, only retained cited claims are published. Explicit owner contributions remain separately labeled.</p>'
+    body += f'<h2>Original proposed topic: {esc(proposed_topic)}</h2><p>When you accept, only retained cited claims are published. Explicit owner contributions remain separately labeled.</p>'
     old_row = connection.execute('SELECT body FROM page_versions WHERE id=?', (base,)).fetchone()
     old = old_row[0] if old_row else ''
     supported = '\n'.join(c['text'] for c in claims)
@@ -191,7 +198,7 @@ def _knowledge_page(connection, parts):
 
 
 def _review_queue(connection):
-    rows = connection.execute('SELECT p.id,p.topic,p.status,v.title,v.publisher FROM proposals p JOIN analyses a ON a.id=p.analysis_id JOIN source_versions v ON v.id=a.version_id ORDER BY CASE WHEN p.status IN ("pending","defer") THEN 0 ELSE 1 END,p.id DESC').fetchall()
+    rows = connection.execute('SELECT p.id,COALESCE((SELECT topic FROM review_decisions WHERE proposal_id=p.id ORDER BY id DESC LIMIT 1),p.topic),p.status,v.title,v.publisher FROM proposals p JOIN analyses a ON a.id=p.analysis_id JOIN source_versions v ON v.id=a.version_id ORDER BY CASE WHEN p.status IN ("pending","defer") THEN 0 ELSE 1 END,p.id DESC').fetchall()
     body = '<div class="hr-kicker">Your workbench</div><h1>Review proposals</h1><p>Compare retained evidence before publishing a change to knowledge.</p>'
     if not rows:
         body += '<p>No proposals yet. Capture a source or promote a discovered item for analysis.</p><p><a href="/inbox">Open inbox</a></p>'
