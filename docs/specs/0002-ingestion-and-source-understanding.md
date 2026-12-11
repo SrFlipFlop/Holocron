@@ -1,6 +1,6 @@
 # Ingestion and source understanding
 
-Status: ready for tracker publication, 2026-12-11. Product direction and browser/worker test boundary confirmed by the owner. This is the next slice after the implementation tracked by spec #1 and PR #11, not a claim that the earlier prototype already meets these requirements. [Product decisions](../grill.md), [vision](../vision.md), [service design](../system-design.md), [glossary](../../GLOSSARY.md).
+Status: published as [spec #15](https://github.com/SrFlipFlop/Holocron/issues/15), 2026-12-11. Product direction and browser/worker test boundary confirmed by the owner. This is the next slice after the implementation tracked by spec #1 and PR #11, not a claim that the earlier prototype already meets these requirements. [Product decisions](../grill.md), [vision](../vision.md), [service design](../system-design.md), [glossary](../../GLOSSARY.md).
 
 ## Problem Statement
 
@@ -108,4 +108,4 @@ The product is a personal library and future learning companion. A review queue 
 
 Known gaps at draft time include direct social-source resolution/fallback, batch/text intake, visibly honest partial extraction, source-level library retrieval, owner-configured hours/process-now semantics and shared measured usage history. Existing fixed polling intervals and enabled/disabled controls do not establish scheduling or exact consumption reporting. The prior LinkedIn/arXiv failures are regression examples, not just documentation problems.
 
-Publish this as a new ready-for-agent parent spec, draft independently demoable vertical implementation slices against existing capabilities, review their granularity/dependencies, then publish child issues. Keep spec #1 and PR #11 as historical implementation records. Alternate Codex/Antigravity ownership with separate worktrees and cross-tool review during implementation.
+Spec #15 is the ready-for-agent parent. Draft independently demoable vertical implementation slices against existing capabilities, review their granularity/dependencies, then publish child issues. Keep spec #1 and PR #11 as historical implementation records. Alternate Codex/Antigravity ownership with separate worktrees and cross-tool review during implementation.
