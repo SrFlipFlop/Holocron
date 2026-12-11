@@ -26,6 +26,17 @@ Use the [shared Codex/Antigravity workflow](dual-subscription.md), one branch/wo
 
 The owner realigned Holocron around curator/librarian/teacher roles and selected ingestion plus source understanding as the next slice. Current planning branch: `docs/ingestion-spec`. Read [the current decisions](../grill.md) and [ingestion spec](../specs/0002-ingestion-and-source-understanding.md) before further implementation. Shared processing/usage visibility is in scope; richer wiki compilation, MCP, recommendations/ratings and teaching are later slices. Source analysis should be useful without mandatory publication review.
 
-Vision, service design and glossary have been updated. The owner confirmed the browser/worker test boundary on 2026-12-11. Parent [spec #15](https://github.com/SrFlipFlop/Holocron/issues/15) is published; child issues require review of a vertical breakdown. The serving worktree, existing database and owner review decisions remain unchanged by planning. Present a vertical issue breakdown for review, then publish approved implementation issues.
+Vision, service design and glossary have been updated. The owner confirmed the browser/worker test boundary on 2026-12-11. Parent [spec #15](https://github.com/SrFlipFlop/Holocron/issues/15) and its six owner-approved child issues are published. The serving worktree, existing database and owner review decisions remain unchanged by planning. The owner approved the breakdown and authorized publishing the child issues on 2026-12-11.
 
-Proposed child slices (not published): (1) readable analyzed source library, AFK, no blockers, stories13–20/30–31; (2) batch intake and direct-link/text recovery, AFK, blocked by1, stories1–4/9–11/25; (3) resolve social discovery to underlying sources, AFK, blocked by2, stories5–9/12; (4) shared Processing & usage history, AFK, no blockers, stories26–30; (5) scheduled processing/priority/process-now/quota waits, AFK, blocked by4, stories21–26; (6) representative real-batch acceptance, HITL, blocked by1–5, story32. Ask about granularity, dependencies, splits/merges and HITL classification before publishing children. AFK means agents implement and verify end to end; the HITL trial requires the owner's selected batch, bounded live-call authorization and quality feedback. No application implementation started from spec15.
+## Published ingestion issues
+
+| Issue | Type | Blocked by | Stories |
+| --- | --- | --- | --- |
+| [#16: Ingestion: readable analyzed source library](https://github.com/SrFlipFlop/Holocron/issues/16) | AFK | None | 13–20, 30–31 |
+| [#17: Ingestion: batch capture and direct-link or pasted-text recovery](https://github.com/SrFlipFlop/Holocron/issues/17) | AFK | #16 | 1–4, 9–11, 25 |
+| [#18: Ingestion: resolve social posts to underlying sources safely](https://github.com/SrFlipFlop/Holocron/issues/18) | AFK | #17 | 5–9, 12 |
+| [#19: Ingestion: shared Processing & usage activity monitor](https://github.com/SrFlipFlop/Holocron/issues/19) | AFK | None | 26–30 |
+| [#20: Ingestion: scheduled processing, process-now and quota-aware waits](https://github.com/SrFlipFlop/Holocron/issues/20) | AFK | #19 | 21–26 |
+| [#21: Ingestion: validate a representative owner-selected TODO batch](https://github.com/SrFlipFlop/Holocron/issues/21) | HITL | #16, #17, #18, #19, #20 | 32 |
+
+All six have native parent links to spec #15, verified blocking dependencies and enhancement labels. AFK issues use ready-for-agent; the HITL acceptance trial uses ready-for-human. Initial frontier: #16 and #19. No application implementation has started for spec #15. During implementation use separate issue worktrees and alternate Codex/Antigravity ownership with cross-tool review. The live-batch trial requires owner-selected material, bounded live-call authorization and quality feedback; publishing #21 does not itself authorize inference or knowledge publication.
