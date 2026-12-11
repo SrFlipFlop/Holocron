@@ -256,6 +256,186 @@ class ProcessingUsageAcceptanceTest(unittest.TestCase):
         self.assertIn("ChatGPT Settings", page)
         self.assertIn("owner retry required", page)
 
+    def test_aggregation_by_task_source_provider_billing_and_period_with_future_tasks(self):
+        credentials = self._fixture_credentials()
+        self.request("/capture", data={"url": "https://example.com/measured-source"})
+        self.request("/capture", data={"url": "https://example.com/unreported-source"})
+
+        measured_events = _sse_envelope(
+            {"type": "response.output_text.delta", "delta": json.dumps(ANALYSIS_FIXTURE)},
+            {
+                "type": "response.completed",
+                "response": {
+                    "id": "resp_agg_001",
+                    "status": "completed",
+                    "model": "gpt-6.2-sol",
+                    "usage": {"input_tokens": 1000, "output_tokens": 200, "total_tokens": 1200},
+                },
+            },
+        )
+        unreported_events = _sse_envelope(
+            {"type": "response.output_text.delta", "delta": json.dumps(ANALYSIS_FIXTURE)},
+            {
+                "type": "response.completed",
+                "response": {"id": "resp_agg_002", "status": "completed", "model": "gpt-6.2-sol"},
+            },
+        )
+        analyzer = partial(chatgpt_analysis, credentials=credentials, model="gpt-6.2-sol")
+        day_old = datetime(2026, 12, 9, 10, 0, 0, tzinfo=timezone.utc)
+        day_now = datetime(2026, 12, 11, 15, 0, 0, tzinfo=timezone.utc)
+
+        with patch("holocron.worker.datetime") as clock, patch(
+            "holocron.worker.urllib.request.urlopen",
+            return_value=_FakeHTTPResponse(measured_events),
+        ):
+            clock.now.return_value = day_old
+            self.assertEqual(
+                process_next(
+                    self.database,
+                    lambda _: dict(SOURCE_FIXTURE, title="Measured Source"),
+                    analyzer,
+                    model="gpt-6.2-sol",
+                ),
+                "proposed",
+            )
+
+        with patch("holocron.worker.datetime") as clock, patch(
+            "holocron.worker.urllib.request.urlopen",
+            return_value=_FakeHTTPResponse(unreported_events),
+        ):
+            clock.now.return_value = day_now - timedelta(hours=1)
+            self.assertEqual(
+                process_next(
+                    self.database,
+                    lambda _: dict(SOURCE_FIXTURE, title="Unreported Usage Source"),
+                    analyzer,
+                    model="gpt-6.2-sol",
+                ),
+                "proposed",
+            )
+
+        from holocron import activity
+        with connect(self.database) as connection:
+            activity.record_attempt(
+                connection,
+                task_type="wiki_compilation",
+                status="completed",
+                started_at="2026-12-11T14:15:00+00:00",
+                ended_at="2026-12-11T14:15:10+00:00",
+                provider="chatgpt",
+                model="gpt-6.2-sol",
+                billing_mode="chatgpt_plan",
+                outcome="Compiled draft knowledge page fixture.",
+                observation={
+                    "provider_event_id": "resp_wiki_001",
+                    "usage_origin": "provider_reported",
+                    "usage_unit": "tokens",
+                    "input_quantity": 2000,
+                    "output_quantity": 500,
+                    "total_quantity": 2500,
+                    "cost_origin": "not_applicable_plan",
+                },
+            )
+            activity.record_attempt(
+                connection,
+                task_type="recommendation",
+                status="completed",
+                started_at="2026-12-11T14:20:00+00:00",
+                ended_at="2026-12-11T14:20:05+00:00",
+                provider="openai_api",
+                model="gpt-api-fixture",
+                billing_mode="separately_billed_api",
+                outcome="Ranked candidate sources fixture.",
+                observation={
+                    "provider_event_id": "resp_rec_001",
+                    "usage_origin": "provider_reported",
+                    "usage_unit": "tokens",
+                    "input_quantity": 400,
+                    "output_quantity": 100,
+                    "total_quantity": 500,
+                    "cost_usd": 0.0125,
+                    "cost_origin": "provider_reported",
+                },
+            )
+            activity.record_attempt(
+                connection,
+                task_type="spaced_repetition_drill",
+                status="failed",
+                started_at="2026-12-01T08:00:00+00:00",
+                ended_at="2026-12-01T08:00:02+00:00",
+                provider="chatgpt",
+                model="gpt-6.2-sol",
+                billing_mode="chatgpt_plan",
+                outcome="Unknown future task failed without usage.",
+                observation={"usage_origin": "unavailable"},
+            )
+            activity.record_attempt(
+                connection,
+                task_type="partial_signal_probe",
+                status="completed",
+                started_at="2026-12-11T14:25:00+00:00",
+                ended_at="2026-12-11T14:25:01+00:00",
+                provider="chatgpt",
+                model="gpt-6.2-sol",
+                billing_mode="chatgpt_plan",
+                outcome="Provider reported input only.",
+                observation={
+                    "provider_event_id": "resp_partial_001",
+                    "usage_origin": "provider_reported",
+                    "usage_unit": "tokens",
+                    "input_quantity": 300,
+                    "output_quantity": None,
+                    "total_quantity": 300,
+                    "cost_origin": "not_applicable_plan",
+                },
+            )
+
+        self.stop_server()
+        self.start_server()
+
+        with patch("holocron.activity.datetime") as aclock:
+            aclock.now.return_value = day_now
+            status, page, _ = self.request("/processing")
+            status_24h, page_24h, _ = self.request("/processing?period=24h")
+            status_wiki, page_wiki, _ = self.request("/processing?task_type=wiki_compilation")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(status_24h, 200)
+        self.assertEqual(status_wiki, 200)
+
+        # Future/unknown task types aggregate without enabling new producers.
+        for label in ("source_analysis", "wiki_compilation", "recommendation", "spaced_repetition_drill", "partial_signal_probe"):
+            self.assertIn(label, page)
+        self.assertIn("By source", page)
+        self.assertIn("Measured Source", page)
+        self.assertIn("Unreported Usage Source", page)
+        self.assertIn("Not source-specific", page)
+
+        # Measured, local estimate, and unavailable stay strictly separate.
+        self.assertIn("1,000 in / 200 out (1,200 total tokens; 1 measured)", page)
+        self.assertIn("1 estimated", page)
+        self.assertIn("2,000 in / 500 out (2,500 total tokens; 1 measured)", page)
+        self.assertIn("400 in / 100 out (500 total tokens; 1 measured)", page)
+        self.assertIn("300 in / unknown out (300 total tokens; 1 measured)", page)
+        # Billing separation: plan vs separately billed API with reliable cost.
+        self.assertIn("ChatGPT plan (included; not separately billed)", page)
+        self.assertIn("Separately billed API", page)
+        self.assertIn("$0.0125", page)
+        # Time-period UTC days present.
+        self.assertIn("2026-12-11", page)
+        self.assertIn("2026-12-09", page)
+        self.assertIn("2026-12-01", page)
+
+        # 24h filter excludes older days (2026-12-09 and 2026-12-01).
+        self.assertIn("wiki_compilation", page_24h)
+        self.assertNotIn("2026-12-09", page_24h)
+        self.assertNotIn("2026-12-01", page_24h)
+        self.assertNotIn("<td><strong>spaced_repetition_drill</strong></td>", page_24h)
+
+        # Task-type filter scopes aggregation tables to wiki_compilation.
+        self.assertIn("<td><strong>wiki_compilation</strong></td>", page_wiki)
+        self.assertNotIn("<td><strong>recommendation</strong></td>", page_wiki)
+
 
 if __name__ == "__main__":
     unittest.main()

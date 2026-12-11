@@ -691,13 +691,13 @@ def _aggregate_rows(attempts, key_fn):
         bucket = groups.setdefault(key, {
             "attempts": 0,
             "measured_attempts": 0,
-            "in_qty": 0,
-            "out_qty": 0,
-            "tot_qty": 0,
+            "in_qty": None,
+            "out_qty": None,
+            "tot_qty": None,
             "units": set(),
             "estimated_attempts": 0,
-            "est_in": 0,
-            "est_out": 0,
+            "est_in": None,
+            "est_out": None,
             "est_units": set(),
             "unavailable_attempts": 0,
             "no_inference_attempts": 0,
@@ -711,19 +711,19 @@ def _aggregate_rows(attempts, key_fn):
         if origin == "provider_reported":
             bucket["measured_attempts"] += 1
             if attempt["input_quantity"] is not None:
-                bucket["in_qty"] += attempt["input_quantity"]
+                bucket["in_qty"] = (bucket["in_qty"] or 0) + attempt["input_quantity"]
             if attempt["output_quantity"] is not None:
-                bucket["out_qty"] += attempt["output_quantity"]
+                bucket["out_qty"] = (bucket["out_qty"] or 0) + attempt["output_quantity"]
             if attempt["total_quantity"] is not None:
-                bucket["tot_qty"] += attempt["total_quantity"]
+                bucket["tot_qty"] = (bucket["tot_qty"] or 0) + attempt["total_quantity"]
             if attempt["usage_unit"]:
                 bucket["units"].add(attempt["usage_unit"])
         elif origin == "local_estimate":
             bucket["estimated_attempts"] += 1
             if attempt["estimate_input_quantity"] is not None:
-                bucket["est_in"] += attempt["estimate_input_quantity"]
+                bucket["est_in"] = (bucket["est_in"] or 0) + attempt["estimate_input_quantity"]
             if attempt["estimate_output_quantity"] is not None:
-                bucket["est_out"] += attempt["estimate_output_quantity"]
+                bucket["est_out"] = (bucket["est_out"] or 0) + attempt["estimate_output_quantity"]
             if attempt["estimate_unit"]:
                 bucket["est_units"].add(attempt["estimate_unit"])
         elif origin == "not_applicable":
@@ -739,10 +739,10 @@ def _aggregate_rows(attempts, key_fn):
 def _render_agg_cells(bucket):
     if bucket["measured_attempts"]:
         unit = ", ".join(sorted(bucket["units"])) or "tokens"
-        measured_cell = (
-            f"{_fmt_int(bucket['in_qty'])} in / {_fmt_int(bucket['out_qty'])} out "
-            f"({_fmt_int(bucket['tot_qty'])} total {_esc(unit)}; {bucket['measured_attempts']} measured)"
-        )
+        in_str = f"{_fmt_int(bucket['in_qty'])} in" if bucket["in_qty"] is not None else "unknown in"
+        out_str = f"{_fmt_int(bucket['out_qty'])} out" if bucket["out_qty"] is not None else "unknown out"
+        tot_str = f"{_fmt_int(bucket['tot_qty'])} total {_esc(unit)}" if bucket["tot_qty"] is not None else f"unknown total {_esc(unit)}"
+        measured_cell = f"{in_str} / {out_str} ({tot_str}; {bucket['measured_attempts']} measured)"
     elif bucket["no_inference_attempts"] == bucket["attempts"]:
         measured_cell = "No inference"
     else:
@@ -750,20 +750,20 @@ def _render_agg_cells(bucket):
 
     if bucket["estimated_attempts"]:
         est_unit = ", ".join(sorted(bucket["est_units"])) or "est. tokens"
-        est_cell = (
-            f"~{_fmt_int(bucket['est_in'])} in / ~{_fmt_int(bucket['est_out'])} out "
-            f"({_esc(est_unit)}; {bucket['estimated_attempts']} estimated)"
-        )
+        ein = f"~{_fmt_int(bucket['est_in'])} in" if bucket["est_in"] is not None else "unknown in"
+        eout = f"~{_fmt_int(bucket['est_out'])} out" if bucket["est_out"] is not None else "unknown out"
+        est_cell = f"{ein} / {eout} ({_esc(est_unit)}; {bucket['estimated_attempts']} estimated)"
     else:
         est_cell = "None"
 
     unknown_cell = str(bucket["unavailable_attempts"])
     if bucket["known_cost_attempts"]:
-        suffix = (
-            ""
-            if bucket["known_cost_attempts"] == bucket["attempts"]
-            else f" ({bucket['known_cost_attempts']}/{bucket['attempts']} known)"
-        )
+        if bucket["known_cost_attempts"] == bucket["attempts"]:
+            suffix = ""
+        elif "chatgpt_plan" in bucket["billing_modes"]:
+            suffix = f" ({bucket['known_cost_attempts']} billed; +plan usage)"
+        else:
+            suffix = f" ({bucket['known_cost_attempts']}/{bucket['attempts']} known)"
         cost_cell = f"${bucket['cost_usd']:.4f}{suffix}"
     elif bucket["billing_modes"] == {"chatgpt_plan"}:
         cost_cell = "Included in plan"
@@ -1065,6 +1065,12 @@ def render(connection, path, *, now=None):
     )
 
     by_task = _aggregate_rows(filtered, lambda a: a["task_type"])
+    by_source = _aggregate_rows(
+        filtered,
+        lambda a: (a["item_id"], a["source_label"] or f"Source item #{a['item_id']}")
+        if a["item_id"] is not None
+        else (None, "Not source-specific"),
+    )
     by_provider_model = _aggregate_rows(
         filtered,
         lambda a: (a["provider"] or "local", a["model"] or "none", a["billing_mode"]),
@@ -1084,6 +1090,27 @@ def render(connection, path, *, now=None):
         body += "</tbody></table></div>"
     else:
         body += '<p class="meta">No recorded attempts match this filter.</p>'
+
+    body += "<h3>By source</h3>"
+    if by_source:
+        body += (
+            '<div class="pu-table-wrap"><table class="pu-table"><thead><tr>'
+            "<th>Source</th><th>Attempts</th><th>Measured provider usage</th>"
+            "<th>Local estimate (unmeasured)</th><th>Unknown attempts</th><th>Cost</th>"
+            "</tr></thead><tbody>"
+        )
+        for (src_id, src_label), bucket in sorted(
+            by_source.items(), key=lambda pair: (pair[0][0] is None, pair[0][1].casefold())
+        ):
+            src_cell = (
+                f'<a href="/items/{src_id}">{_esc(src_label)}</a>'
+                if src_id is not None
+                else f"<strong>{_esc(src_label)}</strong>"
+            )
+            body += f"<tr><td>{src_cell}</td>{_render_agg_cells(bucket)}</tr>"
+        body += "</tbody></table></div>"
+    else:
+        body += '<p class="meta">No source activity recorded for this filter.</p>'
 
     body += "<h3>By provider, model &amp; billing</h3>"
     if by_provider_model:
