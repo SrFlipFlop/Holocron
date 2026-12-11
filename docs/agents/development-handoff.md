@@ -1,6 +1,6 @@
 # Development handoff
 
-Updated 2026-12-11. Production MVP code: `spec-1-integration` at `08eb29c`; subsequent evidence/handoff commit does not change application code. PR [#11](https://github.com/SrFlipFlop/Holocron/pull/11) implements spec #1, backend issues #2–#10 and approved UI/runtime issues #12–#14. Main has not been merged.
+Updated 2026-12-11. Production MVP code: `spec-1-integration` at `08eb29c`; subsequent evidence/handoff commit does not change application code. PR [#11](https://github.com/SrFlipFlop/Holocron/pull/11) implements spec #1, backend issues #2–#10 and approved UI/runtime issues #12–#14. The owner merged PR #11 into main on 2026-12-11 (`a630e3e`); its old parent and implementation issues are closed.
 
 ## Delivered
 
@@ -40,3 +40,7 @@ Vision, service design and glossary have been updated. The owner confirmed the b
 | [#21: Ingestion: validate a representative owner-selected TODO batch](https://github.com/SrFlipFlop/Holocron/issues/21) | HITL | #16, #17, #18, #19, #20 | 32 |
 
 All six have native parent links to spec #15, verified blocking dependencies and enhancement labels. AFK issues use ready-for-agent; the HITL acceptance trial uses ready-for-human. Initial frontier: #16 and #19. No application implementation has started for spec #15. During implementation use separate issue worktrees and alternate Codex/Antigravity ownership with cross-tool review. The live-batch trial requires owner-selected material, bounded live-call authorization and quality feedback; publishing #21 does not itself authorize inference or knowledge publication.
+
+## Next-session checkpoint
+
+Verified 2026-12-11: PR #11 merged into main at `a630e3efcdfb62e58b4c925317f2d0252bbd0ba5`; old spec #1 and issues #2–#10/#12–#14 closed. Spec #15 and child issues #16–#21 remain open. The product realignment documents are pushed on `docs/ingestion-spec` and still need integration into main/the new spec integration branch before implementation; do not revert to the old mandatory-review-first product scope. Start #15 with #16 and #19 as the independent frontier. Use Codex and official Antigravity, one worktree per issue, and peer review per the shared workflow. Keep the pinned serving worktree and owner database intact; no new live trial is authorized by starting implementation. #21 retains its bounded owner-authorized acceptance gate.
