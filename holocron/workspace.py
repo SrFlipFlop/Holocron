@@ -89,14 +89,35 @@ def _recent_batches(connection):
     return f'<details><summary>Recent batch captures ({len(rows)})</summary><ul>{items}</ul></details>'
 
 
+_SOCIAL_HOSTS = frozenset({'lnkd.in', 'linkedin.com', 'www.linkedin.com', 'x.com', 'www.x.com', 'twitter.com', 'www.twitter.com'})
+
+
 def _items(connection):
     rows = connection.execute(
         'SELECT i.id, COALESCE((SELECT title FROM source_versions WHERE item_id=i.id ORDER BY id DESC LIMIT 1),'
-        '(SELECT title FROM discoveries WHERE item_id=i.id ORDER BY id LIMIT 1),i.original_url),i.status,'
+        '(SELECT title FROM discoveries WHERE item_id=i.id ORDER BY id LIMIT 1),i.original_url),i.original_url,i.status,'
         'j.status,j.last_error FROM source_items i LEFT JOIN jobs j ON j.item_id=i.id ORDER BY i.id DESC').fetchall()
-    return [dict(id=i, title=t, status=s, job=j, error=e, notes=connection.execute(
-        "SELECT note FROM captures WHERE item_id=? AND note<>'' ORDER BY id", (i,)).fetchall())
-        for i, t, s, j, e in rows]
+    result = []
+    for i, t, original_url, s, j, e in rows:
+        target = connection.execute(
+            'SELECT sa.target_item_id, COALESCE((SELECT title FROM source_versions WHERE item_id=sa.target_item_id ORDER BY id DESC LIMIT 1),'
+            '(SELECT title FROM discoveries WHERE item_id=sa.target_item_id ORDER BY id LIMIT 1), ti.original_url) '
+            'FROM source_associations sa JOIN source_items ti ON ti.id=sa.target_item_id '
+            "WHERE sa.origin_item_id=? AND sa.relation='direct_source_recovery' ORDER BY sa.id DESC LIMIT 1",
+            (i,),
+        ).fetchone()
+        linked_notes = connection.execute(
+            'SELECT c.note FROM source_associations sa JOIN captures c ON c.item_id=sa.origin_item_id '
+            "WHERE sa.target_item_id=? AND c.note<>'' ORDER BY c.id",
+            (i,),
+        ).fetchall()
+        result.append(dict(
+            id=i, title=t, original_url=original_url, status=s, job=j, error=e,
+            resolved_target=target,
+            notes=connection.execute("SELECT note FROM captures WHERE item_id=? AND note<>'' ORDER BY id", (i,)).fetchall(),
+            linked_notes=linked_notes,
+        ))
+    return result
 
 
 def _source_list(items):
@@ -105,11 +126,13 @@ def _source_list(items):
     body = '<div class="source-list">'
     for item in items:
         state = {'preparing': 'Acquiring', 'analyzing': 'Analyzing', 'proposed': 'Analyzed',
-                 'needs_owner_action': 'Blocked', 'retry_at': 'Blocked · waiting to retry'}.get(
+                 'needs_owner_action': 'Blocked', 'retry_at': 'Blocked · waiting to retry',
+                 'resolved': 'Resolved'}.get(
                      item['status'], item['status'].replace('_', ' ').capitalize())
         work = {'waiting': 'Waiting for analysis', 'waiting_for_inference': 'Waiting for inference',
                 'preparing': 'Preparing retained source', 'running': 'Analysis in progress',
-                'proposed': 'Analysis complete', 'needs_owner_action': 'Owner action needed'}.get(
+                'proposed': 'Analysis complete', 'needs_owner_action': 'Owner action needed',
+                'resolved': 'Linked to direct source'}.get(
                     item['job'], (item['job'] or 'Not queued for analysis').replace('_', ' '))
         if item['job'] == 'running' and item['status'] in ('preparing', 'analyzing'):
             work = state
@@ -118,6 +141,17 @@ def _source_list(items):
                  f'<p class="meta">{_esc(state)} · {_esc(work)}</p>')
         if item['error']:
             body += f'<p class="warning">Worker issue: {_esc(item["error"])}</p>'
+        if item.get('resolved_target'):
+            tid, ttitle = item['resolved_target']
+            body += f'<p class="meta">Resolved to direct source: <a href="/items/{tid}">{_esc(ttitle)}</a></p>'
+        else:
+            host = urlsplit(item.get('original_url') or '').hostname
+            blocked = item['status'] in ('needs_owner_action', 'retry_at') or item['job'] in ('needs_owner_action', 'retry_at')
+            unsupported_social = host in _SOCIAL_HOSTS and item['status'] != 'proposed'
+            if blocked or unsupported_social:
+                body += (f'<p class="meta">Recovery actions: '
+                         f'<a href="/items/{item["id"]}#recover-link">Add direct source link</a> · '
+                         f'<a href="/items/{item["id"]}#recover-text">Paste source text</a></p>')
         body += ''.join(f'<p class="personal-note"><span>Your note</span> {_esc(note)}</p>' for (note,) in item['notes'])
         body += '</div></article>'
     return body + '</div>'
@@ -283,7 +317,7 @@ def render(connection, path):
                 'JOIN source_versions v ON v.id=a.version_id WHERE v.item_id=?', (item['id'], item['id'])).fetchall()
             searchable = ([item['title']] + [text for row in explanations for text in row if text] +
                           [t[0] for t in takeaways] + [p['topic'] for p in proposals if p['item_id'] == item['id']] +
-                          [note for (note,) in item['notes']])
+                          [note for (note,) in item['notes']] + [note for (note,) in item.get('linked_notes', [])])
             if not query or any(query.casefold() in text.casefold() for text in searchable):
                 source_results.append(item)
         results = '<h2>Source library</h2><p>Retained sources and explanations; no page publication required.</p>' + _source_list(source_results) + '<h2>Knowledge pages</h2>' + results

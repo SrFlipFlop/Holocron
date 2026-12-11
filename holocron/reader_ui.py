@@ -55,13 +55,35 @@ def _reader(connection, item_id, analysis_id=None):
     title = version[1] if version else connection.execute('SELECT title FROM discoveries WHERE item_id=? ORDER BY id DESC LIMIT 1', (item_id,)).fetchone()
     if not isinstance(title, str):
         title = title[0] if title else item[0]
+    resolved_target = connection.execute(
+        'SELECT sa.target_item_id, COALESCE((SELECT title FROM source_versions WHERE item_id=sa.target_item_id ORDER BY id DESC LIMIT 1),'
+        '(SELECT title FROM discoveries WHERE item_id=sa.target_item_id ORDER BY id LIMIT 1), ti.original_url), ti.status '
+        'FROM source_associations sa JOIN source_items ti ON ti.id=sa.target_item_id '
+        "WHERE sa.origin_item_id=? AND sa.relation='direct_source_recovery' ORDER BY sa.id DESC LIMIT 1",
+        (item_id,),
+    ).fetchone() if analysis_id is None else None
+    linked_origins = connection.execute(
+        'SELECT sa.origin_item_id, oi.original_url, sa.note, sa.created_at '
+        'FROM source_associations sa JOIN source_items oi ON oi.id=sa.origin_item_id '
+        "WHERE sa.target_item_id=? AND sa.relation='direct_source_recovery' ORDER BY sa.id",
+        (item_id,),
+    ).fetchall() if analysis_id is None else []
     body = f'<div class="hr-kicker">Source reader · {"Historical analysis" if analysis_id else "Retained source item"}</div><h1>{esc(title)}</h1>'
     if version:
         body += (f'<p class="hr-byline">{esc(version[2])} · {esc(version[3] or "Publication date not retained")}<br>'
                  f'Observed {esc(version[4])} · <a href="/sources/{version[0]}">Retained source version #{version[0]}</a></p>')
-    body += f'<p><a href="{esc(item[0])}">Read original source ↗</a></p>'
+    if item[0].startswith(('http://', 'https://')):
+        body += f'<p><a href="{esc(item[0])}">Read original source ↗</a></p>'
     if analysis_id:
         body += f'<p><a href="/items/{item_id}">Current source item and capture history</a></p>'
+    if resolved_target:
+        tid, ttitle, tstatus = resolved_target
+        tstate = {'captured': 'Saved', 'preparing': 'Acquiring', 'waiting_for_inference': 'Waiting for inference',
+                  'analyzing': 'Analyzing', 'proposed': 'Analyzed', 'needs_owner_action': 'Blocked',
+                  'retry_at': 'Blocked · waiting to retry'}.get(tstatus, tstatus.replace('_', ' ').capitalize())
+        body += (f'<div class="hr-notice"><h2>Resolved to direct source</h2>'
+                 f'<p>This capture is linked to <a href="/items/{tid}">{esc(ttitle)}</a> ({esc(tstate)}). '
+                 'Your original encounter and personal notes remain retained here and on the linked source item.</p></div>')
     if version:
         coverage = connection.execute('SELECT coverage FROM source_versions WHERE id=?', (version[0],)).fetchone()[0]
         body += f'<p class="hr-notice">Coverage: {esc(coverage)}. Explanations apply only to retained material; partial evidence is not a complete-paper analysis.</p>'
@@ -69,31 +91,88 @@ def _reader(connection, item_id, analysis_id=None):
         for pid, text in connection.execute('SELECT id,text FROM passages WHERE version_id=? ORDER BY ordinal', (version[0],)):
             body += f'<p id="retained-passage-{pid}">{esc(text)} <a href="/sources/{version[0]}#passage-{pid}">Exact passage</a></p>'
         body += '</details>'
-    body += _analysis(connection, aid, version[0]) if aid else '<div class="hr-notice"><h2>Waiting for analysis</h2><p>No summary or takeaways have been generated for this retained item.</p></div>'
-    if not aid and urlsplit(item[0]).hostname in ('lnkd.in', 'linkedin.com', 'www.linkedin.com'):
+    if aid:
+        body += _analysis(connection, aid, version[0])
+    elif not resolved_target:
+        body += '<div class="hr-notice"><h2>Waiting for analysis</h2><p>No summary or takeaways have been generated for this retained item.</p></div>'
+    if not aid and not resolved_target and urlsplit(item[0]).hostname in ('lnkd.in', 'linkedin.com', 'www.linkedin.com'):
         body += ('<p class="hr-notice">This LinkedIn link is saved. Automatic analysis currently requires a direct public article URL; '
                  'LinkedIn posts and short links are not supported. '
                  '<a href="/inbox">Capture a direct article link in Inbox</a>.</p>')
+    job = connection.execute('SELECT status,last_error,id,retry_at FROM jobs WHERE item_id=?', (item_id,)).fetchone()
+    if analysis_id is None and not resolved_target:
+        host = urlsplit(item[0]).hostname
+        blocked = item[1] in ('needs_owner_action', 'retry_at') or bool(job and job[0] in ('needs_owner_action', 'retry_at'))
+        unsupported = host in ('lnkd.in', 'linkedin.com', 'www.linkedin.com', 'x.com', 'www.x.com', 'twitter.com', 'www.twitter.com')
+        prominent = (blocked or (unsupported and not aid))
+        recovery_forms = (
+            f'<section id="recover-link"><h3>Link a direct source URL</h3>'
+            f'<p>Attach the direct public article or paper URL while retaining this original capture and your notes.</p>'
+            f'<form method="post" action="/items/{item_id}/recover/link">'
+            '<label for="recover-url">Direct public source URL</label>'
+            '<input id="recover-url" name="url" type="url" required maxlength="2048" placeholder="https://publisher.example/article">'
+            '<label for="recover-link-note">Private note (optional — never sent for analysis)</label>'
+            '<textarea id="recover-link-note" name="note" maxlength="4096" rows="2"></textarea>'
+            '<button type="submit">Link direct source</button></form></section>'
+        )
+        if prominent:
+            body += f'<section class="hr-notice" aria-label="Recovery actions"><h2>Unblock this capture</h2>{recovery_forms}</section>'
+        elif not aid:
+            body += f'<details class="hr-history"><summary>Recovery actions: link direct source</summary>{recovery_forms}</details>'
     # Capture notes belong to the item; historical analyses intentionally retain their own source context.
     if analysis_id is None:
         body += '<section class="hr-note"><h2>Personal notes · yours</h2>'
         captures = connection.execute('SELECT original_url,note,provenance,captured_at FROM captures WHERE item_id=? ORDER BY id', (item_id,)).fetchall()
-        notes = [note for _, note, _, _ in captures if note]
-        body += ''.join(f'<p>{esc(note)}</p>' for note in notes) or '<p>No personal note retained.</p>'
-        body += '</section><details class="hr-history"><summary>Capture history</summary><ol>'
+        notes = [(note, None) for _, note, _, _ in captures if note]
+        for origin_id, origin_url, _assoc_note, _assoc_at in linked_origins:
+            for (onote,) in connection.execute("SELECT note FROM captures WHERE item_id=? AND note<>'' ORDER BY id", (origin_id,)):
+                notes.append((onote, (origin_id, origin_url)))
+        if notes:
+            for note, origin_ref in notes:
+                if origin_ref:
+                    body += f'<p>{esc(note)} <small>(from linked encounter <a href="/items/{origin_ref[0]}">{esc(origin_ref[1])}</a>)</small></p>'
+                else:
+                    body += f'<p>{esc(note)}</p>'
+        else:
+            body += '<p>No personal note retained.</p>'
+        body += '</section>'
+        if linked_origins:
+            body += '<section class="hr-history"><h2>Discovery &amp; linked encounters</h2><ol>'
+            for origin_id, origin_url, assoc_note, assoc_at in linked_origins:
+                origin_caps = connection.execute(
+                    'SELECT original_url,note,provenance,captured_at FROM captures WHERE item_id=? ORDER BY id',
+                    (origin_id,),
+                ).fetchall()
+                body += (f'<li><strong>Linked encounter</strong> · <a href="/items/{origin_id}">Source item #{origin_id}</a> · '
+                         f'linked {esc(assoc_at)}<br><a href="{esc(origin_url)}">{esc(origin_url)}</a>')
+                if assoc_note:
+                    body += f'<p>Recovery note: {esc(assoc_note)}</p>'
+                for ourl, onote, oprov, oat in origin_caps:
+                    body += f'<p>{esc(oprov[:1].upper() + oprov[1:])} · {esc(oat)} · {esc(ourl)}'
+                    if onote:
+                        body += f' — Note: {esc(onote)}'
+                    body += '</p>'
+                body += '</li>'
+            body += '</ol></section>'
+        body += '<details class="hr-history"><summary>Capture history</summary><ol>'
         for url, note, provenance, at in captures:
-            body += f'<li><strong>{esc(provenance[:1].upper() + provenance[1:])}</strong> · {esc(at)}<br><a href="{esc(url)}">{esc(url)}</a>'
+            body += f'<li><strong>{esc(provenance[:1].upper() + provenance[1:])}</strong> · {esc(at)}'
+            if url:
+                body += f'<br><a href="{esc(url)}">{esc(url)}</a>'
             body += f'<p>Note: {esc(note)}</p></li>' if note else '</li>'
         body += '</ol></details>'
         body += discovery.item_metadata(connection, item_id) + kev.item_metadata(connection, item_id)
     state = {'captured': 'Saved · Captured', 'preparing': 'Acquiring', 'waiting_for_inference': 'Waiting for inference',
              'analyzing': 'Analyzing', 'proposed': 'Analyzed', 'needs_owner_action': 'Blocked',
-             'retry_at': 'Blocked · waiting to retry'}.get(item[1], item[1].title())
+             'retry_at': 'Blocked · waiting to retry', 'resolved': 'Resolved · linked to direct source'}.get(item[1], item[1].title())
     side = f'<div class="hr-kicker">Your workbench</div><h2>Source item #{item_id}</h2><p>Status: {esc(state)} · Captured {esc(item[2])}</p>'
-    job = connection.execute('SELECT status,last_error,id,retry_at FROM jobs WHERE item_id=?', (item_id,)).fetchone()
+    if resolved_target:
+        tid, ttitle, _ = resolved_target
+        side += f'<p>Direct source: <a href="/items/{tid}">{esc(ttitle)}</a></p>'
     if job:
         paused = job[0] in ('waiting', 'running') and not runtime.settings(connection)['analysis_enabled']
         work = ('Waiting for analysis' if job[0] == 'waiting' else 'Analyzed' if job[0] == 'proposed' else
+                'Resolved' if job[0] == 'resolved' else
                 esc(state) if item[1] in ('preparing', 'waiting_for_inference', 'analyzing', 'needs_owner_action', 'retry_at') else esc(job[0].capitalize()))
         side += f'<p>Work: {work}</p>'
         if paused:
@@ -104,12 +183,12 @@ def _reader(connection, item_id, analysis_id=None):
                      '<a href="/settings">Enable analysis in Settings</a>.</p>')
         if job[1]:
             side += f'<p>Worker issue: {esc(job[1])}</p>'
-        if job[0] in ('retry_at', 'needs_owner_action'):
+        if job[0] in ('retry_at', 'needs_owner_action') and not resolved_target:
             side += (f'<p>Next eligible: {esc(job[3] or "owner action required")}</p>'
                      '<p>Check <a href="/settings">Settings</a> and <a href="/backlog">Work backlog</a> to resolve access or provider issues.</p>'
                      f'<form method="post" action="/jobs/{job[2]}/retry"><button>Retry job</button></form>')
         pause = connection.execute('SELECT reason,retry_at FROM provider_pause WHERE id=1').fetchone()
-        if pause and not aid:
+        if pause and not aid and not resolved_target:
             side += f'<p class="hr-notice">Provider pause: {esc(pause[0])}. Next eligible: {esc(pause[1] or "owner retry required")}.</p>'
     proposals = connection.execute('SELECT p.id,p.status FROM proposals p JOIN analyses a ON a.id=p.analysis_id JOIN source_versions v ON v.id=a.version_id WHERE v.item_id=? ' + ('AND a.id=? ' if analysis_id else '') + 'ORDER BY p.id DESC', (item_id, aid) if analysis_id else (item_id,)).fetchall()
     side += '<h3>Page proposals</h3>' + (''.join(f'<p><a href="/proposals/{pid}">Review proposal #{pid}</a> · {esc(state)}</p>' for pid, state in proposals) or '<p>No proposal is ready for review.</p>')
@@ -120,7 +199,7 @@ def _reader(connection, item_id, analysis_id=None):
             side += f' · <a href="/analyses/{old_aid}">Analysis #{old_aid}</a>'
         side += '</p>'
     side += '</details>'
-    if analysis_id is None:
+    if analysis_id is None and not resolved_target:
         side += f'<form method="post" action="/items/{item_id}/refresh"><button>Check source revision</button></form>'
     return title, CSS + f'<div class="hr-reader"><article class="hr-paper">{body}</article><aside class="hr-side" aria-label="Source review and history">{side}</aside></div>'
 

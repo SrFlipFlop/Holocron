@@ -100,6 +100,15 @@ CREATE TABLE IF NOT EXISTS capture_batch_entries (
     item_id INTEGER REFERENCES source_items(id),
     error TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS source_associations (
+    id INTEGER PRIMARY KEY,
+    origin_item_id INTEGER NOT NULL REFERENCES source_items(id),
+    target_item_id INTEGER NOT NULL REFERENCES source_items(id),
+    relation TEXT NOT NULL DEFAULT 'direct_source_recovery',
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    UNIQUE(origin_item_id, target_item_id)
+);
 """
 
 
@@ -224,6 +233,74 @@ def capture_batch(database, urls, note):
     return batch_id
 
 
+def recover_direct_link(database, origin_item_id, target_url, note=""):
+    if len(note) > 4096:
+        raise ValueError("Note must be 4096 characters or fewer.")
+    target_identity = canonical_url(target_url)
+    now = datetime.now(timezone.utc).isoformat()
+    with connect(database) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        origin = connection.execute(
+            "SELECT id, canonical_url, original_url, status FROM source_items WHERE id = ?",
+            (origin_item_id,),
+        ).fetchone()
+        if not origin:
+            raise ValueError("Source item not found.")
+        origin_job = connection.execute(
+            "SELECT status, lease_until FROM jobs WHERE item_id = ?", (origin_item_id,)
+        ).fetchone()
+        if origin_job and origin_job[0] == "running" and origin_job[1] and origin_job[1] > now:
+            raise ValueError("Source is currently processing; wait for the active worker attempt to finish.")
+        if target_identity == origin[1]:
+            raise ValueError("Direct source URL matches this capture's URL. Retry the job or supply source text instead.")
+        existing_link = connection.execute(
+            "SELECT target_item_id FROM source_associations WHERE origin_item_id = ? AND relation = 'direct_source_recovery' ORDER BY id DESC LIMIT 1",
+            (origin_item_id,),
+        ).fetchone()
+        connection.execute(
+            "INSERT OR IGNORE INTO source_items (canonical_url, original_url, created_at) VALUES (?, ?, ?)",
+            (target_identity, target_url, now),
+        )
+        target_item_id = connection.execute(
+            "SELECT id FROM source_items WHERE canonical_url = ?", (target_identity,)
+        ).fetchone()[0]
+        # Follow existing direct-source resolutions to converge and prevent cycles.
+        seen = {origin_item_id}
+        while True:
+            if target_item_id in seen:
+                raise ValueError("Direct source link would create a circular reference.")
+            seen.add(target_item_id)
+            next_hop = connection.execute(
+                "SELECT target_item_id FROM source_associations WHERE origin_item_id = ? AND relation = 'direct_source_recovery' ORDER BY id DESC LIMIT 1",
+                (target_item_id,),
+            ).fetchone()
+            if not next_hop:
+                break
+            target_item_id = next_hop[0]
+        if existing_link and existing_link[0] != target_item_id:
+            raise ValueError("This capture is already linked to a different direct source item.")
+        connection.execute(
+            "INSERT OR IGNORE INTO source_associations (origin_item_id, target_item_id, relation, note, created_at) "
+            "VALUES (?, ?, 'direct_source_recovery', ?, ?)",
+            (origin_item_id, target_item_id, note, now),
+        )
+        connection.execute(
+            "INSERT INTO captures (item_id, original_url, note, provenance, captured_at) VALUES (?, ?, ?, 'direct-source recovery', ?)",
+            (target_item_id, target_url, note, now),
+        )
+        connection.execute(
+            "INSERT OR IGNORE INTO jobs (item_id, created_at) VALUES (?, ?)",
+            (target_item_id, now),
+        )
+        connection.execute("UPDATE source_items SET status = 'resolved' WHERE id = ?", (origin_item_id,))
+        connection.execute(
+            "UPDATE jobs SET status = 'resolved', lease_until = NULL, claim_token = NULL, "
+            "retry_at = NULL, last_error = NULL, refresh_requested = 0 WHERE item_id = ?",
+            (origin_item_id,),
+        )
+    return target_item_id
+
+
 def page(title, body, active=''):
     from .workspace import page as workspace_page
     return workspace_page(title, body, active)
@@ -305,6 +382,8 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 eligible = retry or ('owner retry required' if status == 'needs_owner_action' else 'now')
                 if status == 'proposed':
                     eligible = 'completed'
+                elif status == 'resolved':
+                    eligible = 'resolved'
                 elif pause:
                     eligible = pause[1] or 'owner retry required'
                 reason = error or ('Worker has not claimed this job' if not attempts else 'No pause recorded')
@@ -337,7 +416,8 @@ class CaptureHandler(BaseHTTPRequestHandler):
         review_post = self.path.startswith("/proposals/") and self.path.endswith("/review") and self.path.split("/")[2].isdigit()
         refresh_post = self.path.startswith("/items/") and self.path.endswith("/refresh") and self.path.split("/")[2].isdigit()
         promote_post = re.fullmatch(r"/items/(\d+)/promote", self.path)
-        if self.path != "/capture" and not review_post and not refresh_post and not control and self.path not in ("/sources/register", "/sources/arxiv", "/sources/kev/register", "/settings") and not promote_post:
+        recover_link_post = re.fullmatch(r"/items/(\d+)/recover/link", self.path)
+        if self.path != "/capture" and not review_post and not refresh_post and not control and self.path not in ("/sources/register", "/sources/arxiv", "/sources/kev/register", "/settings") and not promote_post and not recover_link_post:
             self.respond(404, page("Not found", "<p>Page not found.</p>"))
             return
         origin = self.headers.get("Origin")
@@ -365,6 +445,17 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 location = discovery.post(connection, self.path, fields) or kev.post(connection, self.path, fields)
             if location:
                 self.respond(303, "", {"Location": location})
+                return
+            if recover_link_post:
+                if set(fields) - {"url", "note"} or len(fields.get("url", [])) != 1 or len(fields.get("note", [""])) != 1:
+                    raise ValueError("Enter one direct source URL and one optional note.")
+                target_id = recover_direct_link(
+                    self.server.database,
+                    int(recover_link_post[1]),
+                    fields["url"][0].strip(),
+                    fields.get("note", [""])[0],
+                )
+                self.respond(303, "", {"Location": f"/items/{target_id}"})
                 return
             if promote_post:
                 if fields:
@@ -397,7 +488,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         raise ValueError("Job not found.")
                     if action == "priority":
                         connection.execute("UPDATE jobs SET priority = ? WHERE id = ?", (priority, job_id))
-                    elif job[1] not in ("running", "proposed"):
+                    elif job[1] not in ("running", "proposed", "resolved"):
                         # Unknown reset/auth pauses require an explicit owner retry; a known reset cannot be bypassed.
                         connection.execute("DELETE FROM provider_pause WHERE retry_at IS NULL")
                         connection.execute("UPDATE jobs SET status = 'waiting', retry_at = NULL WHERE id = ?", (job_id,))
@@ -416,8 +507,8 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     else:
                         item_id = int(self.path.split("/")[2])
                         job = connection.execute("SELECT status FROM jobs WHERE item_id=?", (item_id,)).fetchone()
-                        if not job or job[0] == "running":
-                            raise ValueError("Source does not exist or is currently processing.")
+                        if not job or job[0] in ("running", "resolved"):
+                            raise ValueError("Source does not exist, is currently processing, or is already resolved to another source.")
                         connection.execute("UPDATE jobs SET status='waiting', last_error=NULL, retry_at=NULL, refresh_requested=1 WHERE item_id=?", (item_id,))
                         location = f"/items/{item_id}"
                 self.send_response(303)
