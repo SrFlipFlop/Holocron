@@ -33,8 +33,8 @@ def page(title, body, active=''):
             f'<main id="content">{body}</main></div></div></body></html>')
 
 
-def _capture():
-    return ('<details class="capture-panel" open><summary>Capture a link</summary>'
+def _capture(expanded=False):
+    return (f'<details class="capture-panel"{" open" if expanded else ""}><summary>Capture a link</summary>'
             '<form method="post" action="/capture"><label for="url">Public URL</label>'
             '<input id="url" name="url" type="url" required maxlength="2048" placeholder="https://publisher.example/article">'
             '<label for="note">Private note (optional)</label><textarea id="note" name="note" maxlength="4096" rows="2"></textarea>'
@@ -153,17 +153,23 @@ def _topic(connection, name, proposals, pages, items):
     for proposal in related:
         body += (f'<article class="proposal-card"><h3><a href="/proposals/{proposal["id"]}">{_esc(proposal["title"])}</a></h3>'
                  f'<p class="meta">Proposal #{proposal["id"]} · {_esc(proposal["status"])}</p></article>')
-    body += '<h2>Cited claims</h2><p class="meta">Source-relative statements. Evidence links do not establish publisher correctness.</p>'
-    citations = [citation for proposal in related for citation in proposal['citations']]
+    body += '<h2>Claims and review history</h2><p class="meta">Source-relative statements, including unpublished drafts. Evidence links do not establish publisher correctness.</p>'
+    citations = [(proposal, citation) for proposal in related for citation in proposal['citations']]
     if not citations:
         body += '<p class="meta">No claims recorded for this topic.</p>'
-    for citation in citations:
+    for proposal, citation in citations:
+        review_state = {'accept': 'Accepted by owner', 'correct': 'Corrected by owner',
+                        'reject': 'Rejected model draft', 'defer': 'Deferred model draft',
+                        'pending': 'Unreviewed model draft'}.get(proposal['status'], proposal['status'])
         passage = connection.execute('SELECT 1 FROM passages WHERE id=? AND version_id=?',
                                      (citation.get('passage'), citation['version'])).fetchone()
         link = (f'<a href="/sources/{citation["version"]}#passage-{citation["passage"]}">'
                 f'Source version #{citation["version"]}, passage #{citation["passage"]}</a>' if passage else
                 '<span class="warning">Missing citation: retained passage unavailable.</span>')
-        body += f'<blockquote><p>{_esc(citation["text"])}</p><footer>{link}</footer></blockquote>'
+        body += (f'<blockquote><p>{_esc(citation["text"])}</p><footer>'
+                 f'{_esc(review_state)} · <a href="/proposals/{proposal["id"]}">Proposal #{proposal["id"]}</a><br>'
+                 f'<a href="/items/{proposal["item_id"]}">Source item: {_esc(proposal["title"])}</a> · '
+                 f'{link}</footer></blockquote>')
     body += '<h2>Source items and personal notes</h2>' + _source_list([i for i in items if i['id'] in item_ids])
     return name, body
 
@@ -211,7 +217,7 @@ def render(connection, path):
     waiting = connection.execute("SELECT COUNT(*) FROM jobs WHERE status='waiting'").fetchone()[0]
     body = (f'<p class="eyebrow">COLLECT → UNDERSTAND → CONNECT</p><h1>{heading}</h1>'
             '<p class="lead">Capture what matters. Connect it through retained evidence and your review.</p>'
-            + _capture() + f'<p class="meta">{waiting} waiting {"job" if waiting == 1 else "jobs"} · '
+            + _capture(expanded=location.path == '/inbox') + f'<p class="meta">{waiting} waiting {"job" if waiting == 1 else "jobs"} · '
             '<a href="/backlog">View work backlog</a></p>')
     if location.path == '/':
         body += ('<h2>Topics in your archive</h2><p class="meta">Membership comes from proposed topics and your corrections.</p>'

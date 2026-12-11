@@ -362,6 +362,57 @@ class SupervisorRuntimeTest(unittest.TestCase):
         self.assertEqual(analysis_calls, [])
         self.assertEqual(discovery_calls, [])
 
+    def test_stopped_supervisor_admits_no_analysis_even_when_enabled(self):
+        self._enable_runtime()
+        admitted = []
+
+        def analyzer(database, **options):
+            admitted.append(database)
+            return "proposed"
+
+        supervisor = runtime.Supervisor(self.database, self.credentials, analyzer=analyzer)
+        supervisor.stop()
+        self.assertEqual(supervisor.tick_analysis(), "stopped")
+        self.assertEqual(admitted, [])
+
+    def test_discovery_disable_during_poll_prevents_next_poller(self):
+        self._enable_runtime(analysis=False, discovery=True)
+        admitted = []
+
+        def first_poller(database):
+            admitted.append("first")
+            with app.connect(database) as connection:
+                runtime.save(connection, {}, self.credentials)
+            return "polled"
+
+        def second_poller(database):
+            admitted.append("second")
+            return "polled"
+
+        supervisor = runtime.Supervisor(
+            self.database, self.credentials, pollers=[first_poller, second_poller])
+        self.assertEqual(supervisor.tick_discovery(), "polled")
+        self.assertEqual(admitted, ["first"])
+
+    def test_stop_during_manual_discovery_prevents_later_pollers_and_ticks(self):
+        self._enable_runtime(analysis=False, discovery=True)
+        admitted = []
+
+        def first_poller(database):
+            admitted.append("first")
+            supervisor.stop()
+            return "polled"
+
+        def second_poller(database):
+            admitted.append("second")
+            return "polled"
+
+        supervisor = runtime.Supervisor(
+            self.database, self.credentials, pollers=[first_poller, second_poller])
+        self.assertEqual(supervisor.tick_discovery(), "polled")
+        supervisor.tick_discovery()
+        self.assertEqual(admitted, ["first"])
+
     def test_enabled_queued_public_source_reaches_proposal_through_real_worker(self):
         app.capture(self.database, "https://publisher.example/advisory", "private strategy note")
         self._enable_runtime(analysis=True, discovery=False, allowed_hosts="publisher.example")

@@ -1,10 +1,42 @@
 """Workspace behavior through public rendering with real retained records."""
 import tempfile
 import unittest
+from html.parser import HTMLParser
 from pathlib import Path
 
 from holocron import app, review, workspace
 from holocron.worker import process_next
+
+
+class ClaimReader(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.claims = []
+        self.current = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag == 'blockquote':
+            self.current = ''
+
+    def handle_data(self, data):
+        if self.current is not None:
+            self.current += data
+
+    def handle_endtag(self, tag):
+        if tag == 'blockquote':
+            self.claims.append(self.current)
+            self.current = None
+
+
+class CaptureReader(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.expanded = None
+
+    def handle_starttag(self, tag, attrs):
+        fields = dict(attrs)
+        if tag == 'details' and fields.get('class') == 'capture-panel':
+            self.expanded = 'open' in fields
 
 
 class WorkspaceTest(unittest.TestCase):
@@ -40,6 +72,17 @@ class WorkspaceTest(unittest.TestCase):
             self.assertIn(f'href="{path}"', inbox)
         self.assertIn('action="/search"', inbox)
 
+    def test_map_capture_starts_collapsed_and_inbox_capture_starts_expanded(self):
+        for path, expanded in [('/', False), ('/inbox', True)]:
+            with self.subTest(path=path):
+                document = self.render(path)
+                reader = CaptureReader()
+                reader.feed(document)
+                self.assertEqual(reader.expanded, expanded)
+                self.assertIn('name="url"', document)
+                self.assertIn('name="note"', document)
+                self.assertIn('type="submit"', document)
+
     def propose(self, url, title, topic='Security', passage_id=1):
         app.capture(self.database, url, 'Personal context: ' + title)
         text = title + ' retained evidence.'
@@ -68,6 +111,27 @@ class WorkspaceTest(unittest.TestCase):
         library = self.render('/library')
         self.assertIn('href="/pages/1"', library)
         self.assertIn('Defence &amp; response', library)
+
+    def test_topic_statements_keep_source_and_review_state_next_to_each_claim(self):
+        for number, (decision, label) in enumerate([
+                ('accept', 'Accepted by owner'), ('correct', 'Corrected by owner'),
+                ('reject', 'Rejected model draft'), ('defer', 'Deferred model draft'),
+                (None, 'Unreviewed model draft')], 1):
+            self.propose(f'https://example.com/report-{number}', f'Report {number}')
+            if decision:
+                with app.connect(self.database) as connection:
+                    review.decide(connection, number, {'decision': decision, 'acknowledge': 'yes'})
+        reader = ClaimReader()
+        reader.feed(self.render('/topics?name=Security'))
+        self.assertEqual(len(reader.claims), 5)
+        for number, label in enumerate(['Accepted by owner', 'Corrected by owner',
+                                        'Rejected model draft', 'Deferred model draft',
+                                        'Unreviewed model draft'], 1):
+            statement = next(claim for claim in reader.claims if f'Report {number} retained evidence.' in claim)
+            self.assertIn(label, statement)
+            self.assertIn(f'Proposal #{number}', statement)
+            self.assertIn(f'Source item: Report {number}', statement)
+            self.assertIn(f'Source version #{number}', statement)
 
     def test_library_search_finds_reviewed_page_by_source_title_and_owner_note(self):
         self.propose('https://example.com/retention', 'Distinctive retention report', 'Initial assignment')
