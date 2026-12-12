@@ -806,6 +806,80 @@ class BatchCaptureAndRecoveryTest(unittest.TestCase):
         _, search_doc, _ = self.request("/library?q=SECRET-ORIGINAL-A")
         self.assertIn(f'href="{c_path}"', search_doc)
 
+    def test_text_forms_accept_full_unicode_boundary_with_metadata_and_keep_other_routes_bounded(self):
+        from holocron.worker import process_next
+
+        text = "😀" * 40_000  # Four UTF-8 bytes / twelve percent-encoded bytes per character.
+        fields = {
+            "source_text": text, "coverage": "full", "title": "😀" * 300,
+            "attribution": "😀" * 200,
+            "note": "PRIVATE-UNICODE-NOTE" + "😀" * (4096 - len("PRIVATE-UNICODE-NOTE")),
+        }
+        standalone = dict(fields, url="https://example.com/" + "😀" * (2048 - len("https://example.com/")))
+        status, _, first_loc = self.request("/capture/text", data=standalone)
+        self.assertEqual(status, 200)
+        first_path = first_loc.removeprefix(self.base)
+        _, _, origin_loc = self.request("/capture", data={"url": "https://x.com/owner/status/unicode"})
+        origin_path = origin_loc.removeprefix(self.base)
+
+        def unsupported_post(_url):
+            raise ValueError("Unsupported post; supply source text.")
+
+        with self.assertRaisesRegex(ValueError, "Unsupported post"):
+            process_next(self.database, fetcher=unsupported_post, acquire_only=True)
+        status, _, recovered_loc = self.request(f"{origin_path}/recover/text", data=fields)
+        self.assertEqual(status, 200)
+        self.assertEqual(recovered_loc, origin_loc)
+
+        for path in ("/capture/text", f"{origin_path}/recover/text"):
+            with self.subTest(path=path):
+                self.assertEqual(self.request(path, data=dict(fields, source_text=text + "😀"))[0], 400)
+                self.assertEqual(self.request(path, data=dict(fields, source_text="😀" * 60_000))[0], 400)
+        self.assertEqual(self.request("/capture", data={"url": "https://example.com/too-large", "note": "😀" * 6000})[0], 400)
+        self.assertEqual(self.request(f"{origin_path}/recover/link", data={"url": "https://example.com/too-large", "note": "😀" * 6000})[0], 400)
+
+        def no_fetch(_url):
+            self.fail("Owner-supplied evidence must not be fetched externally")
+
+        # Supplied content needs no new acquisition attempt; the earlier blocked
+        # acquisition remains explicitly free of inference consumption.
+        self.assertEqual(process_next(self.database, fetcher=no_fetch, acquire_only=True), "idle")
+        _, acquisition, _ = self.request("/processing/attempts/1")
+        self.assertIn("No model inference performed", acquisition)
+        self.assertNotIn("PRIVATE-UNICODE-NOTE", acquisition)
+        self.stop_server()
+        self.start_server()
+        payloads = []
+
+        def analyze(payload):
+            payloads.append(payload)
+            self.assertEqual(payload["provenance"], "owner-supplied")
+            self.assertEqual(payload["passages"], [{"id": 1, "text": text}])
+            self.assertNotIn("PRIVATE-UNICODE-NOTE", repr(payload))
+            return {
+                "brief_summary": "Unicode source summary.", "detailed_summary": "Retained Unicode source details.",
+                "takeaways": [{"kind": "claim", "text": "Unicode evidence retained."}],
+                "claims": [{"text": "Unicode evidence retained.", "passage_id": 1}], "topic": "Unicode",
+            }
+
+        for _ in range(2):
+            self.assertEqual(process_next(self.database, fetcher=no_fetch, analyzer=analyze), "proposed")
+        self.assertEqual(len(payloads), 2)
+        self.assertEqual(process_next(self.database, fetcher=no_fetch, analyzer=analyze), "idle")
+        self.stop_server()
+        self.start_server()
+        for path in (first_path, origin_path):
+            _, reader, _ = self.request(path)
+            self.assertIn(text, reader)
+            self.assertIn("Unicode source summary.", reader)
+            self.assertIn("Owner-supplied source text", reader)
+            self.assertIn("PRIVATE-UNICODE-NOTE", reader)
+        for path in ("/processing", "/processing/attempts/1", "/processing/attempts/2", "/processing/attempts/3"):
+            _, monitor, _ = self.request(path)
+            self.assertNotIn("PRIVATE-UNICODE-NOTE", monitor)
+        _, acquisition, _ = self.request("/processing/attempts/1")
+        self.assertIn("No model inference performed", acquisition)
+
 
 if __name__ == "__main__":
     unittest.main()

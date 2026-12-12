@@ -570,7 +570,10 @@ class CaptureHandler(BaseHTTPRequestHandler):
             return
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            max_size = 262144 if (capture_text_post or recover_text_post) else 65536
+            # Each Unicode character can require four UTF-8 bytes, each escaped
+            # as %XX. Include every bounded text-form field plus keys/separators.
+            text_form_max = 12 * (40_000 + 4096 + 300 + 200 + 2048) + 1024
+            max_size = text_form_max if (capture_text_post or recover_text_post) else 65536
             if size < 0 or size > max_size:
                 raise ValueError("Form is too large.")
             fields = parse_qs(self.rfile.read(size).decode("utf-8"), keep_blank_values=True, strict_parsing=True)
