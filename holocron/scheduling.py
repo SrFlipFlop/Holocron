@@ -76,25 +76,40 @@ def eligibility(connection, job_id, now=None):
     if not policy['analysis_enabled']:
         return False, 'Background analysis paused in Settings; enable analysis to resume', None
     pause = connection.execute('SELECT reason,retry_at FROM provider_pause WHERE id=1').fetchone()
+    selected = bool(connection.execute('SELECT 1 FROM process_now WHERE job_id=?', (job_id,)).fetchone())
+    cap = policy['workload_cap']
+    times = connection.execute('SELECT admitted_at FROM analysis_admissions WHERE admitted_at > ? ORDER BY admitted_at DESC LIMIT ?',
+                               ((now-timedelta(hours=24)).isoformat(), cap)).fetchall() if cap else []
+    cap_reset = datetime.fromisoformat(times[-1][0]) + timedelta(hours=24) if cap and len(times) >= cap else None
+
+    def next_eligible(at):
+        if not at:
+            return None
+        instant = datetime.fromisoformat(at) if isinstance(at, str) else at
+        candidates = [now, instant]
+        if cap_reset:
+            candidates.append(cap_reset)
+        if retry:
+            candidates.append(datetime.fromisoformat(retry))
+        if pause and pause[1]:
+            candidates.append(datetime.fromisoformat(pause[1]))
+        instant = max(candidates)
+        if not selected and not allowed(instant, policy):
+            instant = next_window(instant, policy)
+        return instant.isoformat()
     if pause and (not pause[1] or datetime.fromisoformat(pause[1]) > now):
-        return False, 'Provider pause: ' + pause[0], pause[1]
+        return False, 'Provider pause: ' + pause[0], next_eligible(pause[1])
     if status == 'needs_owner_action':
         return False, 'Owner action required; resolve access/authentication and Retry job', None
     if retry and datetime.fromisoformat(retry) > now:
-        return False, 'Retry backoff; capacity unknown unless reported by provider', retry
+        return False, 'Retry backoff; capacity unknown unless reported by provider', next_eligible(retry)
     live = connection.execute("SELECT lease_until FROM jobs WHERE status='running' AND lease_until >= ? LIMIT 1", (now.isoformat(),)).fetchone()
     if live:
         return False, 'Another job has an active lease; sequential processing', live[0]
-    cap = policy['workload_cap']
-    if cap:
-        times = connection.execute('SELECT admitted_at FROM analysis_admissions WHERE admitted_at > ? ORDER BY admitted_at DESC LIMIT ?', ((now-timedelta(hours=24)).isoformat(), cap)).fetchall()
-        if len(times) >= cap:
-            reset = datetime.fromisoformat(times[-1][0]) + timedelta(hours=24)
-            if not connection.execute('SELECT 1 FROM process_now WHERE job_id=?', (job_id,)).fetchone() and not allowed(reset, policy):
-                reset = next_window(reset, policy)
-            return False, 'Workload cap reached (analysis admissions per rolling 24 hours)', reset.isoformat()
+    if cap_reset:
+        return False, 'Workload cap reached (analysis admissions per rolling 24 hours)', next_eligible(cap_reset)
     if not connection.execute('SELECT 1 FROM process_now WHERE job_id=?', (job_id,)).fetchone() and not allowed(now, policy):
-        return False, 'Scheduled wait (' + policy['hours_start'] + '–' + policy['hours_end'] + ' ' + policy['timezone'] + ')', next_window(now, policy).isoformat()
+        return False, 'Scheduled wait (' + policy['hours_start'] + '–' + policy['hours_end'] + ' ' + policy['timezone'] + ')', next_eligible(now)
     selected = connection.execute('SELECT 1 FROM process_now WHERE job_id=?', (job_id,)).fetchone()
     return True, ('Process now requested; hours bypassed once' if selected else 'Eligible for analysis') + '; provider capacity unknown', now.isoformat()
 

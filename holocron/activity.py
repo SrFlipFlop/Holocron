@@ -1056,10 +1056,15 @@ def render(connection, path, *, now=None):
         '<p class="lead">Durable activity, work backlog controls, and honest observed consumption across task types, providers, models, and periods.</p>'
     )
 
+    admitted = connection.execute("SELECT COUNT(*) FROM analysis_admissions WHERE admitted_at > ?", ((now_dt - timedelta(hours=24)).isoformat(),)).fetchone()[0]
+    body += ('<div class="pu-banner">Allowed analysis hours: ' + _esc(rt['hours_start']) + '–' + _esc(rt['hours_end']) + ' ' + _esc(rt['timezone']) +
+             ' (equal times: all day). Workload cap: ' + _esc(str(rt['workload_cap']) if rt['workload_cap'] else 'uncapped') +
+             ' · ' + str(admitted) + ' analysis admissions in the last rolling 24 hours, including retries. Acquisition and eligibility waits are not inference attempts. '
+             'Process now bypasses hours once; other waits still apply.</div>')
     if pause:
         body += (
             f'<div class="pu-banner"><strong>Provider pause:</strong> {_esc(pause[0])} · '
-            f'Next eligible: {_esc(pause[1] or "owner retry required")}</div>'
+            f'Observed provider reset: {_esc(pause[1] or "not supplied; owner retry required")}</div>'
         )
     if not rt["analysis_enabled"]:
         body += (

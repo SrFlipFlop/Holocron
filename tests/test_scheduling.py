@@ -169,3 +169,24 @@ class SchedulingTest(unittest.TestCase):
         self.assertEqual(self.run_at('2026-12-15T12:00:00+00:00'), 'idle')
         self.request('/jobs/1/retry', data={})
         self.assertEqual(self.run_at('2026-12-15T12:00:00+00:00'), 'proposed')
+
+    def test_next_eligibility_combines_provider_reset_with_allowed_hours(self):
+        from urllib.error import HTTPError
+        from email.message import Message
+        self.configure(hours_start='22:00', hours_end='06:00')
+        self.request('/capture', data=dict(url='https://example.com/combined'))
+        self.request('/jobs/1/process-now', data={})
+        headers = Message()
+        headers['Retry-After'] = '3600'
+        def limited(_):
+            raise HTTPError('https://api.openai.com/v1/responses', 429, 'limit', headers, None)
+        with patch('holocron.worker.datetime') as clock:
+            clock.now.return_value = datetime.fromisoformat('2026-12-12T12:00:00+00:00')
+            with self.assertRaises(HTTPError):
+                worker.process_next(self.database, fetcher=lambda _: SOURCE_FIXTURE, analyzer=limited, app_managed=True)
+        with patch('holocron.scheduling.datetime') as clock:
+            clock.now.return_value = datetime.fromisoformat('2026-12-12T12:30:00+00:00')
+            clock.fromisoformat.side_effect = datetime.fromisoformat
+            self.assertIn('Next eligible: 2026-12-12 22:00 +0100 Europe/Madrid', self.request('/items/1')[1])
+        self.assertEqual(self.run_at('2026-12-12T13:00:00+00:00'), 'idle')
+        self.assertEqual(self.run_at('2026-12-12T21:00:00+00:00'), 'proposed')

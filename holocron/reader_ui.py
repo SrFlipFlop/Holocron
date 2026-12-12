@@ -109,12 +109,11 @@ def _reader(connection, item_id, analysis_id=None):
         if job[1]:
             side += f'<p>Worker issue: {esc(job[1])}</p>'
         if job[0] in ('retry_at', 'needs_owner_action'):
-            side += (f'<p>Next eligible: {esc(job[3] or "owner action required")}</p>'
-                     '<p>Check <a href="/settings">Settings</a> and <a href="/backlog">Work backlog</a> to resolve access or provider issues.</p>'
+            side += ('<p>Check <a href="/settings">Settings</a> and <a href="/backlog">Work backlog</a> to resolve access or provider issues.</p>'
                      f'<form method="post" action="/jobs/{job[2]}/retry"><button>Retry job</button></form>')
         pause = connection.execute('SELECT reason,retry_at FROM provider_pause WHERE id=1').fetchone()
         if pause and not aid:
-            side += f'<p class="hr-notice">Provider pause: {esc(pause[0])}. Next eligible: {esc(pause[1] or "owner retry required")}.</p>'
+            side += f'<p class="hr-notice">Provider pause: {esc(pause[0])}. Observed provider reset: {esc(pause[1] or "not supplied; owner retry required")}.</p>'
     proposals = connection.execute('SELECT p.id,p.status FROM proposals p JOIN analyses a ON a.id=p.analysis_id JOIN source_versions v ON v.id=a.version_id WHERE v.item_id=? ' + ('AND a.id=? ' if analysis_id else '') + 'ORDER BY p.id DESC', (item_id, aid) if analysis_id else (item_id,)).fetchall()
     side += '<h3>Page proposals</h3>' + (''.join(f'<p><a href="/proposals/{pid}">Review proposal #{pid}</a> · {esc(state)}</p>' for pid, state in proposals) or '<p>No proposal is ready for review.</p>')
     side += '<details><summary>Source and analysis history</summary>'
