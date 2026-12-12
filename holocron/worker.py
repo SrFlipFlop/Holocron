@@ -418,6 +418,23 @@ def _infer_provider_and_billing(analyzer, model, provider, billing_mode):
     return provider, billing_mode
 
 
+def _observed_retry_at(headers, now):
+    value = headers.get("Retry-After") if headers else None
+    if not value:
+        return None
+    try:
+        instant = now + timedelta(seconds=max(0, int(value)))
+    except (ValueError, OverflowError):
+        try:
+            instant = parsedate_to_datetime(value)
+            if instant.tzinfo is None:
+                return None
+            instant = instant.astimezone(timezone.utc)
+        except (ValueError, TypeError, OverflowError):
+            return None
+    return max(now, instant).isoformat()
+
+
 def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fixture", *, acquire_only=False, provider=None, billing_mode=None, app_managed=False):
     """Claim one waiting item, retain source, and commit its reviewable analysis."""
     initialize(Path(database))
@@ -672,15 +689,7 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                 reason = f"Provider HTTP {error.code}; authentication/access failure. Reconnect or resolve eligibility, then Retry job."
             else:
                 reason = f"Provider HTTP {error.code}; capacity unknown. Check ChatGPT Settings -> Usage; owner retry required unless reset supplied."
-            reset = error.headers.get("Retry-After") if isinstance(error, urllib.error.HTTPError) and error.headers else None
-            if reset:
-                try:
-                    retry_at = (ended_dt + timedelta(seconds=max(0, int(reset)))).isoformat()
-                except (ValueError, OverflowError):
-                    try:
-                        retry_at = parsedate_to_datetime(reset).astimezone(timezone.utc).isoformat()
-                    except (ValueError, TypeError, OverflowError):
-                        pass
+            retry_at = _observed_retry_at(getattr(error, "headers", None), ended_dt)
             if retry_at:
                 state = "retry_at"
                 reason = f"Provider HTTP {error.code}; waiting for observed reset."
@@ -688,6 +697,12 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
             err_code = (error_obs or {}).get("error_code")
             if err_code:
                 reason = f"Provider HTTP 503 ({err_code}); scheduled bounded retry."
+        observed_backoff = None
+        if stage == "inference" and isinstance(error, urllib.error.HTTPError) and error.code == 503:
+            observed_backoff = _observed_retry_at(error.headers, ended_dt)
+            if observed_backoff:
+                state, retry_at = "retry_at", observed_backoff
+                reason = "Provider HTTP 503; capacity unavailable; waiting for observed reset."
         if stage == "prepare":
             final_task = "source_acquisition"
             final_provider = None
@@ -718,7 +733,7 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                     observation=final_obs, retry_at=retry_at,
                 )
                 return "superseded"
-            if app_managed and stage == "inference" and not provider_error:
+            if app_managed and stage == "inference" and not provider_error and not observed_backoff:
                 connection.execute("INSERT INTO automatic_failures(job_id,failures) VALUES (?,1) ON CONFLICT(job_id) DO UPDATE SET failures=failures+1", (job_id,))
                 failures = connection.execute("SELECT failures FROM automatic_failures WHERE job_id=?", (job_id,)).fetchone()[0]
                 if failures >= 3:
@@ -726,7 +741,7 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                     reason = "Automatic retry limit reached (3 failed analysis admissions); capacity unknown. Resolve the provider/source issue, then Retry job."
                 else:
                     reason += f" Automatic retry {failures}/3; next attempt after 15 minutes."
-            if provider_error:
+            if provider_error or observed_backoff:
                 connection.execute("INSERT OR REPLACE INTO provider_pause (id, reason, retry_at) VALUES (1, ?, ?)",
                                    (reason, retry_at))
             connection.execute("UPDATE jobs SET status = ?, lease_until = NULL, claim_token = NULL, "
