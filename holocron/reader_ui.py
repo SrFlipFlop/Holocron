@@ -138,9 +138,17 @@ def _reader(connection, item_id, analysis_id=None):
         body += '<section class="hr-note"><h2>Personal notes · yours</h2>'
         captures = connection.execute('SELECT original_url,note,provenance,captured_at FROM captures WHERE item_id=? ORDER BY id', (item_id,)).fetchall()
         notes = [(note, None) for _, note, _, _ in captures if note]
+        origin_labels = {}
         for origin_id, origin_url, _assoc_note, _assoc_at in linked_origins:
+            label = origin_url
+            if not label:
+                origin_version = connection.execute(
+                    'SELECT title FROM source_versions WHERE item_id=? ORDER BY id DESC LIMIT 1', (origin_id,),
+                ).fetchone()
+                label = (origin_version[0] if origin_version else '') or f'Source item #{origin_id}'
+            origin_labels[origin_id] = label
             for (onote,) in connection.execute("SELECT note FROM captures WHERE item_id=? AND note<>'' ORDER BY id", (origin_id,)):
-                notes.append((onote, (origin_id, origin_url)))
+                notes.append((onote, (origin_id, label)))
         if notes:
             for note, origin_ref in notes:
                 if origin_ref:
@@ -157,8 +165,11 @@ def _reader(connection, item_id, analysis_id=None):
                     'SELECT original_url,note,provenance,captured_at FROM captures WHERE item_id=? ORDER BY id',
                     (origin_id,),
                 ).fetchall()
-                body += (f'<li><strong>Linked encounter</strong> · <a href="/items/{origin_id}">Source item #{origin_id}</a> · '
-                         f'linked {esc(assoc_at)}<br><a href="{esc(origin_url)}">{esc(origin_url)}</a>')
+                link_label = f'Source item #{origin_id}' if origin_url else origin_labels[origin_id]
+                body += (f'<li><strong>Linked encounter</strong> · <a href="/items/{origin_id}">{esc(link_label)}</a> · '
+                         f'linked {esc(assoc_at)}')
+                if origin_url.startswith(('http://', 'https://')):
+                    body += f'<br><a href="{esc(origin_url)}">{esc(origin_url)}</a>'
                 if assoc_note:
                     body += f'<p>Recovery note: {esc(assoc_note)}</p>'
                 for ourl, onote, oprov, oat in origin_caps:

@@ -972,5 +972,57 @@ class BatchCaptureAndRecoveryTest(unittest.TestCase):
         self.assertEqual(self.request("/processing/attempts/2")[0], 404)
 
 
+    def test_url_less_linked_encounter_keeps_readable_title_notes_and_analysis_history(self):
+        from holocron.worker import process_next
+
+        text = "Standalone source evidence retained separately from private notes."
+        status, _, location = self.request("/capture/text", data={
+            "source_text": text, "coverage": "full", "title": "<Standalone origin>",
+            "note": "SECRET-STANDALONE-ORIGIN-NOTE",
+        })
+        self.assertEqual(status, 200)
+        origin_path = location.removeprefix(self.base)
+        payloads = []
+
+        def analyze(payload):
+            payloads.append(payload)
+            self.assertNotIn("SECRET-", repr(payload))
+            return {"brief_summary": "Retained source explanation.", "detailed_summary": "Source details remain readable.",
+                    "takeaways": [], "claims": [], "topic": "Retained sources"}
+
+        self.assertEqual(process_next(self.database, analyzer=analyze), "proposed")
+        status, _, target_loc = self.request(f"{origin_path}/recover/link", data={
+            "url": "https://publisher.example/linked-standalone", "note": "SECRET-LINK-NOTE",
+        })
+        self.assertEqual(status, 200)
+        target_path = target_loc.removeprefix(self.base)
+        self.assertEqual(process_next(self.database, fetcher=lambda _url: {
+            "title": "Linked article", "publisher": "Publisher", "text": "Underlying article evidence.",
+        }, analyzer=analyze), "proposed")
+        self.assertEqual(len(payloads), 2)
+        self.assertEqual(payloads[0]["provenance"], "owner-supplied")
+        self.assertIn(text, repr(payloads[0]))
+        self.assertNotIn(text, repr(payloads[1]))
+        self.stop_server()
+        self.start_server()
+        reader = self.request(target_path)[1]
+        self.assertIn(f'<a href="{origin_path}">&lt;Standalone origin&gt;</a>', reader)
+        self.assertNotIn(f'<a href="{origin_path}"></a>', reader)
+        self.assertNotIn('href=""', reader)
+        self.assertIn("SECRET-STANDALONE-ORIGIN-NOTE", reader)
+        self.assertIn("SECRET-LINK-NOTE", reader)
+        self.assertIn(text, self.request(origin_path)[1])
+        self.assertIn(text, self.request("/analyses/1")[1])
+        monitor = self.request("/processing")[1]
+        self.assertIn("2 total", monitor)
+        self.assertNotIn("SECRET-", monitor)
+        for attempt in (1, 2):
+            detail = self.request(f"/processing/attempts/{attempt}")[1]
+            self.assertIn("source_analysis", detail)
+            self.assertIn("proposed", detail)
+            self.assertNotIn("SECRET-", detail)
+        self.assertEqual(process_next(self.database, analyzer=analyze), "idle")
+
+
 if __name__ == "__main__":
     unittest.main()
