@@ -129,8 +129,9 @@ def initialize(database):
     with connect(database) as connection:
         connection.execute("PRAGMA journal_mode = WAL")
         connection.executescript(SCHEMA + review.SCHEMA + discovery.SCHEMA + kev.SCHEMA)
-        from . import runtime
+        from . import runtime, activity
         runtime.initialize(connection)
+        activity.initialize(connection)
         version_columns = {row[1] for row in connection.execute("PRAGMA table_info(source_versions)")}
         if "coverage" not in version_columns:
             connection.execute("ALTER TABLE source_versions ADD COLUMN coverage TEXT NOT NULL DEFAULT 'excerpt'")
@@ -240,35 +241,11 @@ class CaptureHandler(BaseHTTPRequestHandler):
                       '/' if route.startswith('/topics') else '')
             self.respond(200, page(*rendered, active=active), headers)
             return
-        if self.path == "/backlog":
-            with connect(self.server.database) as connection:
-                pause = connection.execute("SELECT reason, retry_at FROM provider_pause WHERE id = 1").fetchone()
-                jobs = connection.execute(
-                    "SELECT j.id, j.item_id, i.original_url, j.status, j.created_at, j.attempts, "
-                    "j.retry_at, j.last_error, j.priority, j.lease_until FROM jobs j "
-                    "JOIN source_items i ON i.id = j.item_id ORDER BY j.priority DESC, "
-                    "EXISTS(SELECT 1 FROM captures c WHERE c.item_id = j.item_id AND c.provenance = 'manual capture') DESC, j.id"
-                ).fetchall()
-            body = '<p><a href="/inbox">← Inbox</a></p><p>Higher priority first, then manual captures, then oldest jobs.</p>'
-            if pause:
-                body += f'<p>Provider pause: {html.escape(pause[0])} · Next eligible: {html.escape(pause[1] or "owner retry required")}</p>'
-            body += f'<p>{sum(job[5] for job in jobs)} attempted · {sum(job[3] == "proposed" for job in jobs)} completed</p>'
-            for jid, iid, url, status, created, attempts, retry, error, priority, lease in jobs:
-                eligible = retry or ('owner retry required' if status == 'needs_owner_action' else 'now')
-                if status == 'proposed':
-                    eligible = 'completed'
-                elif pause:
-                    eligible = pause[1] or 'owner retry required'
-                reason = error or ('Worker has not claimed this job' if not attempts else 'No pause recorded')
-                body += (f'<article><h2><a href="/items/{iid}">{html.escape(url)}</a></h2>'
-                         f'<p>State: {html.escape(status)} · Queued since: {html.escape(created)}</p>'
-                         f'<p>Attempts: {attempts} · Next eligible: {html.escape(eligible)}</p>'
-                         f'<p>Pause reason: {html.escape(reason)} · Lease: {html.escape(lease or "none")}</p>'
-                         f'<p>Priority: {priority}</p><form method="post" action="/jobs/{jid}/priority">'
-                         '<label>Priority (higher first)<input type="number" name="priority" min="-100" max="100" required></label>'
-                         '<button>Set priority</button></form>'
-                         f'<form method="post" action="/jobs/{jid}/retry"><button>Retry job</button></form></article>')
-            self.respond(200, page("Work backlog", body))
+        from . import activity
+        with connect(self.server.database) as connection:
+            activity_page = activity.render(connection, self.path)
+        if activity_page is not None:
+            self.respond(200, page(*activity_page, active="/backlog"))
             return
         with connect(self.server.database) as connection:
             review_body = discovery.render(connection, self.path)
