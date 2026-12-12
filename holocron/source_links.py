@@ -1,6 +1,14 @@
 """Read retained direct-source recovery chains without rewriting their history."""
 
 
+def is_resolved(connection, item_id):
+    return connection.execute(
+        "SELECT 1 FROM source_items i WHERE i.id=? AND (i.status='resolved' OR EXISTS ("
+        "SELECT 1 FROM source_associations sa WHERE sa.origin_item_id=i.id "
+        "AND sa.relation='direct_source_recovery'))", (item_id,),
+    ).fetchone() is not None
+
+
 def terminal_item(connection, item_id, *, forbidden=()):
     seen = set(forbidden)
     while True:

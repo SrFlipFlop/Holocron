@@ -894,5 +894,83 @@ class BatchCaptureAndRecoveryTest(unittest.TestCase):
         self.assertIn("No durable attempts have been recorded yet", monitor)
 
 
+    def test_resolved_discoveries_keep_context_without_requeue_on_capture_batch_or_promotion(self):
+        from holocron.discovery import poll_next
+        from holocron.worker import process_next
+
+        self.assertEqual(self.request("/sources/register", data={
+            "name": "Discovery recovery feed", "url": "https://publisher.example/feed",
+            "terms_url": "https://publisher.example/terms", "interval": "3600",
+            "keywords": "recovery", "approved": "yes",
+        })[0], 200)
+        origin_urls = [f"https://www.linkedin.com/posts/discovered-{n}" for n in range(1, 4)]
+        rss = ("<rss><channel>" + "".join(
+            f"<item><guid>encounter-{n}</guid><link>{url}</link><title>Discovered recovery {n}</title></item>"
+            for n, url in enumerate(origin_urls, 1)
+        ) + "</channel></rss>").encode()
+        self.assertEqual(poll_next(self.database, lambda *_: (200, {}, rss)), "polled")
+        payloads = []
+        fetched = []
+        target_url = "https://publisher.example/shared-recovered-article"
+
+        def fetch(url):
+            fetched.append(url)
+            self.assertEqual(url, target_url, "Resolved discovery must never be fetched")
+            return {"title": "Shared recovered source", "publisher": "Publisher", "coverage": "full",
+                    "text": "Only the underlying article evidence is analyzed."}
+
+        def analyze(payload):
+            payloads.append(payload)
+            self.assertEqual(payload["url"], target_url)
+            self.assertNotIn("SECRET-", repr(payload))
+            return {"brief_summary": "Shared recovered summary.", "detailed_summary": "Recovered evidence details.",
+                    "takeaways": [], "claims": [], "topic": "Recovery"}
+
+        self.assertEqual(process_next(self.database, fetcher=fetch, analyzer=analyze), "idle")
+        for item_id, origin_url in enumerate(origin_urls, 1):
+            with self.subTest(action=("capture", "batch", "promote")[item_id - 1]):
+                self.assertIn(f'action="/items/{item_id}/promote"', self.request(f"/items/{item_id}")[1])
+                status, _, target_loc = self.request(f"/items/{item_id}/recover/link", data={
+                    "url": target_url, "note": f"SECRET-RECOVERY-{item_id}",
+                })
+                self.assertEqual(status, 200)
+                target_path = target_loc.removeprefix(self.base)
+                if item_id == 1:
+                    self.assertEqual(self.request("/capture", data={
+                        "url": origin_url, "note": "SECRET-RECAPTURE",
+                    })[0], 200)
+                elif item_id == 2:
+                    self.assertEqual(self.request("/capture", data={
+                        "url": origin_url + "\n" + origin_urls[0], "note": "SECRET-BATCH-RECAPTURE",
+                    })[0], 200)
+                else:
+                    self.assertEqual(self.request(f"/items/{item_id}/promote", data={})[0], 400)
+                if item_id == 1:
+                    self.assertEqual(process_next(self.database, fetcher=fetch, analyzer=analyze), "proposed")
+                self.assertEqual(process_next(self.database, fetcher=fetch, analyzer=analyze), "idle")
+                origin_doc = self.request(f"/items/{item_id}")[1]
+                self.assertIn("Resolved", origin_doc)
+                self.assertNotIn(f'action="/items/{item_id}/promote"', origin_doc)
+                self.assertIn(f"encounter-{item_id}", origin_doc)
+
+        self.assertEqual(fetched, [target_url])
+        self.assertEqual(len(payloads), 1)
+        self.stop_server()
+        self.start_server()
+        terminal = self.request(target_path)[1]
+        for expected in origin_urls + ["SECRET-RECAPTURE", "SECRET-BATCH-RECAPTURE",
+                                       "SECRET-RECOVERY-1", "SECRET-RECOVERY-2", "SECRET-RECOVERY-3"]:
+            self.assertIn(expected, terminal)
+        for item_id in range(1, 4):
+            self.assertEqual(self.request(f"/items/{item_id}/promote", data={})[0], 400)
+            self.assertNotIn(f'action="/items/{item_id}/promote"', self.request(f"/items/{item_id}")[1])
+        self.assertEqual(process_next(self.database, fetcher=fetch, analyzer=analyze), "idle")
+        monitor = self.request("/processing")[1]
+        self.assertIn("1 total", monitor)
+        self.assertNotIn("SECRET-", monitor)
+        self.assertIn("Shared recovered source", self.request("/processing/attempts/1")[1])
+        self.assertEqual(self.request("/processing/attempts/2")[0], 404)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -197,9 +197,10 @@ def _capture_one(connection, url, note, now):
         "INSERT INTO captures (item_id, original_url, note, captured_at) VALUES (?, ?, ?, ?)",
         (item_id, url, note, now),
     )
-    connection.execute(
-        "INSERT OR IGNORE INTO jobs (item_id, created_at) VALUES (?, ?)", (item_id, now)
-    )
+    if not source_links.is_resolved(connection, item_id):
+        connection.execute(
+            "INSERT OR IGNORE INTO jobs (item_id, created_at) VALUES (?, ?)", (item_id, now)
+        )
     return item_id, bool(created)
 
 
@@ -298,9 +299,10 @@ def recover_direct_link(database, origin_item_id, target_url, note=""):
         )
         connection.execute("UPDATE source_items SET status = 'resolved' WHERE id = ?", (origin_item_id,))
         connection.execute(
-            "UPDATE jobs SET status = 'resolved', lease_until = NULL, claim_token = NULL, "
-            "retry_at = NULL, last_error = NULL, refresh_requested = 0 WHERE item_id = ?",
-            (origin_item_id,),
+            "INSERT INTO jobs (item_id, status, created_at) VALUES (?, 'resolved', ?) "
+            "ON CONFLICT(item_id) DO UPDATE SET status = 'resolved', lease_until = NULL, claim_token = NULL, "
+            "retry_at = NULL, last_error = NULL, refresh_requested = 0",
+            (origin_item_id, now),
         )
     return target_item_id
 
@@ -627,6 +629,8 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     connection.execute("BEGIN IMMEDIATE")
                     if not connection.execute("SELECT 1 FROM discoveries WHERE item_id=?", (item_id,)).fetchone():
                         raise ValueError("Discovered source item not found.")
+                    if source_links.is_resolved(connection, item_id):
+                        raise ValueError("This capture is already linked to a direct source item; analyze the linked source instead.")
                     now = datetime.now(timezone.utc).isoformat()
                     connection.execute("INSERT OR IGNORE INTO jobs (item_id,created_at) VALUES (?,?)", (item_id,now))
                     connection.execute("UPDATE jobs SET status='waiting' WHERE item_id=? AND status='proposed' AND EXISTS (SELECT 1 FROM source_versions v WHERE v.item_id=? AND v.id=(SELECT MAX(id) FROM source_versions WHERE item_id=v.item_id) AND NOT EXISTS (SELECT 1 FROM analyses a WHERE a.version_id=v.id))", (item_id,item_id))

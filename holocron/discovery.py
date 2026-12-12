@@ -1,6 +1,6 @@
 """Metadata-only discovery, independent of the inference worker."""
 import html
-from . import hn
+from . import hn, source_links
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS discovery_sources (
@@ -110,7 +110,7 @@ def item_metadata(connection, item_id):
         body += (f'<h3>{title}</h3><p>Metadata only · {publisher} · {author}</p><p>{excerpt}</p>'
                  f'<p>Source ID: {native} · Published: {published} · Updated: {updated}</p>'
                  f'<p>Relevance: {relevance} · Novelty: {novelty}</p>')
-    if body:
+    if body and not source_links.is_resolved(connection, item_id):
         body += f'<form method="post" action="/items/{item_id}/promote"><button>Promote for analysis</button></form>'
     return body + hn.item_metadata(connection, item_id)
 

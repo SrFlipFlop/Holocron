@@ -442,6 +442,8 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
             "SELECT j.id, j.item_id, i.canonical_url, j.refresh_requested FROM jobs j JOIN source_items i ON i.id = j.item_id "
             "WHERE ((j.status IN ('waiting', 'retry_at') AND (j.retry_at IS NULL OR j.retry_at <= ?)) "
             "OR (j.status = 'running' AND j.lease_until < ?)) "
+            "AND i.status <> 'resolved' AND NOT EXISTS (SELECT 1 FROM source_associations sa "
+            "WHERE sa.origin_item_id=i.id AND sa.relation='direct_source_recovery') "
             + ("AND (j.refresh_requested=1 OR j.status='running' OR NOT EXISTS (SELECT 1 FROM source_versions WHERE item_id=j.item_id)) " if acquire_only else "") +
             "ORDER BY j.priority DESC, EXISTS(SELECT 1 FROM captures c WHERE c.item_id = j.item_id "
             "AND c.provenance IN ('manual capture', 'owner-supplied source text', 'direct-source recovery')) DESC, j.id LIMIT 1",
