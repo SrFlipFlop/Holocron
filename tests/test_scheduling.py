@@ -403,3 +403,41 @@ class SchedulingTest(unittest.TestCase):
             self.assertEqual(self.run_at('2026-12-15T12:00:00+00:00'), 'idle')
             self.request('/jobs/1/retry', data={})
         self.assertIn('No model inference performed', self.request('/processing/attempts/2')[1])
+
+    def test_auth_failure_with_observed_reset_still_requires_owner_recovery(self):
+        from urllib.error import HTTPError
+        from email.message import Message
+        self.configure(hours_start='00:00', hours_end='00:00')
+        self.request('/capture', data=dict(url='https://example.com/auth-reset'))
+        headers = Message()
+        headers['Retry-After'] = '3600'
+        with patch('holocron.worker.datetime') as clock:
+            clock.now.return_value = datetime.fromisoformat('2026-12-12T12:00:00+00:00')
+            with self.assertRaises(HTTPError):
+                worker.process_next(self.database, fetcher=lambda _: SOURCE_FIXTURE,
+                    analyzer=lambda _: (_ for _ in ()).throw(HTTPError('https://api.openai.com/v1/responses', 401, 'auth', headers, None)), app_managed=True)
+        self.request('/capture', data=dict(url='https://example.com/other-auth-wait'))
+        self.request('/jobs/2/process-now', data={})
+        self.assertEqual(self.run_at('2026-12-12T12:59:00+00:00'), 'idle')
+        self.assertEqual(self.run_at('2026-12-12T13:01:00+00:00'), 'idle')
+        self.assertIn('authentication/access failure', self.request('/items/1')[1].lower())
+        self.request('/jobs/1/retry', data={})
+        self.assertEqual(self.run_at('2026-12-12T13:02:00+00:00'), 'proposed')
+
+    def test_owner_auth_retry_before_reset_preserves_observed_not_before(self):
+        from urllib.error import HTTPError
+        from email.message import Message
+        self.configure(hours_start='00:00', hours_end='00:00')
+        self.request('/capture', data=dict(url='https://example.com/early-auth-retry'))
+        headers = Message()
+        headers['Retry-After'] = '3600'
+        with patch('holocron.worker.datetime') as clock:
+            clock.now.return_value = datetime.fromisoformat('2026-12-12T12:00:00+00:00')
+            with self.assertRaises(HTTPError):
+                worker.process_next(self.database, fetcher=lambda _: SOURCE_FIXTURE,
+                    analyzer=lambda _: (_ for _ in ()).throw(HTTPError('https://api.openai.com/v1/responses', 401, 'auth', headers, None)), app_managed=True)
+        self.request('/jobs/1/retry', data={})
+        self.stop_server()
+        self.start_server()
+        self.assertEqual(self.run_at('2026-12-12T12:59:00+00:00'), 'idle')
+        self.assertEqual(self.run_at('2026-12-12T13:00:00+00:00'), 'proposed')

@@ -456,10 +456,11 @@ class Supervisor:
             with connect(self.database) as connection:
                 current = settings(connection)
                 pause = _provider_pause(connection)
+                auth_paused = bool(connection.execute("SELECT 1 FROM provider_auth_pause WHERE id=1").fetchone())
                 from . import scheduling
                 policy_wait = any(scheduling.eligibility(connection, jid)[1].startswith(('Scheduled wait', 'Workload cap'))
                                   for (jid,) in connection.execute("SELECT id FROM jobs WHERE status IN ('waiting','retry_at')").fetchall())
-            provider_paused = bool(pause and (pause[1] is None or pause[1] > datetime.now(timezone.utc).isoformat()))
+            provider_paused = auth_paused or bool(pause and (pause[1] is None or pause[1] > datetime.now(timezone.utc).isoformat()))
             allowed_hosts = frozenset(
                 host for host in current["allowed_hosts"].split(",") if host
             )

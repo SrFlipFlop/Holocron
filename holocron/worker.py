@@ -473,6 +473,9 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                            "SELECT a.claim_token FROM processing_attempts a WHERE a.stage='prepare' "
                            "AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.claim_token=a.claim_token "
                            "AND j.status='running' AND j.lease_until>=?))", (now,))
+        auth_pause = connection.execute("SELECT 1 FROM provider_auth_pause WHERE id=1").fetchone()
+        if not acquire_only and auth_pause:
+            return "idle"
         pause = connection.execute("SELECT retry_at FROM provider_pause WHERE id = 1").fetchone()
         if not acquire_only and pause and (pause[0] is None or pause[0] > now):
             return "idle"
@@ -734,6 +737,9 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
             if retry_at:
                 state = "retry_at"
                 reason = f"Provider HTTP {error.code}; waiting for observed reset."
+                if error.code in (401, 403):
+                    state = "needs_owner_action"
+                    reason = f"Provider HTTP {error.code}; authentication/access failure. Reconnect or resolve eligibility, then Retry job; the observed reset is also enforced."
         elif stage == "inference" and isinstance(error, urllib.error.HTTPError) and error.code == 503:
             err_code = (error_obs or {}).get("error_code")
             if err_code:
@@ -784,6 +790,8 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                     reason = "Automatic retry limit reached (3 failed analysis admissions); capacity unknown. Resolve the provider/source issue, then Retry job."
                 else:
                     reason += f" Automatic retry {failures}/3; next attempt after " + ("observed reset." if observed_backoff else "15 minutes.")
+            if provider_error and (getattr(error, "code", None) in (401, 403) or getattr(error, "no_inference", False)):
+                connection.execute("INSERT OR REPLACE INTO provider_auth_pause(id,reason) VALUES (1,?)", (reason,))
             if provider_error or observed_backoff:
                 connection.execute("INSERT OR REPLACE INTO provider_pause (id, reason, retry_at) VALUES (1, ?, ?)",
                                    (reason, observed_backoff or retry_at))

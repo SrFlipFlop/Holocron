@@ -12,6 +12,10 @@ def initialize(connection):
     for name, definition in COLUMNS.items():
         if name not in present:
             connection.execute(f'ALTER TABLE runtime_settings ADD COLUMN {name} {definition}')
+    new_auth_pause = not connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='provider_auth_pause'").fetchone()
+    connection.execute('CREATE TABLE IF NOT EXISTS provider_auth_pause (id INTEGER PRIMARY KEY CHECK(id=1), reason TEXT NOT NULL)')
+    if new_auth_pause and connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='provider_pause'").fetchone():
+        connection.execute("INSERT OR IGNORE INTO provider_auth_pause(id,reason) SELECT id,reason FROM provider_pause WHERE reason LIKE 'Provider HTTP 401%' OR reason LIKE 'Provider HTTP 403%'")
     connection.execute('CREATE TABLE IF NOT EXISTS process_now (job_id INTEGER PRIMARY KEY REFERENCES jobs(id))')
     connection.execute('CREATE TABLE IF NOT EXISTS analysis_admissions (id INTEGER PRIMARY KEY, job_id INTEGER NOT NULL REFERENCES jobs(id), admitted_at TEXT NOT NULL)')
     if 'claim_token' not in {row[1] for row in connection.execute('PRAGMA table_info(analysis_admissions)')}:
@@ -100,6 +104,9 @@ def eligibility(connection, job_id, now=None):
         if not selected and not allowed(instant, policy):
             instant = next_window(instant, policy)
         return instant.isoformat()
+    auth = connection.execute('SELECT reason FROM provider_auth_pause WHERE id=1').fetchone()
+    if auth:
+        return False, auth[0] + ' Owner action required for the entire backlog; reconnect or resolve eligibility, then Retry job.', None
     if status == 'needs_owner_action':
         from .activity import redact_text
         diagnostic = redact_text(error) if error else 'Resolve the reported source/provider problem.'

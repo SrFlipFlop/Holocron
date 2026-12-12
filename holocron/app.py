@@ -339,6 +339,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         connection.execute("UPDATE jobs SET priority = ? WHERE id = ?", (priority, job_id))
                     elif job[1] not in ("running", "proposed"):
                         # Unknown reset/auth pauses require an explicit owner retry; a known reset cannot be bypassed.
+                        connection.execute("DELETE FROM provider_auth_pause")
                         connection.execute("DELETE FROM provider_pause WHERE retry_at IS NULL")
                         connection.execute("DELETE FROM automatic_failures WHERE job_id=?", (job_id,))
                         connection.execute("UPDATE jobs SET status = 'waiting', retry_at = NULL WHERE id = ?", (job_id,))
