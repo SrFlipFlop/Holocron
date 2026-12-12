@@ -1,6 +1,23 @@
 # Development handoff
 
-Updated 2026-12-11. Production MVP code: `spec-1-integration` at `08eb29c`; subsequent evidence/handoff commit does not change application code. PR [#11](https://github.com/SrFlipFlop/Holocron/pull/11) implements spec #1, backend issues #2–#10 and approved UI/runtime issues #12–#14. The owner merged PR #11 into main on 2026-12-11 (`a630e3e`); its old parent and implementation issues are closed.
+Updated 2026-12-12. Production MVP code: `spec-1-integration` at `08eb29c`; subsequent evidence/handoff commit does not change application code. PR [#11](https://github.com/SrFlipFlop/Holocron/pull/11) implements spec #1, backend issues #2–#10 and approved UI/runtime issues #12–#14. The owner merged PR #11 into main on 2026-12-11 (`a630e3e`); its old parent and implementation issues are closed.
+
+## Current spec #15 checkpoint — 2026-12-12
+
+`spec-15-integration` has landed #16 and #19. Issue #19 reviewed candidate `154491164ff21609aa85cb01e8a6ce329d53e676` merged with `--no-ff` as `3c90f1647799e26247f025320af34b2880b5eb7a`, preserving every issue commit. Both integration (`0ba15ed2cffbd16cf6983355f4de68a7b0005a0d`) and candidate worktrees were clean beforehand; the candidate already contained integration and the reconciled #16 acquisition-only accounting. Before this handoff edit, the merged tree exactly matched the reviewed candidate (tree `19aeb96460d8f1629ab8c5e4beb432bf05d2aeda`). Both parent ancestries, `git diff --check` and Python compilation of application and tests passed. No merge behavior changed, so the merger did not rerun the full suite.
+
+Fresh independent Codex verification approved that exact #19 candidate after resolving malformed-result usage retention, interrupted local acquisition classification, terminal stream-error usage retention and incomplete quantity coverage. At the final pin, four targeted HTTP/worker acceptance cases and two independent regression probes passed. Earlier implementer/coordinator evidence: accounting 11/11 and combined source-library 8, fetch 8, runtime 14 and workspace 6 passed. These earlier checks are not claimed as merger or final-review reruns. Final review: `/tmp/holocron-spec15-context/codex-review19-final.md`; earlier review reports and implementation evidence remain alongside it. Tests used deterministic envelopes, localhost HTTP and isolated temporary SQLite; no live source/provider requests or owner data. #16's existing desktop/mobile browser acceptance at `0ba15ed` also passed. Historical broad-suite timing qualifications in the checkpoints below remain applicable; there is no new clean full-suite claim.
+
+| Issue | Status / next action | Branch / saved candidate | Worktree |
+| --- | --- | --- | --- |
+| #16 | Landed in integration; Agy-approved source library and browser acceptance complete. | Reviewed `70ae749`; merged candidate `a028204` via `16ace729` | `/tmp/holocron-spec15-issue16` |
+| #19 | Landed in integration; final independent Codex approval. | `issue-19-processing-usage` at `154491164ff21609aa85cb01e8a6ce329d53e676`; merge `3c90f1647799e26247f025320af34b2880b5eb7a` | `/tmp/holocron-spec15-issue19` |
+| #17 | Official Agy candidate pending Codex review fixes: transitive recovery convergence/context and encoded non-ASCII form-size boundary. Reconcile current integration and obtain fresh verification before merge. | `issue-17-batch-recovery` at `9baa494cb4e89f4d094d0227dbed0e0b41999ae2` | `/tmp/holocron-spec15-issue17` |
+| #20 | Ready now for a fresh Codex implementer from current integration, in a separate branch/worktree; then peer review. | Not yet assigned | Create separate issue worktree |
+| #18 | Blocked on #17. | Not yet assigned | Not yet created |
+| #21 | Owner trial gate unchanged: completed deterministic acceptance, owner-selected material, explicit bounded live-call authorization and owner quality feedback required. | Not yet assigned | Not yet created |
+
+#17 review: `/tmp/holocron-spec15-context/codex-review17.md`. Keep one integration merger at a time and PR #22 draft through the owner trial and final review gate. No push was made by this merger; coordinator handles explicitly authorized reviewed pushes. No main merge, live calls, serving checkout edits, owner-data changes or worktree removal occurred. The pinned serving worktree remains `08eb29c`; pending owner review and publication decisions remain intact. The dated checkpoints below preserve earlier evidence and superseded assignment states.
 
 ## Delivered
 
