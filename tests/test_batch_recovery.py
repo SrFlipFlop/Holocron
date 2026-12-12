@@ -881,5 +881,18 @@ class BatchCaptureAndRecoveryTest(unittest.TestCase):
         self.assertIn("No model inference performed", acquisition)
 
 
+    def test_standalone_text_has_a_readable_backlog_link_without_inference_accounting(self):
+        status, _, location = self.request("/capture/text", data={
+            "title": "Standalone accounting title", "coverage": "full",
+            "source_text": "A standalone post retained without an external source URL.",
+        })
+        self.assertEqual(status, 200)
+        item_path = location.removeprefix(self.base)
+        _, monitor, _ = self.request("/backlog")
+        self.assertIn(f'<h3><a href="{item_path}">Standalone accounting title</a></h3>', monitor)
+        self.assertIn("0 total", monitor)
+        self.assertIn("No durable attempts have been recorded yet", monitor)
+
+
 if __name__ == "__main__":
     unittest.main()

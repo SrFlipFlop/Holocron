@@ -1292,7 +1292,7 @@ def render(connection, path, *, now=None):
             latest = job_attempts[0]
             latest_link = f' · <a href="/processing/attempts/{latest["id"]}">Latest attempt #{latest["id"]}</a>'
         body += (
-            f'<article class="pu-job"><h3><a href="/items/{iid}">{_esc(url)}</a></h3>'
+            f'<article class="pu-job"><h3><a href="/items/{iid}">{_esc(url or title)}</a></h3>'
             f'<p>State: {_esc(status)} · Queued since: {_esc(created)} (age {_esc(age)}){latest_link}</p>'
             f'<p>Attempts: {attempts_count} · Next eligible: {_esc(eligible)}</p>'
             f'<p>Pause reason: {_esc(reason)} · Lease: {_esc(lease or "none")}</p>'
