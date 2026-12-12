@@ -42,7 +42,9 @@ class SchedulingTest(unittest.TestCase):
         self.stop_server()
         self.start_server()
         self.assertEqual(self.run_at('2026-12-12T12:00:00+00:00'), 'proposed')
-        self.assertIn(ANALYSIS_FIXTURE['brief_summary'], self.request('/items/2')[1])
+        completed = self.request('/items/2')[1]
+        self.assertIn(ANALYSIS_FIXTURE['brief_summary'], completed)
+        self.assertIn('Completed; no further analysis queued', completed)
         self.assertNotIn(ANALYSIS_FIXTURE['brief_summary'], self.request('/items/1')[1])
         self.assertEqual(self.run_at('2026-12-12T21:00:00+00:00'), 'proposed')
         self.request('/capture', data=dict(url='https://example.com/end-boundary'))

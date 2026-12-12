@@ -118,4 +118,6 @@ def eligibility(connection, job_id, now=None):
 def description(connection, job_id, now=None):
     from .runtime import settings
     _, reason, next_at = eligibility(connection, job_id, now)
+    if reason == 'Completed':
+        return 'Completed; no further analysis queued'
     return reason + ' · Next eligible: ' + format_time(next_at, settings(connection))
