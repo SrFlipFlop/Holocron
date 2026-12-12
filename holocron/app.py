@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
-from . import review, discovery, kev
+from . import review, discovery, kev, source_links
 
 
 SCHEMA = """
@@ -273,26 +273,17 @@ def recover_direct_link(database, origin_item_id, target_url, note=""):
         target_item_id = connection.execute(
             "SELECT id FROM source_items WHERE canonical_url = ?", (target_identity,)
         ).fetchone()[0]
-        # Follow existing direct-source resolutions to converge and prevent cycles.
-        seen = {origin_item_id}
-        while True:
-            if target_item_id in seen:
-                raise ValueError("Direct source link would create a circular reference.")
-            seen.add(target_item_id)
-            next_hop = connection.execute(
-                "SELECT target_item_id FROM source_associations WHERE origin_item_id = ? AND relation = 'direct_source_recovery' ORDER BY id DESC LIMIT 1",
-                (target_item_id,),
-            ).fetchone()
-            if not next_hop:
-                break
-            target_item_id = next_hop[0]
-        if existing_link and existing_link[0] != target_item_id:
-            raise ValueError("This capture is already linked to a different direct source item.")
-        connection.execute(
-            "INSERT OR IGNORE INTO source_associations (origin_item_id, target_item_id, relation, note, created_at) "
-            "VALUES (?, ?, 'direct_source_recovery', ?, ?)",
-            (origin_item_id, target_item_id, note, now),
-        )
+        # Resolve both sides consistently while retaining the original association history.
+        target_item_id = source_links.terminal_item(connection, target_item_id, forbidden=(origin_item_id,))
+        if existing_link:
+            if source_links.terminal_item(connection, existing_link[0]) != target_item_id:
+                raise ValueError("This capture is already linked to a different direct source item.")
+        else:
+            connection.execute(
+                "INSERT INTO source_associations (origin_item_id, target_item_id, relation, note, created_at) "
+                "VALUES (?, ?, 'direct_source_recovery', ?, ?)",
+                (origin_item_id, target_item_id, note, now),
+            )
         connection.execute(
             "INSERT INTO captures (item_id, original_url, note, provenance, captured_at) VALUES (?, ?, ?, 'direct-source recovery', ?)",
             (target_item_id, target_url, note, now),

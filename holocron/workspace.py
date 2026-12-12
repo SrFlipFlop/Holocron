@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from . import runtime
+from . import runtime, source_links
 
 
 def _esc(value):
@@ -123,18 +123,13 @@ def _items(connection):
         'j.status,j.last_error FROM source_items i LEFT JOIN jobs j ON j.item_id=i.id ORDER BY i.id DESC').fetchall()
     result = []
     for i, t, original_url, s, j, e in rows:
-        target = connection.execute(
-            'SELECT sa.target_item_id, COALESCE((SELECT title FROM source_versions WHERE item_id=sa.target_item_id ORDER BY id DESC LIMIT 1),'
-            '(SELECT title FROM discoveries WHERE item_id=sa.target_item_id ORDER BY id LIMIT 1), ti.original_url) '
-            'FROM source_associations sa JOIN source_items ti ON ti.id=sa.target_item_id '
-            "WHERE sa.origin_item_id=? AND sa.relation='direct_source_recovery' ORDER BY sa.id DESC LIMIT 1",
-            (i,),
-        ).fetchone()
-        linked_notes = connection.execute(
-            'SELECT c.note FROM source_associations sa JOIN captures c ON c.item_id=sa.origin_item_id '
-            "WHERE sa.target_item_id=? AND c.note<>'' ORDER BY c.id",
-            (i,),
-        ).fetchall()
+        resolved = source_links.resolved_target(connection, i)
+        target = resolved[:2] if resolved else None
+        linked_notes = []
+        for origin_id, _url, _note, _at in source_links.linked_origins(connection, i):
+            linked_notes.extend(connection.execute(
+                "SELECT note FROM captures WHERE item_id=? AND note<>'' ORDER BY id", (origin_id,),
+            ).fetchall())
         result.append(dict(
             id=i, title=t, original_url=original_url, status=s, job=j, error=e,
             resolved_target=target,

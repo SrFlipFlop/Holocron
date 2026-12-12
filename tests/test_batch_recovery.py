@@ -739,6 +739,11 @@ class BatchCaptureAndRecoveryTest(unittest.TestCase):
             400,
         )
 
+        # Terminal recovery cannot point back through the same chain.
+        self.assertEqual(self.request(
+            f"{c_path}/recover/link", data={"url": "https://www.linkedin.com/posts/chain-a"},
+        )[0], 400)
+
         # Process terminal C once; verify zero private notes leak to analyzer and no duplicate work.
         payloads = []
         outcome = process_next(

@@ -4,7 +4,7 @@ import html
 import json
 from urllib.parse import urlsplit
 
-from . import discovery, kev, review, runtime
+from . import discovery, kev, review, runtime, source_links
 
 CSS = '''<style>
 .hr-reader{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:22px;align-items:start;max-width:1320px;margin:auto}.hr-reader *{box-sizing:border-box}.hr-paper{grid-column:1;grid-row:1;background:#f0eee6;color:#263733;padding:clamp(24px,4vw,55px);border-radius:6px;min-width:0}.hr-paper a{color:#355e47}.hr-paper h1{font:400 clamp(29px,3vw,43px)/1.18 Georgia,serif;letter-spacing:-1px;margin:20px 0}.hr-kicker{font-size:11px;letter-spacing:1.6px;text-transform:uppercase;color:#637368}.hr-byline{color:#68756d;font-size:13px}.hr-paper h2,.hr-paper h3{margin-top:30px;font-weight:550}.hr-paper p,.hr-paper li{line-height:1.8}.hr-paper .hr-brief{font-size:18px;white-space:pre-line}.hr-reader pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;line-height:1.8}.hr-reader blockquote{margin:18px 0;padding:16px 20px;border-left:2px solid #9aab8f;background:#e6e8dd;white-space:pre-line;line-height:1.8}.hr-side{grid-column:2;grid-row:1;min-width:0;background:var(--panel,#192823);border:1px solid var(--line,#344b40);border-radius:5px;padding:22px;color:var(--ink,#e2e8e1)}.hr-side p{font-size:13px;line-height:1.7}.hr-side h2{font-size:20px;margin-top:8px}.hr-side h3{font-size:15px}.hr-side a{color:var(--accent,#a4d6b7)}.hr-side label{display:block;margin:14px 0;font-size:13px;line-height:1.6}.hr-side input:not([type=checkbox]),.hr-side textarea{display:block;width:100%;max-width:100%;box-sizing:border-box;background:#101d18;color:#e3e8df;border:1px solid #52685b;border-radius:3px;padding:10px;font:inherit}.hr-side textarea{min-height:100px}.hr-side input[type=checkbox]{width:auto;margin-right:8px}.hr-decisions{display:grid;grid-template-columns:1fr 1fr;gap:8px}.hr-decisions button,.hr-side button{min-height:44px;background:#24372f;color:#d4e4d7;border:1px solid #52715e;border-radius:3px;padding:8px 12px;cursor:pointer}.hr-decisions button[value=accept]{background:#a4d6b7;color:#193426}.hr-reader summary{cursor:pointer;min-height:44px;padding:12px 0}.hr-reader a,.hr-reader summary,.hr-reader button{touch-action:manipulation}.hr-reader :focus-visible{outline:2px solid #569273;outline-offset:3px}.hr-reader a{overflow-wrap:anywhere}.hr-note{border-left:2px solid #bba97e;padding-left:20px}.hr-notice{border:1px solid #bcad80;padding:14px;line-height:1.6}.hr-history{border-top:1px solid #ccd3c4;margin-top:30px;padding-top:12px}.hr-takeaways{padding-left:22px}.hr-takeaways li{padding:14px 0;border-bottom:1px solid #d5d9cd}.hr-type{display:block;text-transform:uppercase;font-size:11px;letter-spacing:1px;color:#687b68}.hr-ancillary{max-width:1000px}.hr-ancillary pre{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7}.hr-ancillary blockquote{border-left:2px solid var(--accent,#a4d6b7);padding-left:18px}.hr-ancillary p[id]{scroll-margin-top:24px;padding:18px;border:1px solid var(--line,#344b40);line-height:1.8}.hr-ancillary :target{outline:2px solid var(--gold,#c3b38b)}
@@ -55,19 +55,8 @@ def _reader(connection, item_id, analysis_id=None):
     title = version[1] if version else connection.execute('SELECT title FROM discoveries WHERE item_id=? ORDER BY id DESC LIMIT 1', (item_id,)).fetchone()
     if not isinstance(title, str):
         title = title[0] if title else item[0]
-    resolved_target = connection.execute(
-        'SELECT sa.target_item_id, COALESCE((SELECT title FROM source_versions WHERE item_id=sa.target_item_id ORDER BY id DESC LIMIT 1),'
-        '(SELECT title FROM discoveries WHERE item_id=sa.target_item_id ORDER BY id LIMIT 1), ti.original_url), ti.status '
-        'FROM source_associations sa JOIN source_items ti ON ti.id=sa.target_item_id '
-        "WHERE sa.origin_item_id=? AND sa.relation='direct_source_recovery' ORDER BY sa.id DESC LIMIT 1",
-        (item_id,),
-    ).fetchone() if analysis_id is None else None
-    linked_origins = connection.execute(
-        'SELECT sa.origin_item_id, oi.original_url, sa.note, sa.created_at '
-        'FROM source_associations sa JOIN source_items oi ON oi.id=sa.origin_item_id '
-        "WHERE sa.target_item_id=? AND sa.relation='direct_source_recovery' ORDER BY sa.id",
-        (item_id,),
-    ).fetchall() if analysis_id is None else []
+    resolved_target = source_links.resolved_target(connection, item_id) if analysis_id is None else None
+    linked_origins = source_links.linked_origins(connection, item_id) if analysis_id is None else []
     body = f'<div class="hr-kicker">Source reader · {"Historical analysis" if analysis_id else "Retained source item"}</div><h1>{esc(title)}</h1>'
     if version:
         body += (f'<p class="hr-byline">{esc(version[2])} · {esc(version[3] or "Publication date not retained")}<br>'
