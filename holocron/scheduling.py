@@ -1,0 +1,105 @@
+"""Durable app-managed admission policy; all instants are UTC, hours are civil time."""
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+import re
+
+COLUMNS = {'timezone': "TEXT NOT NULL DEFAULT 'UTC'", 'hours_start': "TEXT NOT NULL DEFAULT '00:00'",
+           'hours_end': "TEXT NOT NULL DEFAULT '00:00'", 'workload_cap': 'INTEGER'}
+
+
+def initialize(connection):
+    present = {row[1] for row in connection.execute('PRAGMA table_info(runtime_settings)')}
+    for name, definition in COLUMNS.items():
+        if name not in present:
+            connection.execute(f'ALTER TABLE runtime_settings ADD COLUMN {name} {definition}')
+    connection.execute('CREATE TABLE IF NOT EXISTS process_now (job_id INTEGER PRIMARY KEY REFERENCES jobs(id))')
+    connection.execute('CREATE TABLE IF NOT EXISTS analysis_admissions (id INTEGER PRIMARY KEY, job_id INTEGER NOT NULL REFERENCES jobs(id), admitted_at TEXT NOT NULL)')
+    connection.execute('CREATE INDEX IF NOT EXISTS admission_time ON analysis_admissions(admitted_at)')
+    connection.execute('CREATE TABLE IF NOT EXISTS automatic_failures (job_id INTEGER PRIMARY KEY REFERENCES jobs(id), failures INTEGER NOT NULL)')
+
+
+def validate(fields, current):
+    values = {name: fields.get(name, current[name]) for name in COLUMNS}
+    try:
+        ZoneInfo(values['timezone'])
+    except (ZoneInfoNotFoundError, ValueError):
+        raise ValueError('Enter an IANA timezone such as Europe/Madrid or UTC.') from None
+    for name in ('hours_start', 'hours_end'):
+        if not isinstance(values[name], str) or not re.fullmatch(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]', values[name]):
+            raise ValueError('Enter allowed hours in HH:MM (00:00–23:59).')
+    cap = values['workload_cap']
+    if cap in ('', None):
+        values['workload_cap'] = None
+    else:
+        if not str(cap).isascii() or not str(cap).isdigit() or not 1 <= int(cap) <= 10000:
+            raise ValueError('Workload cap must be blank or 1–10000 analysis admissions per rolling 24 hours.')
+        values['workload_cap'] = int(cap)
+    return values
+
+
+def format_time(value, policy):
+    if not value:
+        return 'owner action required'
+    instant = datetime.fromisoformat(value) if isinstance(value, str) else value
+    return instant.astimezone(ZoneInfo(policy['timezone'])).strftime('%Y-%m-%d %H:%M %z') + ' ' + policy['timezone']
+
+
+def allowed(now, policy):
+    wall = now.astimezone(ZoneInfo(policy['timezone'])).strftime('%H:%M')
+    start, end = policy['hours_start'], policy['hours_end']
+    return start == end or (start <= wall < end if start < end else wall >= start or wall < end)
+
+
+def next_window(now, policy):
+    # Scan real UTC minutes: gaps are skipped and both folds can admit work.
+    cursor = now.replace(second=0, microsecond=0) + timedelta(minutes=1)
+    for _ in range(3 * 24 * 60):
+        if allowed(cursor, policy):
+            return cursor
+        cursor += timedelta(minutes=1)
+    raise ValueError('No allowed processing time within three days.')
+
+
+def eligibility(connection, job_id, now=None):
+    """Return the same admission decision used by the worker and private views."""
+    from .runtime import settings
+    policy = settings(connection)
+    now = now or datetime.now(timezone.utc)
+    row = connection.execute('SELECT status,retry_at,lease_until FROM jobs WHERE id=?', (job_id,)).fetchone()
+    if not row:
+        return False, 'Work not found', None
+    status, retry, lease = row
+    if status == 'proposed':
+        return False, 'Completed', None
+    if status == 'running' and lease and datetime.fromisoformat(lease) >= now:
+        return False, 'Running; an active call may finish after pause', lease
+    if not policy['analysis_enabled']:
+        return False, 'Background analysis paused in Settings; enable analysis to resume', None
+    pause = connection.execute('SELECT reason,retry_at FROM provider_pause WHERE id=1').fetchone()
+    if pause and (not pause[1] or datetime.fromisoformat(pause[1]) > now):
+        return False, 'Provider pause: ' + pause[0], pause[1]
+    if status == 'needs_owner_action':
+        return False, 'Owner action required; resolve access/authentication and Retry job', None
+    if retry and datetime.fromisoformat(retry) > now:
+        return False, 'Retry backoff; capacity unknown unless reported by provider', retry
+    live = connection.execute("SELECT lease_until FROM jobs WHERE status='running' AND lease_until >= ? LIMIT 1", (now.isoformat(),)).fetchone()
+    if live:
+        return False, 'Another job has an active lease; sequential processing', live[0]
+    cap = policy['workload_cap']
+    if cap:
+        times = connection.execute('SELECT admitted_at FROM analysis_admissions WHERE admitted_at > ? ORDER BY admitted_at DESC LIMIT ?', ((now-timedelta(hours=24)).isoformat(), cap)).fetchall()
+        if len(times) >= cap:
+            reset = datetime.fromisoformat(times[-1][0]) + timedelta(hours=24)
+            if not connection.execute('SELECT 1 FROM process_now WHERE job_id=?', (job_id,)).fetchone() and not allowed(reset, policy):
+                reset = next_window(reset, policy)
+            return False, 'Workload cap reached (analysis admissions per rolling 24 hours)', reset.isoformat()
+    if not connection.execute('SELECT 1 FROM process_now WHERE job_id=?', (job_id,)).fetchone() and not allowed(now, policy):
+        return False, 'Scheduled wait (' + policy['hours_start'] + '–' + policy['hours_end'] + ' ' + policy['timezone'] + ')', next_window(now, policy).isoformat()
+    selected = connection.execute('SELECT 1 FROM process_now WHERE job_id=?', (job_id,)).fetchone()
+    return True, ('Process now requested; hours bypassed once' if selected else 'Eligible for analysis') + '; provider capacity unknown', now.isoformat()
+
+
+def description(connection, job_id, now=None):
+    from .runtime import settings
+    _, reason, next_at = eligibility(connection, job_id, now)
+    return reason + ' · Next eligible: ' + format_time(next_at, settings(connection))

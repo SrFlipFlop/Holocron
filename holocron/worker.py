@@ -418,7 +418,7 @@ def _infer_provider_and_billing(analyzer, model, provider, billing_mode):
     return provider, billing_mode
 
 
-def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fixture", *, acquire_only=False, provider=None, billing_mode=None):
+def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fixture", *, acquire_only=False, provider=None, billing_mode=None, app_managed=False):
     """Claim one waiting item, retain source, and commit its reviewable analysis."""
     initialize(Path(database))
     if analyzer is None and not acquire_only:
@@ -437,18 +437,23 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
             connection.execute("DELETE FROM provider_pause")
         if connection.execute("SELECT 1 FROM jobs WHERE status = 'running' AND lease_until >= ?", (now,)).fetchone():
             return "idle"
-        row = connection.execute(
+        rows = connection.execute(
             "SELECT j.id, j.item_id, i.canonical_url, j.refresh_requested FROM jobs j JOIN source_items i ON i.id = j.item_id "
             "WHERE ((j.status IN ('waiting', 'retry_at') AND (j.retry_at IS NULL OR j.retry_at <= ?)) "
             "OR (j.status = 'running' AND j.lease_until < ?)) "
             + ("AND (j.refresh_requested=1 OR j.status='running' OR NOT EXISTS (SELECT 1 FROM source_versions WHERE item_id=j.item_id)) " if acquire_only else "") +
             "ORDER BY j.priority DESC, EXISTS(SELECT 1 FROM captures c WHERE c.item_id = j.item_id "
-            "AND c.provenance = 'manual capture') DESC, j.id LIMIT 1",
+            "AND c.provenance = 'manual capture') DESC, j.id",
             (now, now),
-        ).fetchone()
+        ).fetchall()
+        from . import scheduling
+        row = next((candidate for candidate in rows if not app_managed or acquire_only or scheduling.eligibility(connection, candidate[0], started)[0]), None)
         if not row:
             return "idle"
         job_id, item_id, url, refresh_requested = row
+        if app_managed and not acquire_only:
+            connection.execute("INSERT INTO analysis_admissions(job_id,admitted_at) VALUES (?,?)", (job_id, now))
+            connection.execute("DELETE FROM process_now WHERE job_id=?", (job_id,))
         connection.execute("UPDATE jobs SET status = 'running', lease_until = ?, claim_token = ?, "
                            "attempts = attempts + 1, retry_at = NULL WHERE id = ?", (lease_until, token, job_id))
         connection.execute("UPDATE source_items SET status = 'preparing' WHERE id = ?", (item_id,))
@@ -663,8 +668,10 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                           "and retry when eligible (reset time not supplied).")
             elif err_code == "subscription_sharing_user_not_eligible":
                 reason = f"Provider HTTP {error.code} ({err_code}); ChatGPT plan usage is not eligible for this account."
+            elif error.code in (401, 403):
+                reason = f"Provider HTTP {error.code}; authentication/access failure. Reconnect or resolve eligibility, then Retry job."
             else:
-                reason = f"Provider HTTP {error.code}; owner retry required unless reset supplied."
+                reason = f"Provider HTTP {error.code}; capacity unknown. Check ChatGPT Settings -> Usage; owner retry required unless reset supplied."
             reset = error.headers.get("Retry-After") if isinstance(error, urllib.error.HTTPError) and error.headers else None
             if reset:
                 try:
@@ -711,6 +718,14 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                     observation=final_obs, retry_at=retry_at,
                 )
                 return "superseded"
+            if app_managed and stage == "inference" and not provider_error:
+                connection.execute("INSERT INTO automatic_failures(job_id,failures) VALUES (?,1) ON CONFLICT(job_id) DO UPDATE SET failures=failures+1", (job_id,))
+                failures = connection.execute("SELECT failures FROM automatic_failures WHERE job_id=?", (job_id,)).fetchone()[0]
+                if failures >= 3:
+                    state, retry_at = "needs_owner_action", None
+                    reason = "Automatic retry limit reached (3 failed analysis admissions); capacity unknown. Resolve the provider/source issue, then Retry job."
+                else:
+                    reason += f" Automatic retry {failures}/3; next attempt after 15 minutes."
             if provider_error:
                 connection.execute("INSERT OR REPLACE INTO provider_pause (id, reason, retry_at) VALUES (1, ?, ?)",
                                    (reason, retry_at))

@@ -262,7 +262,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.authenticated():
             return
-        control = re.fullmatch(r"/jobs/(\d+)/(priority|retry)", self.path)
+        control = re.fullmatch(r"/jobs/(\d+)/(priority|retry|process-now)", self.path)
         review_post = self.path.startswith("/proposals/") and self.path.endswith("/review") and self.path.split("/")[2].isdigit()
         refresh_post = self.path.startswith("/items/") and self.path.endswith("/refresh") and self.path.split("/")[2].isdigit()
         promote_post = re.fullmatch(r"/items/(\d+)/promote", self.path)
@@ -311,6 +311,17 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 return
             if control:
                 job_id, action = control.groups()
+                if action == "process-now":
+                    if fields:
+                        raise ValueError("Process now accepts no fields.")
+                    with connect(self.server.database) as connection:
+                        connection.execute("BEGIN IMMEDIATE")
+                        job = connection.execute("SELECT status FROM jobs WHERE id=?", (job_id,)).fetchone()
+                        if not job or job[0] in ('running', 'proposed'):
+                            raise ValueError("Select queued work; running/completed work cannot be requested now.")
+                        connection.execute("INSERT OR IGNORE INTO process_now(job_id) VALUES (?)", (job_id,))
+                    self.respond(303, "", {"Location": "/processing"})
+                    return
                 if action == "priority":
                     if set(fields) != {"priority"} or len(fields["priority"]) != 1:
                         raise ValueError("Enter one priority.")
@@ -329,6 +340,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     elif job[1] not in ("running", "proposed"):
                         # Unknown reset/auth pauses require an explicit owner retry; a known reset cannot be bypassed.
                         connection.execute("DELETE FROM provider_pause WHERE retry_at IS NULL")
+                        connection.execute("DELETE FROM automatic_failures WHERE job_id=?", (job_id,))
                         connection.execute("UPDATE jobs SET status = 'waiting', retry_at = NULL WHERE id = ?", (job_id,))
                         connection.execute("UPDATE source_items SET status = 'waiting' WHERE id = ?", (job[0],))
                 self.respond(303, "", {"Location": "/backlog"})

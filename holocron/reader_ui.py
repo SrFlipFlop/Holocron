@@ -92,6 +92,10 @@ def _reader(connection, item_id, analysis_id=None):
     side = f'<div class="hr-kicker">Your workbench</div><h2>Source item #{item_id}</h2><p>Status: {esc(state)} · Captured {esc(item[2])}</p>'
     job = connection.execute('SELECT status,last_error,id,retry_at FROM jobs WHERE item_id=?', (item_id,)).fetchone()
     if job:
+        from . import scheduling
+        side += '<p class="hr-notice">' + esc(scheduling.description(connection, job[2])) + '</p>'
+        if job[0] not in ('running', 'proposed'):
+            side += f'<form method="post" action="/jobs/{job[2]}/process-now"><button>Process now</button></form>'
         paused = job[0] in ('waiting', 'running') and not runtime.settings(connection)['analysis_enabled']
         work = ('Waiting for analysis' if job[0] == 'waiting' else 'Analyzed' if job[0] == 'proposed' else
                 esc(state) if item[1] in ('preparing', 'waiting_for_inference', 'analyzing', 'needs_owner_action', 'retry_at') else esc(job[0].capitalize()))

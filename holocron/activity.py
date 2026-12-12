@@ -1281,6 +1281,10 @@ def render(connection, path, *, now=None):
             reason = "Worker has not claimed this job"
         else:
             reason = "No pause recorded"
+        from . import scheduling
+        decision = scheduling.eligibility(connection, jid, now_dt)
+        reason = decision[1]
+        eligible = scheduling.format_time(decision[2], rt)
         age = _format_duration(created, now_iso, now_dt)
         latest_link = ""
         job_attempts = attempts_by_job.get(jid) or []
@@ -1298,6 +1302,7 @@ def render(connection, path, *, now=None):
             '<label>Priority (higher first)<input type="number" name="priority" min="-100" max="100" required></label>'
             "<button>Set priority</button></form>"
             f'<form method="post" action="/jobs/{jid}/retry"><button>Retry job</button></form>'
+            f'<form method="post" action="/jobs/{jid}/process-now"><button>Process now</button></form>'
             "</div></article>"
         )
     body += "</div></section>"
