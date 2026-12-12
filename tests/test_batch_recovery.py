@@ -687,6 +687,120 @@ class BatchCaptureAndRecoveryTest(unittest.TestCase):
         self.assertIn("Source version #3", item_doc)
         self.assertIn("Source version #4", item_doc)
 
+    def test_transitive_recovery_chain_converges_context_notes_search_and_repeat_recovery(self):
+        from holocron.worker import process_next
+
+        # Capture A (social post), B (inaccessible intermediate), and C (final article).
+        _, _, a_loc = self.request(
+            "/capture",
+            data={"url": "https://www.linkedin.com/posts/chain-a", "note": "SECRET-ORIGINAL-A"},
+        )
+        a_path = a_loc.removeprefix(self.base)
+        _, _, b_loc = self.request(
+            "/capture",
+            data={"url": "https://intermediate.example/hop-b", "note": "INTERMEDIATE-NOTE-B"},
+        )
+        b_path = b_loc.removeprefix(self.base)
+        _, _, c_loc = self.request(
+            "/capture",
+            data={"url": "https://publisher.example/final-c", "note": "FINAL-NOTE-C"},
+        )
+        c_path = c_loc.removeprefix(self.base)
+
+        # Recover A -> B, then B -> C.
+        status, _, loc_ab = self.request(
+            f"{a_path}/recover/link",
+            data={"url": "https://intermediate.example/hop-b", "note": "Step A to B"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(loc_ab, b_loc)
+
+        status, c_doc, loc_bc = self.request(
+            f"{b_path}/recover/link",
+            data={"url": "https://publisher.example/final-c", "note": "Step B to C"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(loc_bc, c_loc)
+
+        # Repeating identical A -> B recovery converges to terminal C without error.
+        status, repeat_doc, repeat_loc = self.request(
+            f"{a_path}/recover/link",
+            data={"url": "https://intermediate.example/hop-b", "note": "Repeated A to B"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(repeat_loc, c_loc)
+
+        # Linking A to an unrelated D is still rejected.
+        self.assertEqual(
+            self.request(
+                f"{a_path}/recover/link",
+                data={"url": "https://unrelated.example/other-d"},
+            )[0],
+            400,
+        )
+
+        # Process terminal C once; verify zero private notes leak to analyzer and no duplicate work.
+        payloads = []
+        outcome = process_next(
+            self.database,
+            fetcher=lambda _u: {
+                "title": "Terminal Research Article C",
+                "publisher": "Publisher Example",
+                "coverage": "full",
+                "text": "Terminal article evidence retained for chain convergence.",
+            },
+            analyzer=lambda p: (
+                payloads.append(p)
+                or {
+                    "brief_summary": "Terminal summary for C.",
+                    "detailed_summary": "Terminal details for C.",
+                    "takeaways": [{"kind": "claim", "text": "Terminal evidence is retained."}],
+                    "claims": [{"text": "Terminal evidence is retained.", "passage_id": 1}],
+                    "topic": "Chain convergence",
+                }
+            ),
+        )
+        self.assertEqual(outcome, "proposed")
+        self.assertEqual(len(payloads), 1)
+        for secret in ("SECRET-ORIGINAL-A", "INTERMEDIATE-NOTE-B", "FINAL-NOTE-C", "Step A to B", "Step B to C"):
+            self.assertNotIn(secret, repr(payloads))
+        self.assertEqual(
+            process_next(
+                self.database,
+                fetcher=lambda _u: self.fail("fetcher must not re-run"),
+                analyzer=lambda _p: self.fail("analyzer must not re-run"),
+            ),
+            "idle",
+        )
+
+        # Restart and verify terminal C shows transitive encounters/notes, A points to C, and search finds C by A's note.
+        self.stop_server()
+        self.start_server()
+        _, c_reloaded, _ = self.request(c_path)
+        for expected in (
+            "Terminal Research Article C",
+            "https://www.linkedin.com/posts/chain-a",
+            "https://intermediate.example/hop-b",
+            "SECRET-ORIGINAL-A",
+            "INTERMEDIATE-NOTE-B",
+            "FINAL-NOTE-C",
+            "Step A to B",
+            "Step B to C",
+            "Repeated A to B",
+        ):
+            self.assertIn(expected, c_reloaded)
+
+        _, a_reloaded, _ = self.request(a_path)
+        self.assertIn("Resolved", a_reloaded)
+        self.assertIn(f'href="{c_path}"', a_reloaded)
+        self.assertIn("Terminal Research Article C", a_reloaded)
+
+        _, inbox_doc, _ = self.request("/inbox")
+        self.assertIn(f'Resolved to direct source: <a href="{c_path}">Terminal Research Article C</a>', inbox_doc)
+
+        _, search_doc, _ = self.request("/library?q=SECRET-ORIGINAL-A")
+        self.assertIn(f'href="{c_path}"', search_doc)
+
 
 if __name__ == "__main__":
     unittest.main()
