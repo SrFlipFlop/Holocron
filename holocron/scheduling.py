@@ -65,16 +65,17 @@ def eligibility(connection, job_id, now=None):
     from .runtime import settings
     policy = settings(connection)
     now = now or datetime.now(timezone.utc)
-    row = connection.execute('SELECT status,retry_at,lease_until FROM jobs WHERE id=?', (job_id,)).fetchone()
+    row = connection.execute('SELECT status,retry_at,lease_until,attempts FROM jobs WHERE id=?', (job_id,)).fetchone()
     if not row:
         return False, 'Work not found', None
-    status, retry, lease = row
+    status, retry, lease, attempts = row
     if status == 'proposed':
         return False, 'Completed', None
     if status == 'running' and lease and datetime.fromisoformat(lease) >= now:
         return False, 'Running; an active call may finish after pause', lease
     if not policy['analysis_enabled']:
-        return False, 'Background analysis paused in Settings; enable analysis to resume', None
+        reason = 'Background analysis paused in Settings; enable analysis to resume'
+        return False, ('Worker has not claimed this job; ' + reason if not attempts else reason), None
     pause = connection.execute('SELECT reason,retry_at FROM provider_pause WHERE id=1').fetchone()
     selected = bool(connection.execute('SELECT 1 FROM process_now WHERE job_id=?', (job_id,)).fetchone())
     cap = policy['workload_cap']

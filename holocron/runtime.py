@@ -337,13 +337,9 @@ def _safe_error(error):
 def _default_analyzer(database, *, model, credentials, allowed_hosts):
     from . import worker
 
-    return worker.process_next(
-        database,
-        fetcher=partial(worker.fetch_public_source, allowed_hosts=allowed_hosts),
-        analyzer=partial(worker.chatgpt_analysis, credentials=credentials, model=model),
-        model=model,
-        app_managed=True,
-    )
+    # The worker snapshots saved policy/model/hosts in the atomic claim transaction.
+    return worker.process_next(database, app_managed=True, runtime_credentials=credentials)
+
 
 
 def _default_pollers():
@@ -473,8 +469,7 @@ class Supervisor:
             if allowed_hosts and (not current["analysis_enabled"] or provider_paused or policy_wait):
                 from . import worker
                 acquired = worker.process_next(self.database,
-                    fetcher=partial(worker.fetch_public_source, allowed_hosts=allowed_hosts),
-                    acquire_only=True)
+                    acquire_only=True, app_managed=True, runtime_credentials=self.credentials)
                 if acquired != "idle":
                     self._record_status(column_prefix="analysis", status=acquired, error=None)
             if not current["analysis_enabled"]:

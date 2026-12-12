@@ -35,6 +35,7 @@ class SchedulingTest(unittest.TestCase):
         self.assertEqual(self.run_at('2026-12-12T12:00:00+00:00'), 'idle')
         body = self.request('/processing')[1]
         self.assertIn('Scheduled wait', body)
+        self.assertIn('0 total', body)
         self.assertIn('Europe/Madrid', body)
         self.assertEqual(self.request('/jobs/2/process-now', data={})[0], 200)
         self.stop_server()
@@ -208,3 +209,54 @@ class SchedulingTest(unittest.TestCase):
         self.request('/jobs/2/process-now', data={})
         self.assertEqual(self.run_at('2026-12-12T12:15:00+00:00'), 'idle')
         self.assertEqual(self.run_at('2026-12-12T14:00:00+00:00'), 'proposed')
+
+    def test_worker_uses_settings_current_at_claim_after_supervisor_snapshot(self):
+        from holocron import runtime
+        self.configure(hours_start='00:00', hours_end='00:00', allowed_hosts='example.com', hosts_consent='yes')
+        self.request('/capture', data=dict(url='https://example.com/current-settings'))
+        models = []
+        changed = False
+        def clock_now(_):
+            nonlocal changed
+            if not changed:
+                changed = True
+                self.configure(hours_start='00:00', hours_end='00:00', model='updated-model',
+                               allowed_hosts='example.com', hosts_consent='yes')
+            return datetime.fromisoformat('2026-12-12T12:00:00+00:00')
+        def analyze(payload, *, credentials, model):
+            models.append(model)
+            return ANALYSIS_FIXTURE
+        supervisor = runtime.Supervisor(self.database, self.server.credentials)
+        with patch('holocron.worker.datetime') as clock, patch('holocron.worker.fetch_public_source', return_value=SOURCE_FIXTURE), patch('holocron.worker.chatgpt_analysis', side_effect=analyze):
+            clock.now.side_effect = clock_now
+            self.assertEqual(supervisor.tick_analysis(), 'proposed')
+        self.assertEqual(models, ['updated-model'])
+
+    def test_revoked_host_before_worker_claim_prevents_network_and_inference(self):
+        from holocron import runtime
+        self.configure(hours_start='00:00', hours_end='00:00', allowed_hosts='example.com', hosts_consent='yes')
+        self.request('/capture', data=dict(url='https://example.com/revoked', note='Still retained'))
+        changed = False
+        def clock_now(_):
+            nonlocal changed
+            if not changed:
+                changed = True
+                self.configure(hours_start='00:00', hours_end='00:00', allowed_hosts='')
+            return datetime.fromisoformat('2026-12-12T12:00:00+00:00')
+        reads, inference = [], []
+        def read(url, max_bytes, *, html_only=True):
+            reads.append(url)
+            return 'User-agent: *\nAllow: /\n' if url.endswith('robots.txt') else '<p>Allowed public text.</p>'
+        def analyze(payload, **kwargs):
+            inference.append(payload)
+            return ANALYSIS_FIXTURE
+        supervisor = runtime.Supervisor(self.database, self.server.credentials)
+        with patch('holocron.worker.datetime') as clock, patch('holocron.worker._read_public', side_effect=read), patch('holocron.worker.chatgpt_analysis', side_effect=analyze):
+            clock.now.side_effect = clock_now
+            self.assertEqual(supervisor.tick_analysis(), 'error')
+        self.assertEqual(reads, [])
+        self.assertEqual(inference, [])
+        body = self.request('/items/1')[1]
+        self.assertIn('Approve this publisher host in Settings', body)
+        self.assertIn('Still retained', body)
+        self.assertIn('No model inference performed', self.request('/processing/attempts/1')[1])

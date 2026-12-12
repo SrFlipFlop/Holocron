@@ -14,6 +14,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from functools import partial
 from urllib.parse import urlsplit
 
 from . import activity
@@ -435,12 +436,15 @@ def _observed_retry_at(headers, now):
     return max(now, instant).isoformat()
 
 
-def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fixture", *, acquire_only=False, provider=None, billing_mode=None, app_managed=False):
+def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fixture", *, acquire_only=False, provider=None, billing_mode=None, app_managed=False, runtime_credentials=None):
     """Claim one waiting item, retain source, and commit its reviewable analysis."""
     initialize(Path(database))
-    if analyzer is None and not acquire_only:
+    if runtime_credentials is not None and not app_managed:
+        raise ValueError("Runtime credentials require app-managed admission.")
+    if analyzer is None and not acquire_only and runtime_credentials is None:
         raise ValueError("Choose an enabled analyzer before processing.")
-    inferred_provider, inferred_billing = _infer_provider_and_billing(analyzer, model, provider, billing_mode)
+    inferred_provider, inferred_billing = (("chatgpt", "chatgpt_plan") if runtime_credentials is not None else
+                                           _infer_provider_and_billing(analyzer, model, provider, billing_mode))
     started = datetime.now(timezone.utc)
     now = started.isoformat()
     lease_until = (started + timedelta(minutes=5)).isoformat()
@@ -468,6 +472,12 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
         if not row:
             return "idle"
         job_id, item_id, url, refresh_requested = row
+        if runtime_credentials is not None:
+            from .runtime import settings
+            current = settings(connection)
+            model = current["model"]
+            fetcher = partial(fetch_public_source, allowed_hosts=frozenset(filter(None, current["allowed_hosts"].split(","))))
+            analyzer = partial(chatgpt_analysis, credentials=runtime_credentials, model=model)
         if app_managed and not acquire_only:
             connection.execute("INSERT INTO analysis_admissions(job_id,admitted_at) VALUES (?,?)", (job_id, now))
             connection.execute("DELETE FROM process_now WHERE job_id=?", (job_id,))
