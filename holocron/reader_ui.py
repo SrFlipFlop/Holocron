@@ -4,7 +4,7 @@ import html
 import json
 from urllib.parse import urlsplit
 
-from . import discovery, kev, review, runtime
+from . import discovery, kev, review, runtime, source_links
 
 CSS = '''<style>
 .hr-reader{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:22px;align-items:start;max-width:1320px;margin:auto}.hr-reader *{box-sizing:border-box}.hr-paper{grid-column:1;grid-row:1;background:#f0eee6;color:#263733;padding:clamp(24px,4vw,55px);border-radius:6px;min-width:0}.hr-paper a{color:#355e47}.hr-paper h1{font:400 clamp(29px,3vw,43px)/1.18 Georgia,serif;letter-spacing:-1px;margin:20px 0}.hr-kicker{font-size:11px;letter-spacing:1.6px;text-transform:uppercase;color:#637368}.hr-byline{color:#68756d;font-size:13px}.hr-paper h2,.hr-paper h3{margin-top:30px;font-weight:550}.hr-paper p,.hr-paper li{line-height:1.8}.hr-paper .hr-brief{font-size:18px;white-space:pre-line}.hr-reader pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;line-height:1.8}.hr-reader blockquote{margin:18px 0;padding:16px 20px;border-left:2px solid #9aab8f;background:#e6e8dd;white-space:pre-line;line-height:1.8}.hr-side{grid-column:2;grid-row:1;min-width:0;background:var(--panel,#192823);border:1px solid var(--line,#344b40);border-radius:5px;padding:22px;color:var(--ink,#e2e8e1)}.hr-side p{font-size:13px;line-height:1.7}.hr-side h2{font-size:20px;margin-top:8px}.hr-side h3{font-size:15px}.hr-side a{color:var(--accent,#a4d6b7)}.hr-side label{display:block;margin:14px 0;font-size:13px;line-height:1.6}.hr-side input:not([type=checkbox]),.hr-side textarea{display:block;width:100%;max-width:100%;box-sizing:border-box;background:#101d18;color:#e3e8df;border:1px solid #52685b;border-radius:3px;padding:10px;font:inherit}.hr-side textarea{min-height:100px}.hr-side input[type=checkbox]{width:auto;margin-right:8px}.hr-decisions{display:grid;grid-template-columns:1fr 1fr;gap:8px}.hr-decisions button,.hr-side button{min-height:44px;background:#24372f;color:#d4e4d7;border:1px solid #52715e;border-radius:3px;padding:8px 12px;cursor:pointer}.hr-decisions button[value=accept]{background:#a4d6b7;color:#193426}.hr-reader summary{cursor:pointer;min-height:44px;padding:12px 0}.hr-reader a,.hr-reader summary,.hr-reader button{touch-action:manipulation}.hr-reader :focus-visible{outline:2px solid #569273;outline-offset:3px}.hr-reader a{overflow-wrap:anywhere}.hr-note{border-left:2px solid #bba97e;padding-left:20px}.hr-notice{border:1px solid #bcad80;padding:14px;line-height:1.6}.hr-history{border-top:1px solid #ccd3c4;margin-top:30px;padding-top:12px}.hr-takeaways{padding-left:22px}.hr-takeaways li{padding:14px 0;border-bottom:1px solid #d5d9cd}.hr-type{display:block;text-transform:uppercase;font-size:11px;letter-spacing:1px;color:#687b68}.hr-ancillary{max-width:1000px}.hr-ancillary pre{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7}.hr-ancillary blockquote{border-left:2px solid var(--accent,#a4d6b7);padding-left:18px}.hr-ancillary p[id]{scroll-margin-top:24px;padding:18px;border:1px solid var(--line,#344b40);line-height:1.8}.hr-ancillary :target{outline:2px solid var(--gold,#c3b38b)}
@@ -55,45 +55,149 @@ def _reader(connection, item_id, analysis_id=None):
     title = version[1] if version else connection.execute('SELECT title FROM discoveries WHERE item_id=? ORDER BY id DESC LIMIT 1', (item_id,)).fetchone()
     if not isinstance(title, str):
         title = title[0] if title else item[0]
+    resolved_target = source_links.resolved_target(connection, item_id) if analysis_id is None else None
+    linked_origins = source_links.linked_origins(connection, item_id) if analysis_id is None else []
     body = f'<div class="hr-kicker">Source reader · {"Historical analysis" if analysis_id else "Retained source item"}</div><h1>{esc(title)}</h1>'
     if version:
         body += (f'<p class="hr-byline">{esc(version[2])} · {esc(version[3] or "Publication date not retained")}<br>'
                  f'Observed {esc(version[4])} · <a href="/sources/{version[0]}">Retained source version #{version[0]}</a></p>')
-    body += f'<p><a href="{esc(item[0])}">Read original source ↗</a></p>'
+    if item[0].startswith(('http://', 'https://')):
+        body += f'<p><a href="{esc(item[0])}">Read original source ↗</a></p>'
+    else:
+        body += '<p class="hr-byline">Origin: Owner-supplied standalone text (no external URL)</p>'
     if analysis_id:
         body += f'<p><a href="/items/{item_id}">Current source item and capture history</a></p>'
+    if resolved_target:
+        tid, ttitle, tstatus = resolved_target
+        tstate = {'captured': 'Saved', 'preparing': 'Acquiring', 'waiting_for_inference': 'Waiting for inference',
+                  'analyzing': 'Analyzing', 'proposed': 'Analyzed', 'needs_owner_action': 'Blocked',
+                  'retry_at': 'Blocked · waiting to retry'}.get(tstatus, tstatus.replace('_', ' ').capitalize())
+        body += (f'<div class="hr-notice"><h2>Resolved to direct source</h2>'
+                 f'<p>This capture is linked to <a href="/items/{tid}">{esc(ttitle)}</a> ({esc(tstate)}). '
+                 'Your original encounter and personal notes remain retained here and on the linked source item.</p></div>')
+    latest_provenance = None
     if version:
-        coverage = connection.execute('SELECT coverage FROM source_versions WHERE id=?', (version[0],)).fetchone()[0]
-        body += f'<p class="hr-notice">Coverage: {esc(coverage)}. Explanations apply only to retained material; partial evidence is not a complete-paper analysis.</p>'
+        coverage, latest_provenance = connection.execute('SELECT coverage, provenance FROM source_versions WHERE id=?', (version[0],)).fetchone()
+        origin_label = 'Origin: Owner-supplied source text · ' if latest_provenance == 'owner-supplied' else ''
+        body += f'<p class="hr-notice">{origin_label}Coverage: {esc(coverage)}. Explanations apply only to retained material; partial evidence is not a complete-paper analysis.</p>'
         body += '<details open><summary>Retained readable content</summary>'
         for pid, text in connection.execute('SELECT id,text FROM passages WHERE version_id=? ORDER BY ordinal', (version[0],)):
             body += f'<p id="retained-passage-{pid}">{esc(text)} <a href="/sources/{version[0]}#passage-{pid}">Exact passage</a></p>'
         body += '</details>'
-    body += _analysis(connection, aid, version[0]) if aid else '<div class="hr-notice"><h2>Waiting for analysis</h2><p>No summary or takeaways have been generated for this retained item.</p></div>'
-    if not aid and urlsplit(item[0]).hostname in ('lnkd.in', 'linkedin.com', 'www.linkedin.com'):
+    if aid:
+        body += _analysis(connection, aid, version[0])
+    elif not resolved_target:
+        body += '<div class="hr-notice"><h2>Waiting for analysis</h2><p>No summary or takeaways have been generated for this retained item.</p></div>'
+    if not aid and not resolved_target and urlsplit(item[0]).hostname in ('lnkd.in', 'linkedin.com', 'www.linkedin.com'):
         body += ('<p class="hr-notice">This LinkedIn link is saved. Automatic analysis currently requires a direct public article URL; '
                  'LinkedIn posts and short links are not supported. '
                  '<a href="/inbox">Capture a direct article link in Inbox</a>.</p>')
+    job = connection.execute('SELECT status,last_error,id,retry_at FROM jobs WHERE item_id=?', (item_id,)).fetchone()
+    if analysis_id is None and not resolved_target:
+        host = urlsplit(item[0]).hostname
+        blocked = item[1] in ('needs_owner_action', 'retry_at') or bool(job and job[0] in ('needs_owner_action', 'retry_at'))
+        unsupported = host in ('lnkd.in', 'linkedin.com', 'www.linkedin.com', 'x.com', 'www.x.com', 'twitter.com', 'www.twitter.com')
+        prominent = (blocked or (unsupported and not aid and latest_provenance != 'owner-supplied'))
+        link_form = (
+            f'<section id="recover-link"><h3>Link a direct source URL</h3>'
+            f'<p>Attach the direct public article or paper URL while retaining this original capture and your notes.</p>'
+            f'<form method="post" action="/items/{item_id}/recover/link">'
+            '<label for="recover-url">Direct public source URL</label>'
+            '<input id="recover-url" name="url" type="url" required maxlength="2048" placeholder="https://publisher.example/article">'
+            '<label for="recover-link-note">Private note (optional — never sent for analysis)</label>'
+            '<textarea id="recover-link-note" name="note" maxlength="4096" rows="2"></textarea>'
+            '<button type="submit">Link direct source</button></form></section>'
+        )
+        text_form = (
+            f'<section id="recover-text"><h3>Paste source text</h3>'
+            '<p>Supply source text or a standalone post explicitly. Only the source text below is retained as source content and sent to the configured analysis model; '
+            'your private notes remain separate and are never sent for analysis.</p>'
+            f'<form method="post" action="/items/{item_id}/recover/text">'
+            '<label for="recover-text-title">Title or post heading (optional)</label>'
+            '<input id="recover-text-title" name="title" type="text" maxlength="300" placeholder="Leave blank to keep current title">'
+            '<label for="recover-text-attribution">Author or source attribution (optional — leave blank rather than guessing)</label>'
+            '<input id="recover-text-attribution" name="attribution" type="text" maxlength="200" placeholder="Author name or platform">'
+            '<label for="recover-text-coverage">Coverage of pasted text</label>'
+            '<select id="recover-text-coverage" name="coverage" required>'
+            '<option value="full">full — complete standalone post or source</option>'
+            '<option value="excerpt" selected>excerpt — partial text or selected passages</option>'
+            '<option value="abstract-only">abstract-only — abstract only</option></select>'
+            '<label for="recover-source-text">Source text to retain and analyze (sent to model; separate from private notes)</label>'
+            '<textarea id="recover-source-text" name="source_text" required rows="6" maxlength="40000" placeholder="Paste the source text here…"></textarea>'
+            '<label for="recover-text-note">Private note (optional — stored separately and never sent for analysis)</label>'
+            '<textarea id="recover-text-note" name="note" maxlength="4096" rows="2"></textarea>'
+            '<button type="submit">Retain pasted source text for analysis</button></form></section>'
+        )
+        recovery_forms = link_form + text_form
+        if prominent:
+            body += f'<section class="hr-notice" aria-label="Recovery actions"><h2>Unblock this capture</h2>{recovery_forms}</section>'
+        elif not aid or latest_provenance == 'owner-supplied':
+            body += f'<details class="hr-history"><summary>Recovery actions: link direct source or paste source text</summary>{recovery_forms}</details>'
     # Capture notes belong to the item; historical analyses intentionally retain their own source context.
     if analysis_id is None:
         body += '<section class="hr-note"><h2>Personal notes · yours</h2>'
         captures = connection.execute('SELECT original_url,note,provenance,captured_at FROM captures WHERE item_id=? ORDER BY id', (item_id,)).fetchall()
-        notes = [note for _, note, _, _ in captures if note]
-        body += ''.join(f'<p>{esc(note)}</p>' for note in notes) or '<p>No personal note retained.</p>'
-        body += '</section><details class="hr-history"><summary>Capture history</summary><ol>'
+        notes = [(note, None) for _, note, _, _ in captures if note]
+        origin_labels = {}
+        for origin_id, origin_url, _assoc_note, _assoc_at in linked_origins:
+            label = origin_url
+            if not label:
+                origin_version = connection.execute(
+                    'SELECT title FROM source_versions WHERE item_id=? ORDER BY id DESC LIMIT 1', (origin_id,),
+                ).fetchone()
+                label = (origin_version[0] if origin_version else '') or f'Source item #{origin_id}'
+            origin_labels[origin_id] = label
+            for (onote,) in connection.execute("SELECT note FROM captures WHERE item_id=? AND note<>'' ORDER BY id", (origin_id,)):
+                notes.append((onote, (origin_id, label)))
+        if notes:
+            for note, origin_ref in notes:
+                if origin_ref:
+                    body += f'<p>{esc(note)} <small>(from linked encounter <a href="/items/{origin_ref[0]}">{esc(origin_ref[1])}</a>)</small></p>'
+                else:
+                    body += f'<p>{esc(note)}</p>'
+        else:
+            body += '<p>No personal note retained.</p>'
+        body += '</section>'
+        if linked_origins:
+            body += '<section class="hr-history"><h2>Discovery &amp; linked encounters</h2><ol>'
+            for origin_id, origin_url, assoc_note, assoc_at in linked_origins:
+                origin_caps = connection.execute(
+                    'SELECT original_url,note,provenance,captured_at FROM captures WHERE item_id=? ORDER BY id',
+                    (origin_id,),
+                ).fetchall()
+                link_label = f'Source item #{origin_id}' if origin_url else origin_labels[origin_id]
+                body += (f'<li><strong>Linked encounter</strong> · <a href="/items/{origin_id}">{esc(link_label)}</a> · '
+                         f'linked {esc(assoc_at)}')
+                if origin_url.startswith(('http://', 'https://')):
+                    body += f'<br><a href="{esc(origin_url)}">{esc(origin_url)}</a>'
+                if assoc_note:
+                    body += f'<p>Recovery note: {esc(assoc_note)}</p>'
+                for ourl, onote, oprov, oat in origin_caps:
+                    body += f'<p>{esc(oprov[:1].upper() + oprov[1:])} · {esc(oat)} · {esc(ourl)}'
+                    if onote:
+                        body += f' — Note: {esc(onote)}'
+                    body += '</p>'
+                body += '</li>'
+            body += '</ol></section>'
+        body += '<details class="hr-history"><summary>Capture history</summary><ol>'
         for url, note, provenance, at in captures:
-            body += f'<li><strong>{esc(provenance[:1].upper() + provenance[1:])}</strong> · {esc(at)}<br><a href="{esc(url)}">{esc(url)}</a>'
+            body += f'<li><strong>{esc(provenance[:1].upper() + provenance[1:])}</strong> · {esc(at)}'
+            if url:
+                body += f'<br><a href="{esc(url)}">{esc(url)}</a>'
             body += f'<p>Note: {esc(note)}</p></li>' if note else '</li>'
         body += '</ol></details>'
         body += discovery.item_metadata(connection, item_id) + kev.item_metadata(connection, item_id)
     state = {'captured': 'Saved · Captured', 'preparing': 'Acquiring', 'waiting_for_inference': 'Waiting for inference',
              'analyzing': 'Analyzing', 'proposed': 'Analyzed', 'needs_owner_action': 'Blocked',
-             'retry_at': 'Blocked · waiting to retry'}.get(item[1], item[1].title())
+             'retry_at': 'Blocked · waiting to retry', 'resolved': 'Resolved · linked to direct source'}.get(item[1], item[1].title())
     side = f'<div class="hr-kicker">Your workbench</div><h2>Source item #{item_id}</h2><p>Status: {esc(state)} · Captured {esc(item[2])}</p>'
-    job = connection.execute('SELECT status,last_error,id,retry_at FROM jobs WHERE item_id=?', (item_id,)).fetchone()
+    if resolved_target:
+        tid, ttitle, _ = resolved_target
+        side += f'<p>Direct source: <a href="/items/{tid}">{esc(ttitle)}</a></p>'
     if job:
         paused = job[0] in ('waiting', 'running') and not runtime.settings(connection)['analysis_enabled']
         work = ('Waiting for analysis' if job[0] == 'waiting' else 'Analyzed' if job[0] == 'proposed' else
+                'Resolved' if job[0] == 'resolved' else
                 esc(state) if item[1] in ('preparing', 'waiting_for_inference', 'analyzing', 'needs_owner_action', 'retry_at') else esc(job[0].capitalize()))
         side += f'<p>Work: {work}</p>'
         if paused:
@@ -104,12 +208,12 @@ def _reader(connection, item_id, analysis_id=None):
                      '<a href="/settings">Enable analysis in Settings</a>.</p>')
         if job[1]:
             side += f'<p>Worker issue: {esc(job[1])}</p>'
-        if job[0] in ('retry_at', 'needs_owner_action'):
+        if job[0] in ('retry_at', 'needs_owner_action') and not resolved_target:
             side += (f'<p>Next eligible: {esc(job[3] or "owner action required")}</p>'
                      '<p>Check <a href="/settings">Settings</a> and <a href="/backlog">Work backlog</a> to resolve access or provider issues.</p>'
                      f'<form method="post" action="/jobs/{job[2]}/retry"><button>Retry job</button></form>')
         pause = connection.execute('SELECT reason,retry_at FROM provider_pause WHERE id=1').fetchone()
-        if pause and not aid:
+        if pause and not aid and not resolved_target:
             side += f'<p class="hr-notice">Provider pause: {esc(pause[0])}. Next eligible: {esc(pause[1] or "owner retry required")}.</p>'
     proposals = connection.execute('SELECT p.id,p.status FROM proposals p JOIN analyses a ON a.id=p.analysis_id JOIN source_versions v ON v.id=a.version_id WHERE v.item_id=? ' + ('AND a.id=? ' if analysis_id else '') + 'ORDER BY p.id DESC', (item_id, aid) if analysis_id else (item_id,)).fetchall()
     side += '<h3>Page proposals</h3>' + (''.join(f'<p><a href="/proposals/{pid}">Review proposal #{pid}</a> · {esc(state)}</p>' for pid, state in proposals) or '<p>No proposal is ready for review.</p>')
@@ -120,7 +224,7 @@ def _reader(connection, item_id, analysis_id=None):
             side += f' · <a href="/analyses/{old_aid}">Analysis #{old_aid}</a>'
         side += '</p>'
     side += '</details>'
-    if analysis_id is None:
+    if analysis_id is None and not resolved_target and latest_provenance != 'owner-supplied' and item[0].startswith(('http://', 'https://')):
         side += f'<form method="post" action="/items/{item_id}/refresh"><button>Check source revision</button></form>'
     return title, CSS + f'<div class="hr-reader"><article class="hr-paper">{body}</article><aside class="hr-side" aria-label="Source review and history">{side}</aside></div>'
 

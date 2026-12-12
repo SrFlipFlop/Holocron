@@ -1021,7 +1021,7 @@ def render(connection, path, *, now=None):
         "COALESCE((SELECT title FROM source_versions WHERE item_id = j.item_id ORDER BY id DESC LIMIT 1), "
         "(SELECT title FROM discoveries WHERE item_id = j.item_id ORDER BY id LIMIT 1), i.original_url) "
         "FROM jobs j JOIN source_items i ON i.id = j.item_id ORDER BY j.priority DESC, "
-        "EXISTS(SELECT 1 FROM captures c WHERE c.item_id = j.item_id AND c.provenance = 'manual capture') DESC, j.id"
+        "EXISTS(SELECT 1 FROM captures c WHERE c.item_id = j.item_id AND c.provenance IN ('manual capture', 'owner-supplied source text', 'direct-source recovery')) DESC, j.id"
     ).fetchall()
     job_map = {
         row[0]: {"status": row[3], "lease_until": row[9], "claim_token": row[10]}
@@ -1261,12 +1261,16 @@ def render(connection, path, *, now=None):
         eligible = retry or ("owner retry required" if status == "needs_owner_action" else "now")
         if status == "proposed":
             eligible = "completed"
+        elif status == "resolved":
+            eligible = "resolved"
         elif pause:
             eligible = pause[1] or "owner retry required"
         if error:
             reason = error
         elif status == "proposed":
             reason = "No pause recorded"
+        elif status == "resolved":
+            reason = "Linked to direct source; no further work on this capture"
         elif status == "running":
             reason = "Analysis in progress"
         elif status == "waiting" and item_status == "waiting_for_inference":
@@ -1288,7 +1292,7 @@ def render(connection, path, *, now=None):
             latest = job_attempts[0]
             latest_link = f' · <a href="/processing/attempts/{latest["id"]}">Latest attempt #{latest["id"]}</a>'
         body += (
-            f'<article class="pu-job"><h3><a href="/items/{iid}">{_esc(url)}</a></h3>'
+            f'<article class="pu-job"><h3><a href="/items/{iid}">{_esc(url or title)}</a></h3>'
             f'<p>State: {_esc(status)} · Queued since: {_esc(created)} (age {_esc(age)}){latest_link}</p>'
             f'<p>Attempts: {attempts_count} · Next eligible: {_esc(eligible)}</p>'
             f'<p>Pause reason: {_esc(reason)} · Lease: {_esc(lease or "none")}</p>'
