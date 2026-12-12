@@ -267,3 +267,139 @@ class SchedulingTest(unittest.TestCase):
         self.assertIn('Approve this publisher host in Settings', body)
         self.assertIn('Still retained', body)
         self.assertIn('No model inference performed', self.request('/processing/attempts/1')[1])
+
+    def test_proven_local_failure_releases_cap_for_other_analysis(self):
+        self.configure(hours_start='00:00', hours_end='00:00', workload_cap='1')
+        for name in ('blocked', 'useful'):
+            self.request('/capture', data=dict(url='https://example.com/' + name))
+        def source(url):
+            if url.endswith('/blocked'):
+                raise ValueError('Approve this publisher host in Settings before acquisition.')
+            return SOURCE_FIXTURE
+        with patch('holocron.worker.datetime') as clock:
+            clock.now.return_value = datetime.fromisoformat('2026-12-12T12:00:00+00:00')
+            with self.assertRaises(ValueError):
+                worker.process_next(self.database, fetcher=source, analyzer=lambda _: ANALYSIS_FIXTURE, app_managed=True)
+        self.assertIn('Approve this publisher host in Settings before acquisition.', self.request('/processing')[1].split('<h2>Work backlog</h2>')[1])
+        self.assertEqual(self.run_at('2026-12-12T12:01:00+00:00'), 'proposed')
+        self.assertIn('No model inference performed', self.request('/processing/attempts/1')[1])
+        self.configure(hours_start='00:00', hours_end='00:00', workload_cap='2')
+        self.request('/items/2/refresh', data={})
+        self.assertEqual(self.run_at('2026-12-12T12:02:00+00:00'), 'proposed')
+        self.request('/capture', data=dict(url='https://example.com/third'))
+        self.assertEqual(self.run_at('2026-12-12T12:03:00+00:00'), 'proposed')
+
+    def test_successful_analysis_resets_retry_budget_for_a_later_revision(self):
+        from urllib.error import HTTPError
+        from email.message import Message
+        self.configure(hours_start='00:00', hours_end='00:00')
+        self.request('/capture', data=dict(url='https://example.com/revision-retries'))
+        def unavailable(_):
+            raise HTTPError('https://api.openai.com/v1/responses', 503, 'unavailable', Message(), None)
+        for instant in ('12:00', '12:15'):
+            with patch('holocron.worker.datetime') as clock:
+                clock.now.return_value = datetime.fromisoformat('2026-12-12T' + instant + ':00+00:00')
+                with self.assertRaises(HTTPError):
+                    worker.process_next(self.database, fetcher=lambda _: SOURCE_FIXTURE, analyzer=unavailable, app_managed=True)
+        self.assertEqual(self.run_at('2026-12-12T12:30:00+00:00'), 'proposed')
+        self.request('/items/1/refresh', data={})
+        revised = dict(SOURCE_FIXTURE, text=SOURCE_FIXTURE['text'] + '\nA later retained revision.')
+        with patch('holocron.worker.datetime') as clock:
+            clock.now.return_value = datetime.fromisoformat('2026-12-12T12:45:00+00:00')
+            with self.assertRaises(HTTPError):
+                worker.process_next(self.database, fetcher=lambda _: revised, analyzer=unavailable, app_managed=True)
+        self.assertIn('Automatic retry 1/3', self.request('/items/1')[1])
+
+    def test_owner_block_stays_manual_under_another_jobs_known_provider_reset(self):
+        from urllib.error import HTTPError
+        from email.message import Message
+        self.configure(hours_start='00:00', hours_end='00:00')
+        for name in ('blocked', 'limited'):
+            self.request('/capture', data=dict(url='https://example.com/' + name))
+        with self.assertRaises(ValueError):
+            worker.process_next(self.database, fetcher=lambda _: (_ for _ in ()).throw(ValueError('Unsupported source format; supply source text.')),
+                                analyzer=lambda _: ANALYSIS_FIXTURE, app_managed=True)
+        headers = Message()
+        headers['Retry-After'] = '3600'
+        with patch('holocron.worker.datetime') as clock:
+            clock.now.return_value = datetime.fromisoformat('2026-12-12T12:00:00+00:00')
+            with self.assertRaises(HTTPError):
+                worker.process_next(self.database, fetcher=lambda _: SOURCE_FIXTURE,
+                                    analyzer=lambda _: (_ for _ in ()).throw(HTTPError('https://api.openai.com/v1/responses', 429, 'limit', headers, None)), app_managed=True)
+        with patch('holocron.scheduling.datetime') as clock:
+            clock.now.return_value = datetime.fromisoformat('2026-12-12T12:01:00+00:00')
+            clock.fromisoformat.side_effect = datetime.fromisoformat
+            body = self.request('/items/1')[1]
+        self.assertIn('Unsupported source format; supply source text.', body)
+        self.assertIn('Next eligible: owner action required', body)
+        self.assertNotIn('Next eligible: 2026-', body)
+
+    def test_waiting_job_lease_expiry_still_respects_its_processing_hours(self):
+        import threading
+        self.configure()
+        for name in ('running', 'waiting'):
+            self.request('/capture', data=dict(url='https://example.com/' + name))
+        self.request('/jobs/1/process-now', data={})
+        entered, release = threading.Event(), threading.Event()
+        outcomes = []
+        def analyze(_):
+            entered.set()
+            release.wait(10)
+            return ANALYSIS_FIXTURE
+        with patch('holocron.worker.datetime') as clock:
+            clock.now.return_value = datetime.fromisoformat('2026-12-12T12:00:00+00:00')
+            thread = threading.Thread(target=lambda: outcomes.append(worker.process_next(self.database,
+                fetcher=lambda _: SOURCE_FIXTURE, analyzer=analyze, app_managed=True)))
+            thread.start()
+            try:
+                self.assertTrue(entered.wait(5))
+                with patch('holocron.scheduling.datetime') as schedule_clock:
+                    schedule_clock.now.return_value = datetime.fromisoformat('2026-12-12T12:01:00+00:00')
+                    schedule_clock.fromisoformat.side_effect = datetime.fromisoformat
+                    self.assertIn('Next eligible: 2026-12-12 22:00 +0100 Europe/Madrid', self.request('/items/2')[1])
+            finally:
+                release.set()
+                thread.join(5)
+        self.assertEqual(outcomes, ['proposed'])
+
+    def test_expired_preparation_releases_cap_but_unknown_inference_keeps_it(self):
+        self.configure(hours_start='00:00', hours_end='00:00', workload_cap='1')
+        for name in ('preparation', 'inference', 'waiting'):
+            self.request('/capture', data=dict(url='https://example.com/' + name))
+        def crash(_):
+            raise KeyboardInterrupt('simulated worker interruption')
+        with patch('holocron.worker.datetime') as clock:
+            clock.now.return_value = datetime.fromisoformat('2026-12-12T12:00:00+00:00')
+            with self.assertRaises(KeyboardInterrupt):
+                worker.process_next(self.database, fetcher=crash, analyzer=lambda _: ANALYSIS_FIXTURE, app_managed=True)
+        self.request('/jobs/2/priority', data=dict(priority='20'))
+        with patch('holocron.worker.datetime') as clock:
+            clock.now.return_value = datetime.fromisoformat('2026-12-12T12:06:00+00:00')
+            with self.assertRaises(KeyboardInterrupt):
+                worker.process_next(self.database, fetcher=lambda _: SOURCE_FIXTURE, analyzer=crash, app_managed=True)
+        self.request('/jobs/3/priority', data=dict(priority='30'))
+        self.assertEqual(self.run_at('2026-12-12T12:12:00+00:00'), 'idle')
+        self.assertEqual(self.run_at('2026-12-13T12:06:00+00:00'), 'proposed')
+
+    def test_local_credentials_and_oauth_refresh_refusal_require_auth_owner_action(self):
+        import json
+        from urllib.error import HTTPError
+        from email.message import Message
+        self.configure(hours_start='00:00', hours_end='00:00', workload_cap='1')
+        self.request('/capture', data=dict(url='https://example.com/auth-boundary'))
+        credentials = self.server.credentials
+        credentials.chmod(0o600)
+        variants = ({}, {'client_id': 'fixture', 'scopes': ['chatgpt.tokens.use.direct'],
+                         'expires_at': 0, 'refresh_token': 'fixture-refresh'})
+        for record in variants:
+            credentials.write_text(json.dumps(record))
+            with patch('holocron.worker.fetch_public_source', return_value=SOURCE_FIXTURE), patch('holocron.chatgpt_auth.urlopen', side_effect=HTTPError('https://auth.openai.com/api/accounts/oauth/token', 400, 'refused', Message(), None)):
+                with self.assertRaises(worker.ProviderPause):
+                    worker.process_next(self.database, app_managed=True, runtime_credentials=credentials)
+            body = self.request('/items/1')[1]
+            self.assertIn('authentication', body.lower())
+            self.assertIn('Next eligible: owner action required', body)
+            self.assertEqual(self.request('/jobs/1/process-now', data={})[0], 200)
+            self.assertEqual(self.run_at('2026-12-15T12:00:00+00:00'), 'idle')
+            self.request('/jobs/1/retry', data={})
+        self.assertIn('No model inference performed', self.request('/processing/attempts/2')[1])

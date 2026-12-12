@@ -14,6 +14,8 @@ def initialize(connection):
             connection.execute(f'ALTER TABLE runtime_settings ADD COLUMN {name} {definition}')
     connection.execute('CREATE TABLE IF NOT EXISTS process_now (job_id INTEGER PRIMARY KEY REFERENCES jobs(id))')
     connection.execute('CREATE TABLE IF NOT EXISTS analysis_admissions (id INTEGER PRIMARY KEY, job_id INTEGER NOT NULL REFERENCES jobs(id), admitted_at TEXT NOT NULL)')
+    if 'claim_token' not in {row[1] for row in connection.execute('PRAGMA table_info(analysis_admissions)')}:
+        connection.execute('ALTER TABLE analysis_admissions ADD COLUMN claim_token TEXT')
     connection.execute('CREATE INDEX IF NOT EXISTS admission_time ON analysis_admissions(admitted_at)')
     connection.execute('CREATE TABLE IF NOT EXISTS automatic_failures (job_id INTEGER PRIMARY KEY REFERENCES jobs(id), failures INTEGER NOT NULL)')
 
@@ -65,10 +67,10 @@ def eligibility(connection, job_id, now=None):
     from .runtime import settings
     policy = settings(connection)
     now = now or datetime.now(timezone.utc)
-    row = connection.execute('SELECT status,retry_at,lease_until,attempts FROM jobs WHERE id=?', (job_id,)).fetchone()
+    row = connection.execute('SELECT status,retry_at,lease_until,attempts,last_error FROM jobs WHERE id=?', (job_id,)).fetchone()
     if not row:
         return False, 'Work not found', None
-    status, retry, lease, attempts = row
+    status, retry, lease, attempts, error = row
     if status == 'proposed':
         return False, 'Completed', None
     if status == 'running' and lease and datetime.fromisoformat(lease) >= now:
@@ -98,15 +100,17 @@ def eligibility(connection, job_id, now=None):
         if not selected and not allowed(instant, policy):
             instant = next_window(instant, policy)
         return instant.isoformat()
+    if status == 'needs_owner_action':
+        from .activity import redact_text
+        diagnostic = redact_text(error) if error else 'Resolve the reported source/provider problem.'
+        return False, 'Owner action required: ' + diagnostic + ' Then Retry job; any observed provider reset still applies.', None
     if pause and (not pause[1] or datetime.fromisoformat(pause[1]) > now):
         return False, 'Provider pause: ' + pause[0], next_eligible(pause[1])
-    if status == 'needs_owner_action':
-        return False, 'Owner action required; resolve access/authentication and Retry job', None
     if retry and datetime.fromisoformat(retry) > now:
         return False, 'Retry backoff; capacity unknown unless reported by provider', next_eligible(retry)
     live = connection.execute("SELECT lease_until FROM jobs WHERE status='running' AND lease_until >= ? LIMIT 1", (now.isoformat(),)).fetchone()
     if live:
-        return False, 'Another job has an active lease; sequential processing', live[0]
+        return False, 'Another job has an active lease; sequential processing', next_eligible(datetime.fromisoformat(live[0]) + timedelta(microseconds=1))
     if cap_reset:
         return False, 'Workload cap reached (analysis admissions per rolling 24 hours)', next_eligible(cap_reset)
     if not connection.execute('SELECT 1 FROM process_now WHERE job_id=?', (job_id,)).fetchone() and not allowed(now, policy):
@@ -120,4 +124,6 @@ def description(connection, job_id, now=None):
     _, reason, next_at = eligibility(connection, job_id, now)
     if reason == 'Completed':
         return 'Completed; no further analysis queued'
+    if reason.startswith('Running;'):
+        return reason + ' · Lease until: ' + format_time(next_at, settings(connection))
     return reason + ' · Next eligible: ' + format_time(next_at, settings(connection))

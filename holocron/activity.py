@@ -1289,7 +1289,8 @@ def render(connection, path, *, now=None):
         from . import scheduling
         decision = scheduling.eligibility(connection, jid, now_dt)
         reason = decision[1]
-        eligible = "completed" if status == "proposed" else scheduling.format_time(decision[2], rt)
+        eligible = ("completed" if status == "proposed" else "running; lease until " + scheduling.format_time(decision[2], rt)
+                    if decision[1].startswith("Running;") else scheduling.format_time(decision[2], rt))
         age = _format_duration(created, now_iso, now_dt)
         latest_link = ""
         job_attempts = attempts_by_job.get(jid) or []
@@ -1301,7 +1302,8 @@ def render(connection, path, *, now=None):
             f'<p>State: {_esc(status)} · Queued since: {_esc(created)} (age {_esc(age)}){latest_link}</p>'
             f'<p>Attempts: {attempts_count} · Next eligible: {_esc(eligible)}</p>'
             f'<p>Pause reason: {_esc(reason)} · Lease: {_esc(lease or "none")}</p>'
-            f'<p>Priority: {priority}</p>'
+            + (f'<p>Last observed issue: {_esc(redact_text(error))}</p>' if error else '')
+            + f'<p>Priority: {priority}</p>'
             '<div class="pu-controls">'
             f'<form method="post" action="/jobs/{jid}/priority">'
             '<label>Priority (higher first)<input type="number" name="priority" min="-100" max="100" required></label>'

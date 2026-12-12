@@ -229,9 +229,9 @@ def render(connection, credentials, supervisor=None, *, error=None):
     pause_row = ""
     if pause:
         pause_reason = html.escape(pause[0])
-        pause_until = html.escape(pause[1] or "owner retry required")
+        pause_until = html.escape(pause[1] or "not supplied; owner retry required")
         pause_row = (
-            f'<p class="rt-alert">Provider pause: {pause_reason} · Next eligible: {pause_until}</p>'
+            f'<p class="rt-alert">Provider pause: {pause_reason} · Observed provider reset (UTC): {pause_until}</p>'
         )
 
     last_analysis_at = html.escape(current["last_analysis_at"] or "Never")
