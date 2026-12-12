@@ -298,7 +298,7 @@ def render(connection, credentials, supervisor=None, *, error=None):
         "</label>"
         '<label class="rt-check">'
         f'<input type="checkbox" name="analysis_enabled" value="yes"{analysis_checked}>'
-        "<span>Enable background ChatGPT analysis (sequential, one job at a time). Disabling stops new claims; an active call may finish.</span>"
+        "<span>Enable background ChatGPT analysis (sequential, one job at a time). Disabling stops new analysis admissions; source acquisition can continue and an active call may finish.</span>"
         "</label>"
         '<label class="rt-check">'
         f'<input type="checkbox" name="plan_consent" value="yes">'

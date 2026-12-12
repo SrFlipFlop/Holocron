@@ -37,6 +37,7 @@ class SchedulingTest(unittest.TestCase):
         self.assertIn('Scheduled wait', body)
         self.assertIn('0 total', body)
         self.assertIn('Europe/Madrid', body)
+        self.assertEqual(self.request('/jobs/2/process-now', data={}, password=None)[0], 401)
         self.assertEqual(self.request('/jobs/2/process-now', data={})[0], 200)
         self.stop_server()
         self.start_server()
@@ -44,6 +45,9 @@ class SchedulingTest(unittest.TestCase):
         self.assertIn(ANALYSIS_FIXTURE['brief_summary'], self.request('/items/2')[1])
         self.assertNotIn(ANALYSIS_FIXTURE['brief_summary'], self.request('/items/1')[1])
         self.assertEqual(self.run_at('2026-12-12T21:00:00+00:00'), 'proposed')
+        self.request('/capture', data=dict(url='https://example.com/end-boundary'))
+        self.assertEqual(self.run_at('2026-12-13T05:00:00+00:00'), 'idle')
+        self.assertEqual(self.run_at('2026-12-13T21:00:00+00:00'), 'proposed')
 
     def test_cap_survives_restart_timezone_changes_and_process_now(self):
         self.configure(hours_start='00:00', hours_end='00:00', workload_cap='1')
@@ -231,6 +235,7 @@ class SchedulingTest(unittest.TestCase):
             clock.now.side_effect = clock_now
             self.assertEqual(supervisor.tick_analysis(), 'proposed')
         self.assertEqual(models, ['updated-model'])
+        self.assertIn('updated-model', self.request('/processing/attempts/1')[1])
 
     def test_revoked_host_before_worker_claim_prevents_network_and_inference(self):
         from holocron import runtime
