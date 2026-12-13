@@ -593,6 +593,7 @@ def link_social_resolution(
     relation="social_post_resolution",
     provenance="social post resolution",
     note="",
+    propagate_process_now=False,
 ):
     """Resolve an origin item onto a canonical underlying source item inside an active transaction."""
     if relation not in source_links.LINK_RELATIONS:
@@ -632,6 +633,23 @@ def link_social_resolution(
         "UPDATE source_items SET status = 'captured' WHERE id = ? AND status = 'discovered'",
         (target_item_id,),
     )
+    had_process_now = propagate_process_now or bool(
+        connection.execute(
+            "DELETE FROM process_now WHERE job_id IN (SELECT id FROM jobs WHERE item_id = ?)",
+            (origin_item_id,),
+        ).rowcount
+    )
+    connection.execute(
+        "DELETE FROM automatic_failures WHERE job_id IN (SELECT id FROM jobs WHERE item_id = ?)",
+        (origin_item_id,),
+    )
+    if had_process_now:
+        target_job = connection.execute(
+            "SELECT id, status FROM jobs WHERE item_id = ?",
+            (target_item_id,),
+        ).fetchone()
+        if target_job and target_job[1] not in ("running", "proposed", "resolved"):
+            connection.execute("INSERT OR IGNORE INTO process_now(job_id) VALUES (?)", (target_job[0],))
     connection.execute("UPDATE source_items SET status = 'resolved' WHERE id = ?", (origin_item_id,))
     connection.execute(
         "INSERT INTO jobs (item_id, status, created_at) VALUES (?, 'resolved', ?) "
