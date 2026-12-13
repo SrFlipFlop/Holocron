@@ -519,3 +519,84 @@ class SchedulingTest(unittest.TestCase):
                     analyzer=lambda _: (_ for _ in ()).throw(HTTPError('https://api.openai.com/v1/responses', 401, 'auth', Message(), None)), app_managed=True)
         self.request('/jobs/2/retry', data={})
         self.assertEqual(self.run_at('2026-12-12T21:15:00+00:00'), 'idle')
+
+    def test_recovered_and_pasted_text_targets_respect_schedule_cap_accounting_and_retry_reset(self):
+        from urllib.error import HTTPError
+        from email.message import Message
+        self.configure(workload_cap='1')
+        self.request('/capture', data=dict(url='https://www.linkedin.com/posts/cap-origin', note='SECRET-LINKED-NOTE'))
+        status, _, target_loc = self.request('/items/1/recover/link', data=dict(
+            url='https://example.com/recovered-cap-target', note='SECRET-RECOVERY-NOTE'))
+        self.assertEqual(status, 200)
+        self.assertTrue(target_loc.endswith('/items/2'))
+        status, _, pasted_loc = self.request('/capture/text', data=dict(
+            title='Pasted standalone post', coverage='full',
+            source_text='Standalone evidence passage one.\nStandalone evidence passage two.',
+            note='SECRET-PASTED-NOTE'))
+        self.assertEqual(status, 200)
+        self.assertTrue(pasted_loc.endswith('/items/3'))
+        self.assertEqual(self.run_at('2026-12-12T12:00:00+00:00'), 'idle')
+        monitor = self.request_at('2026-12-12T12:00:00+00:00', '/processing')[1]
+        self.assertIn('0 total', monitor)
+        self.assertIn('0 analysis admissions in the last rolling 24 hours', monitor)
+        self.assertIn('Scheduled wait', monitor)
+        self.assertNotIn('SECRET-', monitor)
+        # Outside-hours acquire_only acquires the direct-link target once without spending cap or touching resolved/pasted items.
+        fetched = []
+        def fetch(url):
+            fetched.append(url)
+            return SOURCE_FIXTURE
+        with patch('holocron.worker.datetime') as clock:
+            clock.now.return_value = datetime.fromisoformat('2026-12-12T12:00:00+00:00')
+            self.assertEqual(worker.process_next(self.database, fetcher=fetch, acquire_only=True, app_managed=True), 'acquired')
+            self.assertEqual(worker.process_next(self.database, fetcher=fetch, acquire_only=True, app_managed=True), 'idle')
+        self.assertEqual(fetched, ['https://example.com/recovered-cap-target'])
+        self.assertIn('0 analysis admissions in the last rolling 24 hours',
+                      self.request_at('2026-12-12T12:00:00+00:00', '/processing')[1])
+        # Process-now on recovered target bypasses hours once and fills the rolling-24h cap.
+        self.assertEqual(self.request('/jobs/2/process-now', data={})[0], 200)
+        payloads = []
+        def analyze(payload):
+            payloads.append(payload)
+            self.assertNotIn('SECRET-', repr(payload))
+            return ANALYSIS_FIXTURE
+        with patch('holocron.worker.datetime') as clock:
+            clock.now.return_value = datetime.fromisoformat('2026-12-12T12:00:00+00:00')
+            self.assertEqual(worker.process_next(self.database, fetcher=fetch, analyzer=analyze, app_managed=True), 'proposed')
+        self.assertEqual(self.request('/jobs/3/process-now', data={})[0], 200)
+        self.assertEqual(self.run_at('2026-12-12T21:00:00+00:00'), 'idle')
+        capped = self.request_at('2026-12-12T21:00:00+00:00', '/processing')[1]
+        self.assertIn('1 analysis admissions in the last rolling 24 hours', capped)
+        self.assertIn('Workload cap reached', capped)
+        with patch('holocron.worker.datetime') as clock:
+            clock.now.return_value = datetime.fromisoformat('2026-12-13T12:00:00+00:00')
+            self.assertEqual(worker.process_next(self.database, fetcher=fetch, analyzer=analyze, app_managed=True), 'proposed')
+        self.assertEqual(len(payloads), 2)
+        self.assertEqual(payloads[0]['url'], 'https://example.com/recovered-cap-target')
+        self.assertEqual(payloads[1]['provenance'], 'owner-supplied')
+        done_monitor = self.request_at('2026-12-13T12:05:00+00:00', '/processing')[1]
+        self.assertIn('3 total', done_monitor)  # 1 source_acquisition + 2 source_analysis
+        self.assertNotIn('SECRET-', done_monitor)
+        self.assertEqual(self.run_at('2026-12-13T12:05:00+00:00'), 'idle')
+        # Supplying pasted text to recover a job that exhausted 3 automatic failures resets its retry budget.
+        self.configure(hours_start='00:00', hours_end='00:00', workload_cap='')
+        self.request('/capture', data=dict(url='https://example.com/flaky-then-pasted'))
+        def unavailable(_):
+            raise HTTPError('https://api.openai.com/v1/responses', 503, 'unavailable', Message(), None)
+        for instant in ('12:00', '12:15', '12:30'):
+            with patch('holocron.worker.datetime') as clock:
+                clock.now.return_value = datetime.fromisoformat('2026-12-14T' + instant + ':00+00:00')
+                with self.assertRaises(HTTPError):
+                    worker.process_next(self.database, fetcher=lambda _: SOURCE_FIXTURE,
+                                        analyzer=unavailable, app_managed=True)
+        self.assertIn('Automatic retry limit', self.request_at('2026-12-14T12:35:00+00:00', '/items/4')[1])
+        status, _, _ = self.request('/items/4/recover/text', data=dict(
+            title='Recovered pasted text', coverage='full',
+            source_text='Owner-supplied recovered text passage for fresh analysis attempt.'))
+        self.assertEqual(status, 200)
+        with patch('holocron.worker.datetime') as clock:
+            clock.now.return_value = datetime.fromisoformat('2026-12-14T13:00:00+00:00')
+            with self.assertRaises(HTTPError):
+                worker.process_next(self.database, fetcher=lambda _: SOURCE_FIXTURE,
+                                    analyzer=unavailable, app_managed=True)
+        self.assertIn('Automatic retry 1/3', self.request_at('2026-12-14T13:01:00+00:00', '/items/4')[1])

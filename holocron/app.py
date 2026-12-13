@@ -439,6 +439,8 @@ def supply_source_text(
             (version_id,),
         ).fetchone()
         existing_job = connection.execute("SELECT id FROM jobs WHERE item_id = ?", (item_id,)).fetchone()
+        if existing_job:
+            connection.execute("DELETE FROM automatic_failures WHERE job_id = ?", (existing_job[0],))
         if completed:
             if existing_job:
                 connection.execute(
