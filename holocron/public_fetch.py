@@ -3,10 +3,14 @@
 import contextlib
 import http.client
 import ipaddress
+import json
 import os
 import re
 import socket
 import ssl
+import subprocess
+import sys
+from pathlib import Path
 import threading
 import time
 import urllib.error
@@ -59,13 +63,32 @@ def is_public_ip(address_text):
     )
 
 
-def resolve_public_addresses(host, port):
-    """Resolve DNS once and return pinned socket addresses only if every address is public.
+def _resolve_dns(host, port, deadline):
+    """Run the uncancellable OS resolver in a disposable, reaped child.
 
-    Note: Python's socket.getaddrinfo is a synchronous OS resolver call without a kernel
-    timeout argument; elapsed deadline checks bracket DNS and bound connect/TLS/I/O.
+    Isolated interpreter startup avoids forking application threads/state into Python
+    execution. The child emits at most 256 records and never opens a connection.
     """
-    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    _remaining_timeout(deadline)
+    command = [sys.executable, "-I", str(Path(__file__).with_name("_dns_resolver.py")), host, str(port)]
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
+        try:
+            output, _ = child.communicate(timeout=_remaining_timeout(deadline))
+        except (subprocess.TimeoutExpired, TimeoutError) as exc:
+            child.kill()
+            child.communicate()
+            raise TimeoutError("Source fetch exceeded the configured time budget.") from exc
+        if child.returncode:
+            raise socket.gaierror("Source hostname could not be resolved.")
+    _remaining_timeout(deadline)
+    return json.loads(output)
+
+
+def resolve_public_addresses(host, port, *, deadline=None):
+    """Resolve once within the elapsed budget; reject unless every address is public."""
+    if deadline is None:
+        deadline = _monotonic() + DEFAULT_TIMEOUT_SECONDS
+    infos = _resolve_dns(host, port, deadline)
     pinned = []
     seen = set()
     for family, socktype, proto, _canon, sockaddr in infos:
@@ -73,7 +96,7 @@ def resolve_public_addresses(host, port):
             continue
         if not is_public_ip(sockaddr[0]):
             raise ValueError("Source hostname resolves to a private address.")
-        key = (family, socktype, proto, sockaddr)
+        key = (family, socktype, proto, tuple(sockaddr))
         if key not in seen:
             seen.add(key)
             pinned.append(key)
@@ -177,7 +200,7 @@ def read_public_hop(url, max_bytes, *, html_only=True, deadline=None, timeout=DE
         active_deadline = _monotonic() + float(timeout)
 
     _remaining_timeout(active_deadline)
-    pinned = resolve_public_addresses(host, port)
+    pinned = resolve_public_addresses(host, port, deadline=active_deadline)
     _remaining_timeout(active_deadline)
 
     if scheme == "https":
@@ -187,9 +210,21 @@ def read_public_hop(url, max_bytes, *, html_only=True, deadline=None, timeout=DE
 
     response = None
     active_sock = None
+    abort = None
+    expired = threading.Event()
     try:
         conn.connect()
         active_sock = conn.sock
+
+        def interrupt():
+            expired.set()
+            # close alone leaves HTTPResponse.makefile() owning the descriptor.
+            # shutdown wakes its blocked buffered reads, including TLS reads.
+            with contextlib.suppress(OSError):
+                active_sock.shutdown(socket.SHUT_RDWR)
+
+        abort = threading.Timer(_remaining_timeout(active_deadline), interrupt)
+        abort.start()
         active_sock.settimeout(_remaining_timeout(active_deadline))
         conn.request(
             "GET",
@@ -202,6 +237,7 @@ def read_public_hop(url, max_bytes, *, html_only=True, deadline=None, timeout=DE
         )
         active_sock.settimeout(_remaining_timeout(active_deadline))
         response = conn.getresponse()
+        _remaining_timeout(active_deadline)
         status = response.status
         headers = response.headers
 
@@ -248,9 +284,14 @@ def read_public_hop(url, max_bytes, *, html_only=True, deadline=None, timeout=DE
 
         data = b"".join(chunks)
         return data.decode(headers.get_content_charset() or "utf-8", errors="replace")
-    except socket.timeout as exc:
-        raise TimeoutError("Source fetch exceeded the configured time budget.") from exc
+    except Exception as exc:
+        if expired.is_set() or isinstance(exc, socket.timeout):
+            raise TimeoutError("Source fetch exceeded the configured time budget.") from exc
+        raise
     finally:
+        if abort is not None:
+            abort.cancel()
+            abort.join()
         if response is not None:
             response.close()
         conn.close()
