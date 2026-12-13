@@ -860,6 +860,116 @@ class SocialResolutionTest(unittest.TestCase):
             self.assertEqual(cov_capped, "truncated")
             self.assertEqual(cov_short, "excerpt")
 
+    def test_long_login_shells_fail_safely_while_real_posts_with_signin_chrome_succeed(self):
+        li_shell_url = "https://www.linkedin.com/posts/gated-long-shell"
+        x_shell_oauth_url = "https://x.com/gated/status/long-oauth"
+        real_post_with_footer_url = "https://www.linkedin.com/posts/carol-with-signin-footer"
+        real_post_discussing_login_url = "https://x.com/dan/status/auth-ux-link"
+        article_url = "https://publisher.example/auth-ux-paper"
+
+        li_long_shell = (
+            "<html><head><title>LinkedIn: Sign in or Join</title></head>"
+            "<body><main><p>Sign in to LinkedIn to see this post.</p>"
+            "<p>Welcome to your professional community. Email or phone. Password. Show. "
+            "Forgot password? Sign in. Continue with Google. New to LinkedIn? Join now. "
+            "By continuing, you agree to LinkedIn User Agreement, Privacy Policy, and Cookie Policy. "
+            "Find the right job or internship for you. Connect with people who can help. "
+            "Learn the skills you need to succeed. Sign in to view this post.</p>"
+            "<a href='https://www.linkedin.com/legal/privacy-policy'>Privacy</a></main></body></html>"
+        )
+        x_long_shell_with_anchors = (
+            "<html><head><title>Log in to X / X</title></head>"
+            "<body><main><p>Sign in to X to view this post and join the conversation.</p>"
+            "<p>Don't miss what's happening. People on X are the first to know. "
+            "Phone, email, or username. Password. Forgot password? Log in. "
+            "New to X? Create account. By signing up, you agree to the Terms of Service "
+            "and Privacy Policy, including Cookie Use.</p>"
+            "<a href='https://accounts.google.com/o/oauth2/v2/auth'>Continue with Google</a>"
+            "<a href='https://apps.apple.com/app/x/id333903271'>Download on App Store</a>"
+            "<a href='https://help.partner.example/sso-faq'>SSO Help</a>"
+            "</main></body></html>"
+        )
+        real_post_with_signin_footer = (
+            "<html><head><title>Carol on LinkedIn: Durable queues</title>"
+            "<meta name='author' content='Carol Engineer'></head>"
+            "<body><div role='article'><div><span>Featured note</span></div>"
+            "<p>Real standalone post: local SQLite WAL queues give single-owner tools "
+            "predictable durability across laptop sleeps without running an external message broker.</p></div>"
+            "<aside><p>Sign in to LinkedIn to see more comments. New to LinkedIn? Join now.</p>"
+            "<form><p>Email or phone. Password. Forgot password? Continue with Google.</p></form></aside>"
+            "<footer><p>Sign in to LinkedIn. User Agreement, Privacy Policy, and Cookie Policy.</p></footer>"
+            "</body></html>"
+        )
+        real_post_discussing_login = (
+            "<html><head><title>Dan on X</title><meta name='author' content='Dan'></head>"
+            "<body><article><p>Good writeup on why Sign in to LinkedIn walls and OAuth modals break link sharing "
+            "for personal knowledge archives.</p>"
+            f"<p><a href='{article_url}'>Read the UX paper</a></p></article>"
+            "<footer><p>Log in to X · Create account · Privacy Policy</p></footer></body></html>"
+        )
+        article_html = (
+            "<html><head><title>Link Sharing UX Paper</title><meta property='og:site_name' content='UX Lab'></head>"
+            "<body><article><p>Public link previews decay rapidly behind authentication walls, so personal archives "
+            "should preserve explicit manual fallbacks.</p></article></body></html>"
+        )
+
+        pages = {
+            li_shell_url: li_long_shell,
+            x_shell_oauth_url: x_long_shell_with_anchors,
+            real_post_with_footer_url: real_post_with_signin_footer,
+            real_post_discussing_login_url: real_post_discussing_login,
+            article_url: article_html,
+        }
+
+        _, _, loc_li_shell = self.request("/capture", data={"url": li_shell_url, "note": "SHELL-LI"})
+        _, _, loc_x_shell = self.request("/capture", data={"url": x_shell_oauth_url, "note": "SHELL-X"})
+        _, _, loc_real_footer = self.request("/capture", data={"url": real_post_with_footer_url, "note": "REAL-FOOTER"})
+        _, _, loc_real_link = self.request("/capture", data={"url": real_post_discussing_login_url, "note": "REAL-LINK"})
+
+        fetcher = partial(
+            fetch_public_source,
+            allowed_hosts={"www.linkedin.com", "x.com", "publisher.example"},
+        )
+        payloads = []
+
+        def fake_analyzer(payload):
+            payloads.append(payload)
+            return {
+                "brief_summary": "Analyzed " + payload["title"],
+                "detailed_summary": "Detailed analysis for " + payload["title"],
+                "takeaways": [{"kind": "claim", "text": "Evidence retained from " + payload["title"]}],
+                "claims": [{"text": "Evidence retained.", "passage_id": 1}],
+                "topic": "Social gating",
+                "page_change": "Evidence retained.",
+            }
+
+        with self._mock_pages(pages):
+            # 1 & 2: Both long login shells fail promptly with ValueError -> needs_owner_action.
+            for _ in range(2):
+                with self.assertRaises(ValueError):
+                    process_next(self.database, fetcher=fetcher, analyzer=fake_analyzer)
+            # 3: Real standalone post with sign-in footer/aside succeeds without chrome pollution.
+            self.assertEqual(process_next(self.database, fetcher=fetcher, analyzer=fake_analyzer), "proposed")
+            # 4: Real post mentioning sign-in resolves its linked article, then analyzes it.
+            self.assertEqual(process_next(self.database, fetcher=fetcher, analyzer=fake_analyzer), "resolved")
+            self.assertEqual(process_next(self.database, fetcher=fetcher, analyzer=fake_analyzer), "proposed")
+            self.assertEqual(process_next(self.database, fetcher=fetcher, analyzer=fake_analyzer), "idle")
+
+        # Only the 2 real sources were analyzed; neither login shell ever reached the analyzer!
+        self.assertEqual(len(payloads), 2)
+        self.assertEqual([p["url"] for p in payloads], [real_post_with_footer_url, article_url])
+        self.assertNotIn("Forgot password", repr(payloads[0]))
+        self.assertNotIn("Continue with Google", repr(payloads[0]))
+        self.assertIn("local SQLite WAL queues", repr(payloads[0]))
+
+        for shell_loc in (loc_li_shell, loc_x_shell):
+            shell_path = shell_loc.removeprefix(self.base)
+            _, doc, _ = self.request(shell_path)
+            self.assertIn("Status: Blocked", doc)
+            self.assertIn(f'action="{shell_path}/recover/link"', doc)
+            self.assertIn(f'action="{shell_path}/recover/text"', doc)
+            self.assertNotIn("Retained readable content", doc)
+
 
 if __name__ == "__main__":
     unittest.main()

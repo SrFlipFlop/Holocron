@@ -2,6 +2,7 @@
 
 import html.parser
 import json
+import re
 import sqlite3
 from urllib.parse import urljoin, urlsplit
 
@@ -57,6 +58,14 @@ _INTERNAL_NAV_HOSTS = frozenset({
 
 _INTERNAL_HOST_SUFFIXES = (".twimg.com", ".licdn.com")
 
+_NON_CONTENT_HOSTS = frozenset({
+    "accounts.google.com",
+    "appleid.apple.com",
+    "apps.apple.com",
+    "play.google.com",
+    "policies.google.com",
+})
+
 _LOGIN_PATH_PREFIXES = (
     "/login",
     "/uas/login",
@@ -68,19 +77,74 @@ _LOGIN_PATH_PREFIXES = (
     "/session/new",
 )
 
-_BLOCKED_PHRASES = (
-    "javascript is not available",
-    "please enable javascript",
-    "enable javascript",
-    "sign in to linkedin",
+_AUTHWALL_TITLE_PHRASES = (
+    "linkedin: sign in",
+    "linkedin login",
+    "sign in | linkedin",
+    "sign in or join",
     "join linkedin",
     "log in to x",
+    "log in / x",
     "sign in to x",
+    "sign up for x",
     "log in to twitter",
-    "sign in to twitter",
-    "something went wrong. try reloading",
-    "you need to enable javascript",
+    "security verification",
+    "just a moment",
 )
+
+_STRONG_GATE_PHRASES = (
+    "javascript is not available",
+    "please enable javascript",
+    "you need to enable javascript",
+    "enable javascript",
+    "something went wrong. try reloading",
+    "sign in to linkedin to see this post",
+    "sign in to linkedin to continue",
+    "sign in to view this post",
+    "sign in to see this post",
+    "join linkedin to see this post",
+    "sign in to x to view this post",
+    "log in to x to see",
+    "log in to view this post",
+    "you must log in to continue",
+    "sign in to continue viewing",
+    "this post is unavailable",
+)
+
+_AUTH_UI_MARKERS = (
+    "sign in",
+    "log in",
+    "join now",
+    "join linkedin",
+    "forgot password",
+    "email or phone",
+    "phone, email, or username",
+    "password",
+    "continue with google",
+    "continue with apple",
+    "user agreement",
+    "privacy policy",
+    "cookie policy",
+    "cookie use",
+    "terms of service",
+    "create account",
+    "new to linkedin",
+    "new to x",
+    "welcome to your professional community",
+    "don't miss what's happening",
+)
+
+_CHROME_TAGS = frozenset({
+    "script",
+    "style",
+    "nav",
+    "footer",
+    "header",
+    "noscript",
+    "aside",
+    "form",
+    "dialog",
+})
 
 _ASSET_EXTENSIONS = (
     ".png",
@@ -150,6 +214,12 @@ def platform_name(url_or_host):
     return "Social"
 
 
+_VOID_TAGS = frozenset({
+    "area", "base", "br", "col", "embed", "hr", "img", "input",
+    "link", "meta", "param", "source", "track", "wbr",
+})
+
+
 class _SocialParser(html.parser.HTMLParser):
     def __init__(self):
         super().__init__()
@@ -160,13 +230,20 @@ class _SocialParser(html.parser.HTMLParser):
         self.description = ""
         self.parts = []
         self.links = []
+        self.article_parts = []
+        self.article_links = []
         self._hidden = 0
+        self._depth = 0
+        self._article_depths = []
         self._in_title = False
         self._active_href = None
         self._active_link_parts = []
+        self._active_link_in_article = False
 
     def handle_starttag(self, tag, attrs):
         fields = dict(attrs)
+        if tag not in _VOID_TAGS:
+            self._depth += 1
         if tag == "meta":
             name = (fields.get("property") or fields.get("name") or "").strip().lower()
             content = (fields.get("content") or "").strip()
@@ -179,34 +256,48 @@ class _SocialParser(html.parser.HTMLParser):
                     self.published_at = content
                 elif name in ("og:description", "twitter:description", "description") and not self.description:
                     self.description = content
-        if tag in ("script", "style", "nav", "footer", "header", "noscript"):
+        if tag in _CHROME_TAGS:
             self._hidden += 1
+        if tag == "article" or (fields.get("role") or "").strip().lower() == "article":
+            self._article_depths.append(self._depth)
         if tag == "title":
             self._in_title = True
         if tag in ("p", "h1", "h2", "h3", "li", "blockquote", "br") and not self._hidden:
             self.parts.append("\n")
+            if self._article_depths:
+                self.article_parts.append("\n")
         if tag == "a" and not self._hidden:
             href = (fields.get("href") or "").strip()
             if href:
                 self._active_href = href
                 self._active_link_parts = []
+                self._active_link_in_article = bool(self._article_depths)
 
     def handle_endtag(self, tag):
-        if tag in ("script", "style", "nav", "footer", "header", "noscript") and self._hidden:
+        if tag in _CHROME_TAGS and self._hidden:
             self._hidden -= 1
+        if self._article_depths and self._depth <= self._article_depths[-1]:
+            self._article_depths.pop()
+        if tag not in _VOID_TAGS and self._depth > 0:
+            self._depth -= 1
         if tag == "title":
             self._in_title = False
         if tag == "a" and self._active_href is not None:
             label = " ".join("".join(self._active_link_parts).split())
             self.links.append((self._active_href, label))
+            if self._active_link_in_article:
+                self.article_links.append((self._active_href, label))
             self._active_href = None
             self._active_link_parts = []
+            self._active_link_in_article = False
 
     def handle_data(self, data):
         if self._in_title:
             self.title += data
         elif not self._hidden:
             self.parts.append(data)
+            if self._article_depths:
+                self.article_parts.append(data)
             if self._active_href is not None:
                 self._active_link_parts.append(data)
 
@@ -215,6 +306,8 @@ def _is_platform_internal_link(url):
     parts = urlsplit(url)
     host = (parts.hostname or "").lower().rstrip(".")
     path = (parts.path or "/").lower()
+    if host in _NON_CONTENT_HOSTS:
+        return True
     if any(host.endswith(suffix) for suffix in _INTERNAL_HOST_SUFFIXES):
         return True
     if host in ("linkedin.com", "www.linkedin.com") and path.startswith("/pulse/"):
@@ -227,11 +320,34 @@ def _is_asset_link(url):
     return any(path.endswith(ext) for ext in _ASSET_EXTENSIONS)
 
 
-def _looks_like_blocked_shell(text, title, *, has_candidates):
-    if has_candidates:
-        return False
-    combined = f"{title} {text}".casefold()
-    if len(text) < 300 and any(phrase in combined for phrase in _BLOCKED_PHRASES):
+def _non_auth_text_length(text):
+    kept = []
+    for segment in re.split(r"[\n.!?]+", text):
+        cleaned = " ".join(segment.split())
+        if not cleaned:
+            continue
+        cf = cleaned.casefold()
+        if any(phrase in cf for phrase in _STRONG_GATE_PHRASES) or any(marker in cf for marker in _AUTH_UI_MARKERS):
+            continue
+        kept.append(cleaned)
+    return len(" ".join(kept))
+
+
+def _looks_like_blocked_shell(text, title, *, has_article, has_candidates):
+    title_cf = title.casefold()
+    text_cf = text.casefold()
+    title_is_authwall = any(phrase in title_cf for phrase in _AUTHWALL_TITLE_PHRASES)
+    has_strong_gate = any(phrase in text_cf for phrase in _STRONG_GATE_PHRASES)
+    marker_hits = sum(1 for marker in _AUTH_UI_MARKERS if marker in text_cf)
+
+    if not has_article:
+        if title_is_authwall and (has_strong_gate or marker_hits >= 2 or not text.strip()):
+            return True
+        if has_strong_gate and (marker_hits >= 2 or len(text) < 400 or not has_candidates):
+            return True
+        if marker_hits >= 4 and _non_auth_text_length(text) < 80:
+            return True
+    elif title_is_authwall and has_strong_gate and marker_hits >= 3 and _non_auth_text_length(text) < 80:
         return True
     return False
 
@@ -265,14 +381,20 @@ def inspect_social_document(original_url, final_url, raw_html):
     parser.feed(raw_html)
     title = " ".join((parser.og_title or parser.title).split())[:300]
     author = " ".join(parser.author.split())[:200]
-    body_text = "\n".join(
+    article_text = "\n".join(
+        " ".join(part.split()) for part in "".join(parser.article_parts).split("\n") if part.strip()
+    )
+    page_text = "\n".join(
         " ".join(part.split()) for part in "".join(parser.parts).split("\n") if part.strip()
     )
+    has_article = bool(article_text or parser.article_links)
+    body_text = article_text if has_article else page_text
+    raw_links = parser.article_links if has_article else parser.links
 
     candidates = []
     seen_urls = {orig_canon, final_canon}
     rejected_private = []
-    for raw_href, label in parser.links:
+    for raw_href, label in raw_links:
         if raw_href.startswith("#"):
             continue
         joined = urljoin(final_canon, raw_href)
@@ -291,7 +413,7 @@ def inspect_social_document(original_url, final_url, raw_html):
         if len(candidates) >= MAX_CANDIDATES:
             break
 
-    if _looks_like_blocked_shell(body_text, title, has_candidates=bool(candidates)):
+    if _looks_like_blocked_shell(body_text, title, has_article=has_article, has_candidates=bool(candidates)):
         raise ValueError(
             f"{platform} post is inaccessible without authentication or JavaScript. "
             "Use Link a direct source URL or Paste source text below to recover this capture."
