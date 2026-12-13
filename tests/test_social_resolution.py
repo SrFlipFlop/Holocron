@@ -668,7 +668,7 @@ class SocialResolutionTest(unittest.TestCase):
                 "page_change": "Validated target evidence retained.",
             }
 
-        with patch("socket.getaddrinfo", side_effect=harness.getaddrinfo), \
+        with patch("holocron.public_fetch._resolve_dns", side_effect=harness.getaddrinfo), \
              patch("socket.socket", side_effect=harness.make_socket), \
              patch("ssl.create_default_context", side_effect=harness.make_ssl_context):
             # Item 1 (short_ok) resolves to Item 2 (direct_ok).
