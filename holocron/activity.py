@@ -833,7 +833,7 @@ def _render_agg_cells(bucket):
 
 _CSS = """<style>
 .pu-wrap{display:grid;gap:22px}
-.pu-card{background:var(--panel,#151f25);border:1px solid var(--line,#2c383e);border-radius:6px;padding:20px}
+.pu-card{min-width:0;background:var(--panel,#151f25);border:1px solid var(--line,#2c383e);border-radius:6px;padding:20px}
 .pu-card h2,.pu-card h3{margin-top:0}
 .pu-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin:12px 0}
 .pu-stat{background:var(--bg,#0e161b);border:1px solid var(--line,#2c383e);border-radius:5px;padding:12px}

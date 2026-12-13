@@ -82,7 +82,7 @@ def run_flow(browser, name, viewport):
         def analyze(database, *, allowed_hosts, **_kwargs):
             return worker.process_next(database,
                 fetcher=partial(worker.fetch_public_source, allowed_hosts=allowed_hosts),
-                analyzer=fixture_provider, model='fixture', provider='fixture', billing_mode='fixture')
+                analyzer=fixture_provider, model='fixture', provider='fixture', billing_mode='fixture', app_managed=True)
 
         supervisor = runtime.Supervisor(database, credentials, interval=.2, analyzer=analyze)
         ctx = browser.new_context(viewport=viewport, http_credentials={'username': 'owner', 'password': password})
@@ -112,6 +112,7 @@ def run_flow(browser, name, viewport):
 
             # Approvals below apply only to dummy credentials and the disposable fixture database.
             page.goto(base + '/settings')
+            page.fill('[name="model"]', 'fixture')
             page.fill('[name="allowed_hosts"]', 'example.com,arxiv.org')
             page.check('[name="hosts_consent"]')
             page.get_by_role('button', name='Save runtime settings').click()

@@ -51,13 +51,27 @@ def assert_layout_and_controls(page, viewport: dict[str, int], label: str) -> No
         raise AssertionError(
             f"{label}: horizontal overflow ({dims['scrollWidth']} > {dims['innerWidth']})"
         )
-    controls = page.locator("a, button, input, textarea")
+    controls = page.locator("a, button, input, textarea, select")
     count = controls.count()
     for idx in range(count):
         box = controls.nth(idx).bounding_box()
         if box is None or box["width"] <= 0 or box["height"] <= 0:
             continue
         if box["x"] < -1 or box["x"] + box["width"] > viewport["width"] + 1:
+            # Table links may scroll inside a bounded local container. The page
+            # itself and the scroll container must still fit the viewport.
+            contained_scroll = controls.nth(idx).evaluate("""element => {
+                for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+                    const style = getComputedStyle(parent);
+                    if (['auto', 'scroll'].includes(style.overflowX) && parent.scrollWidth > parent.clientWidth) {
+                        const rect = parent.getBoundingClientRect();
+                        return rect.left >= -1 && rect.right <= innerWidth + 1;
+                    }
+                }
+                return false;
+            }""")
+            if contained_scroll:
+                continue
             raise AssertionError(
                 f"{label}: control #{idx} exceeds viewport width ({box} vs {viewport})"
             )
