@@ -90,7 +90,7 @@ def run_viewport_flow(browser, viewport_name: str, viewport: dict[str, int], scr
             capture_panel = page.locator('details.capture-panel')
             if capture_panel.count() and capture_panel.get_attribute('open') is None:
                 capture_panel.locator('summary').click()
-            page.fill('input[name="url"]', LONG_URL)
+            page.fill('textarea[name="url"]', LONG_URL)
             page.fill('textarea[name="note"]', "Check after restart")
             page.click('button[type="submit"]')
             page.wait_for_url("**/items/1")
@@ -105,7 +105,7 @@ def run_viewport_flow(browser, viewport_name: str, viewport: dict[str, int], scr
             capture_panel = page.locator('details.capture-panel')
             if capture_panel.count() and capture_panel.get_attribute('open') is None:
                 capture_panel.locator('summary').click()
-            page.fill('input[name="url"]', DUPLICATE_URL)
+            page.fill('textarea[name="url"]', DUPLICATE_URL)
             page.fill('textarea[name="note"]', "Second private context")
             page.click('button[type="submit"]')
             page.wait_for_url("**/items/1")
@@ -189,7 +189,7 @@ def run_viewport_flow(browser, viewport_name: str, viewport: dict[str, int], scr
             capture_panel = page.locator('details.capture-panel')
             if capture_panel.count() and capture_panel.get_attribute('open') is None:
                 capture_panel.locator('summary').click()
-            page.fill('input[name="url"]', SECOND_URL)
+            page.fill('textarea[name="url"]', SECOND_URL)
             page.click('button[type="submit"]')
             page.wait_for_url("**/items/2")
             outcome2 = process_next(
