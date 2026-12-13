@@ -158,6 +158,8 @@ def _source_list(items):
         body += (f'<article class="source-row"><span class="source-glyph" aria-hidden="true">▤</span><div>'
                  f'<h3><a href="/items/{item["id"]}">{_esc(item["title"])}</a></h3>'
                  f'<p class="meta">{_esc(state)} · {_esc(work)}</p>')
+        if item.get('eligibility'):
+            body += '<p class="meta">' + _esc(item['eligibility']) + '</p>'
         if item['error']:
             body += f'<p class="warning">Worker issue: {_esc(item["error"])}</p>'
         if item.get('resolved_target'):
@@ -343,6 +345,11 @@ def render(connection, path):
         return 'Knowledge library', ('<p class="eyebrow">SOURCES AND REVIEWED KNOWLEDGE</p><h1>Your library</h1>'
                                      '<p class="lead">Sources, retained explanations and reviewed knowledge, organized by topic.</p>'
                                      + search + results)
+    from . import scheduling
+    for item in items:
+        job = connection.execute('SELECT id FROM jobs WHERE item_id=?', (item['id'],)).fetchone()
+        if job:
+            item['eligibility'] = scheduling.description(connection, job[0])
     title = 'Knowledge map' if location.path == '/' else 'Source inbox'
     heading = 'Your knowledge map' if location.path == '/' else 'Your reading queue'
     waiting = connection.execute("SELECT COUNT(*) FROM jobs WHERE status='waiting'").fetchone()[0]
