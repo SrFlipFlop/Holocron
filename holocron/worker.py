@@ -3,11 +3,8 @@
 import argparse
 import hashlib
 import html.parser
-import ipaddress
 import json
-import os
 import re
-import socket
 import uuid
 from email.utils import parsedate_to_datetime
 import urllib.error
@@ -16,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import activity
+from . import activity, public_fetch
 from .app import canonical_url, connect, initialize
 from .review import propose
 from .preparation import prepare_source
@@ -113,63 +110,32 @@ class _Text(html.parser.HTMLParser):
             self.parts.append(data)
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        raise ValueError("Source redirects require a new capture of the destination URL.")
-
-
 def _read_public(url, max_bytes, *, html_only=True):
-    canonical_url(url)
-    host = urlsplit(url).hostname
-    for family, _, _, _, address in socket.getaddrinfo(host, None):
-        if family in (socket.AF_INET, socket.AF_INET6) and not ipaddress.ip_address(address[0]).is_global:
-            raise ValueError("Source hostname resolves to a private address.")
-    opener = urllib.request.build_opener(_NoRedirect)
-    with opener.open(urllib.request.Request(url, headers={"User-Agent": "Holocron/0.1"}), timeout=20) as response:
-        if html_only and response.headers.get_content_type() != "text/html":
-            raise ValueError("Source must be an HTML page.")
-        data = response.read(max_bytes + 1)
-        if len(data) > max_bytes:
-            raise ValueError("Source exceeds the configured size limit.")
-        return data.decode(response.headers.get_content_charset() or "utf-8", errors="replace")
+    return public_fetch.read_public_hop(url, max_bytes, html_only=html_only)
 
 
 def fetch_public_source(url, *, allowed_hosts=None):
-    """Fetch only an owner-approved public host; decline absent or disallowing robots rules."""
-    host = urlsplit(url).hostname
-    if allowed_hosts is None:
-        allowed = {name.strip().lower() for name in os.environ.get("HOLOCRON_ALLOWED_HOSTS", "").split(",") if name.strip()}
-    else:
-        allowed = {name.strip().lower() for name in allowed_hosts if name and name.strip()}
-    if host not in allowed:
-        if allowed_hosts is not None:
-            raise ValueError("Approve this publisher host in Settings (/settings) after checking retention rights, "
-                             "then retry this job in Work backlog (/backlog).")
-        raise ValueError("Add this publisher host to HOLOCRON_ALLOWED_HOSTS after checking retention rights.")
-    from urllib.robotparser import RobotFileParser
-    robots_url = f"{urlsplit(url).scheme}://{urlsplit(url).netloc}/robots.txt"
-    robots = RobotFileParser()
-    robots.parse(_read_public(robots_url, 128_000, html_only=False).splitlines())
-    if not robots.can_fetch("Holocron", url):
-        raise ValueError("Publisher robots rules disallow this URL.")
-    # Paper HTML includes substantial markup (for example MathML). Keep this
-    # larger transport bound specific to arXiv paper routes; extraction below
-    # still retains at most 40,000 characters.
-    paper_html = host == "arxiv.org" and re.fullmatch(
-        r"/html/[0-9]{4}\.[0-9]{4,5}(?:v[1-9][0-9]*)?", urlsplit(url).path
+    """Fetch only an owner-approved public host; validate every redirect hop and decline absent/disallowing robots rules."""
+    document = public_fetch.fetch_public_document(
+        url,
+        allowed_hosts=allowed_hosts,
+        read_hop=_read_public,
     )
-    raw = _read_public(url, 4 * 1024 * 1024 if paper_html else 512_000)
+    final_url = document["final_url"]
+    host = urlsplit(final_url).hostname
+    raw = document["body"]
     parser = _Text()
     parser.feed(raw)
     text = "\n".join(" ".join(part.split()) for part in "".join(parser.parts).split("\n") if part.strip())
-    abstract_only = host == "arxiv.org" and urlsplit(url).path.startswith("/abs/")
+    abstract_only = host == "arxiv.org" and urlsplit(final_url).path.startswith("/abs/")
     if abstract_only:
         text = " ".join((parser.abstract_meta or "".join(parser.abstract)).split())
     if len(text) < 80:
         raise ValueError("Source has too little extractable text. Capture a supported public HTML source or supply source text.")
     return {"title": ((parser.citation_title or parser.title) if abstract_only else parser.title).strip() or host, "publisher": parser.publisher.strip() or host,
             "published_at": parser.published_at, "text": text[:40_000],
-            "coverage": "truncated" if len(text) > 40_000 else "abstract-only" if abstract_only else "full"}
+            "coverage": "truncated" if len(text) > 40_000 else "abstract-only" if abstract_only else "full",
+            "final_url": final_url}
 
 
 _PAUSE_ERROR_CODES = frozenset({
