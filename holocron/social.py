@@ -274,6 +274,10 @@ class _SocialParser(html.parser.HTMLParser):
                 self._active_link_in_article = bool(self._article_depths)
 
     def handle_endtag(self, tag):
+        # HTMLParser emits an end event for self-closing void elements, but
+        # those elements never opened a structural scope in handle_starttag.
+        if tag in _VOID_TAGS:
+            return
         if tag in _CHROME_TAGS and self._hidden:
             self._hidden -= 1
         if self._article_depths and self._depth <= self._article_depths[-1]:

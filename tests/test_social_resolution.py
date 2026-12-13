@@ -34,6 +34,59 @@ class SocialResolutionTest(unittest.TestCase):
 
         return patch("holocron.worker._read_public", side_effect=fake_read)
 
+    def _assert_self_closing_void_preserves_linked_post(self, void_tag, wrapper):
+        post_url = "https://x.com/alice/status/self-closing"
+        article_url = "https://publisher.example/paper"
+        opening, closing = wrapper
+        pages = {
+            post_url: (
+                "<html><head><title>Alice on X</title>"
+                "<meta name='author' content='Alice Engineer'/></head><body>"
+                + opening
+                + "<p>Durable queues preserve owner context through laptop restarts and intermittent outages.</p>"
+                + void_tag
+                + "<p>AFTER-VOID: the paper explains the recovery protocol.</p>"
+                + f"<p><a href='{article_url}'>Recovery paper</a></p>"
+                + closing
+                + "<a href='https://unrelated.example/footer'>Outside article</a></body></html>"
+            ),
+            article_url: (
+                "<html><head><title>Recovery Protocol</title></head><body><article>"
+                "<p>The recovery protocol retains committed queue entries across process restarts "
+                "using a durable transaction log.</p></article></body></html>"
+            ),
+        }
+        status, _, location = self.request("/capture", data={"url": post_url})
+        self.assertEqual(status, 200)
+        fetcher = partial(fetch_public_source, allowed_hosts={"x.com", "publisher.example"})
+
+        def unexpected_inference(payload):
+            self.fail("A linked social post must resolve before source inference")
+
+        with self._mock_pages(pages):
+            self.assertEqual(process_next(self.database, fetcher=fetcher, analyzer=unexpected_inference), "resolved")
+            self.assertEqual(process_next(self.database, fetcher=fetcher, acquire_only=True), "acquired")
+            self.assertEqual(process_next(self.database, fetcher=fetcher, acquire_only=True), "idle")
+
+        _, post_doc, _ = self.request(location.removeprefix(self.base))
+        self.assertIn('href="/items/2"', post_doc)
+        self.assertIn("Alice Engineer", post_doc)
+        self.assertIn("AFTER-VOID: the paper explains the recovery protocol.", post_doc)
+        _, article_doc, _ = self.request("/items/2")
+        self.assertIn("Recovery Protocol", article_doc)
+        self.assertIn("Alice Engineer", article_doc)
+        self.assertIn("AFTER-VOID: the paper explains the recovery protocol.", article_doc)
+        _, attempt_doc, _ = self.request("/processing/attempts/1")
+        self.assertIn("No model inference performed", attempt_doc)
+
+    def test_self_closing_br_preserves_article_link_and_following_commentary(self):
+        self._assert_self_closing_void_preserves_linked_post("<br/>", ("<article>", "</article>"))
+
+    def test_self_closing_img_preserves_role_article_link_and_following_commentary(self):
+        self._assert_self_closing_void_preserves_linked_post(
+            "<img src='photo.jpg'/>", ("<div role='article'>", "</div>")
+        )
+
     def test_accessible_social_post_resolves_single_article_independently_of_inference_pause_and_keeps_commentary_separate(self):
         post_url = "https://x.com/alice/status/101"
         article_url = "https://publisher.example/local-cache"
