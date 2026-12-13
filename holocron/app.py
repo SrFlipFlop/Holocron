@@ -300,17 +300,8 @@ def recover_direct_link(database, origin_item_id, target_url, note=""):
             (target_item_id,),
         )
         connection.execute("UPDATE source_items SET status = 'resolved' WHERE id = ?", (origin_item_id,))
-        had_process_now = bool(connection.execute(
-            "DELETE FROM process_now WHERE job_id IN (SELECT id FROM jobs WHERE item_id = ?)",
-            (origin_item_id,),
-        ).rowcount)
+        connection.execute("DELETE FROM process_now WHERE job_id IN (SELECT id FROM jobs WHERE item_id = ?)", (origin_item_id,))
         connection.execute("DELETE FROM automatic_failures WHERE job_id IN (SELECT id FROM jobs WHERE item_id = ?)", (origin_item_id,))
-        if had_process_now:
-            target_job = connection.execute(
-                "SELECT id, status FROM jobs WHERE item_id = ?", (target_item_id,)
-            ).fetchone()
-            if target_job and target_job[1] not in ("running", "proposed", "resolved"):
-                connection.execute("INSERT OR IGNORE INTO process_now(job_id) VALUES (?)", (target_job[0],))
         connection.execute(
             "INSERT INTO jobs (item_id, status, created_at) VALUES (?, 'resolved', ?) "
             "ON CONFLICT(item_id) DO UPDATE SET status = 'resolved', lease_until = NULL, claim_token = NULL, "
