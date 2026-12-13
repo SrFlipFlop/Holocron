@@ -266,7 +266,7 @@ def recover_direct_link(database, origin_item_id, target_url, note=""):
             raise ValueError("Direct source URL matches this capture's URL. Retry the job or supply source text instead.")
         existing_link = connection.execute(
             "SELECT target_item_id FROM source_associations WHERE origin_item_id = ? "
-            "AND relation IN ('direct_source_recovery', 'social_post_resolution') ORDER BY id DESC LIMIT 1",
+            f"AND relation IN {source_links.RELATIONS_SQL} ORDER BY id DESC LIMIT 1",
             (origin_item_id,),
         ).fetchone()
         connection.execute(

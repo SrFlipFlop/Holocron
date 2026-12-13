@@ -1,7 +1,8 @@
-"""Read retained direct-source recovery and social-resolution chains without rewriting their history."""
+"""Read retained direct-source recovery, social-resolution, and redirect chains without rewriting their history."""
 
-LINK_RELATIONS = ("direct_source_recovery", "social_post_resolution")
-_REL_SQL = "('direct_source_recovery', 'social_post_resolution')"
+LINK_RELATIONS = ("direct_source_recovery", "social_post_resolution", "redirect_resolution")
+RELATIONS_SQL = "('direct_source_recovery', 'social_post_resolution', 'redirect_resolution')"
+_REL_SQL = RELATIONS_SQL
 
 
 def is_resolved(connection, item_id):

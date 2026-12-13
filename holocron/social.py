@@ -436,10 +436,13 @@ def link_social_resolution(
     target_url,
     *,
     now,
+    relation="social_post_resolution",
     provenance="social post resolution",
     note="",
 ):
-    """Resolve a social post item onto a canonical underlying source item inside an active transaction."""
+    """Resolve an origin item onto a canonical underlying source item inside an active transaction."""
+    if relation not in source_links.LINK_RELATIONS:
+        raise ValueError("Unsupported source association relation.")
     target_identity = canonical_url(target_url)
     origin = connection.execute(
         "SELECT id, canonical_url FROM source_items WHERE id = ?",
@@ -448,7 +451,7 @@ def link_social_resolution(
     if not origin:
         raise ValueError("Source item not found.")
     if target_identity == origin[1]:
-        raise ValueError("Resolved target URL matches this post's own URL.")
+        raise ValueError("Resolved target URL matches this capture's own URL.")
     connection.execute(
         "INSERT OR IGNORE INTO source_items (canonical_url, original_url, created_at) VALUES (?, ?, ?)",
         (target_identity, target_url, now),
@@ -460,8 +463,8 @@ def link_social_resolution(
     target_item_id = source_links.terminal_item(connection, target_item_id, forbidden=(origin_item_id,))
     connection.execute(
         "INSERT OR IGNORE INTO source_associations (origin_item_id, target_item_id, relation, note, created_at) "
-        "VALUES (?, ?, 'social_post_resolution', ?, ?)",
-        (origin_item_id, target_item_id, note, now),
+        "VALUES (?, ?, ?, ?, ?)",
+        (origin_item_id, target_item_id, relation, note, now),
     )
     connection.execute(
         "INSERT INTO captures (item_id, original_url, note, provenance, captured_at) VALUES (?, ?, ?, ?, ?)",

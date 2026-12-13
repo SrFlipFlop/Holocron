@@ -653,6 +653,102 @@ class SocialResolutionTest(unittest.TestCase):
         self.assertIn("DIRECT-NOTE", target_doc)
         self.assertIn("Redirected paper analyzed once.", target_doc)
 
+    def test_redirected_candidate_aliases_and_general_redirects_converge_to_one_analysis(self):
+        post_a = "https://x.com/alice/status/901"
+        post_b = "https://x.com/bob/status/902"
+        short_a = "https://t.co/first-alias"
+        short_b = "https://t.co/second-alias"
+        general_alias = "https://alias.example/old-slug"
+        article_url = "https://publisher.example/canonical-paper"
+
+        pages = {
+            post_a: (
+                "<html><head><title>Alice on X</title><meta name='author' content='Alice'></head>"
+                f"<body><article><p>Alice redirect commentary on caching.</p><a href='{short_a}'>Read paper</a></article></body></html>"
+            ),
+            post_b: (
+                "<html><head><title>Bob on X</title><meta name='author' content='Bob'></head>"
+                f"<body><article><p>Bob redirect commentary on durability.</p><a href='{short_b}'>Read paper</a></article></body></html>"
+            ),
+            article_url: (
+                "<html><head><title>Canonical Redirect Paper</title><meta property='og:site_name' content='Canonical Press'></head>"
+                "<body><article><p>Only the canonical publisher provides this verified evidence across restarts "
+                "and redirect aliases without duplicating committed model analyses.</p></article></body></html>"
+            ),
+        }
+        redirects = {
+            short_a: article_url,
+            short_b: article_url,
+            general_alias: article_url,
+        }
+
+        _, _, loc_a = self.request("/capture", data={"url": post_a, "note": "NOTE-ALICE-TCO"})
+        _, _, loc_b = self.request("/capture", data={"url": post_b, "note": "NOTE-BOB-TCO"})
+        _, _, loc_alias = self.request("/capture", data={"url": general_alias, "note": "NOTE-GENERAL-ALIAS"})
+        _, _, loc_direct = self.request("/capture", data={"url": article_url, "note": "NOTE-DIRECT-CANON"})
+        direct_path = loc_direct.removeprefix(self.base)
+        path_a = loc_a.removeprefix(self.base)
+        path_b = loc_b.removeprefix(self.base)
+
+        fetcher = partial(
+            fetch_public_source,
+            allowed_hosts={"x.com", "t.co", "alias.example", "publisher.example"},
+        )
+        payloads = []
+
+        def fake_analyzer(payload):
+            payloads.append(payload)
+            return {
+                "brief_summary": "Canonical publisher summary.",
+                "detailed_summary": "Detailed canonical publisher findings.",
+                "takeaways": [{"kind": "claim", "text": "Only the canonical publisher provides this evidence."}],
+                "claims": [{"text": "Only the canonical publisher provides this evidence.", "passage_id": 1}],
+                "topic": "Redirect convergence",
+                "page_change": "Only the canonical publisher provides this evidence.",
+            }
+
+        with self._mock_pages(pages, redirects=redirects):
+            outcomes = []
+            for _ in range(15):
+                out = process_next(self.database, fetcher=fetcher, analyzer=fake_analyzer)
+                outcomes.append(out)
+                if out == "idle":
+                    break
+
+        self.assertEqual(outcomes.count("proposed"), 1)
+        self.assertEqual(len(payloads), 1)
+        self.assertEqual(payloads[0]["url"], article_url)
+        for forbidden in ("Alice redirect commentary", "Bob redirect commentary", "NOTE-ALICE-TCO", "NOTE-BOB-TCO", "NOTE-GENERAL-ALIAS", "NOTE-DIRECT-CANON"):
+            self.assertNotIn(forbidden, repr(payloads[0]))
+
+        with app.connect(self.database) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM analyses").fetchone()[0], 1)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM jobs WHERE lease_until IS NOT NULL").fetchone()[0], 0)
+
+        self.stop_server()
+        self.start_server()
+        _, target_doc, _ = self.request(direct_path)
+        for expected in (
+            "Canonical Redirect Paper",
+            "Canonical publisher summary.",
+            post_a,
+            post_b,
+            general_alias,
+            "Alice redirect commentary on caching.",
+            "Bob redirect commentary on durability.",
+            "NOTE-ALICE-TCO",
+            "NOTE-BOB-TCO",
+            "NOTE-GENERAL-ALIAS",
+            "NOTE-DIRECT-CANON",
+        ):
+            self.assertIn(expected, target_doc)
+
+        for origin_path in (path_a, path_b):
+            _, origin_doc, _ = self.request(origin_path)
+            self.assertIn("Resolved", origin_doc)
+            self.assertIn(f'href="{direct_path}"', origin_doc)
+            self.assertNotIn("Retry job", origin_doc)
+
 
 if __name__ == "__main__":
     unittest.main()

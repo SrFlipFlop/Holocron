@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import activity, public_fetch, social
+from . import activity, public_fetch, social, source_links
 from .app import canonical_url, connect, initialize
 from .review import propose
 from .preparation import prepare_source
@@ -132,7 +132,7 @@ def fetch_public_source(url, *, allowed_hosts=None):
         raise
     final_url = document["final_url"]
     raw = document["body"]
-    if is_social:
+    if is_social or social.is_social_host(final_url):
         return social.inspect_social_document(url, final_url, raw)
     host = urlsplit(final_url).hostname
     parser = _Text()
@@ -420,10 +420,10 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
             "WHERE ((j.status IN ('waiting', 'retry_at') AND (j.retry_at IS NULL OR j.retry_at <= ?)) "
             "OR (j.status = 'running' AND j.lease_until < ?)) "
             "AND i.status <> 'resolved' AND NOT EXISTS (SELECT 1 FROM source_associations sa "
-            "WHERE sa.origin_item_id=i.id AND sa.relation IN ('direct_source_recovery', 'social_post_resolution')) "
+            f"WHERE sa.origin_item_id=i.id AND sa.relation IN {source_links.RELATIONS_SQL}) "
             + ("AND (j.refresh_requested=1 OR j.status='running' OR NOT EXISTS (SELECT 1 FROM source_versions WHERE item_id=j.item_id)) " if acquire_only else "") +
             "ORDER BY j.priority DESC, EXISTS(SELECT 1 FROM captures c WHERE c.item_id = j.item_id "
-            "AND c.provenance IN ('manual capture', 'owner-supplied source text', 'direct-source recovery', 'social post resolution', 'owner-selected social link')) DESC, j.id LIMIT 1",
+            "AND c.provenance IN ('manual capture', 'owner-supplied source text', 'direct-source recovery', 'social post resolution', 'owner-selected social link', 'redirect resolution')) DESC, j.id LIMIT 1",
             (now, now),
         ).fetchone()
         if not row:
@@ -543,6 +543,39 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                     },
                 )
             return "needs_owner_action"
+        if resolution is None and source.get("final_url"):
+            final_identity = canonical_url(source["final_url"])
+            if final_identity != url:
+                with connect(database) as connection:
+                    connection.execute("BEGIN IMMEDIATE")
+                    if not owns(connection):
+                        activity.finish_attempt(
+                            connection, attempt_id, status="superseded",
+                            outcome="Worker lease expired during redirect resolution; work discarded.",
+                            ended_at=datetime.now(timezone.utc), task_type="source_acquisition", stage="prepare",
+                            provider=None, model=None, billing_mode="local_no_inference",
+                            observation={"usage_origin": "not_applicable", "usage_note": "Superseded during redirect resolution."},
+                        )
+                        return "superseded"
+                    target_id = social.link_social_resolution(
+                        connection,
+                        item_id,
+                        final_identity,
+                        now=now,
+                        relation="redirect_resolution",
+                        provenance="redirect resolution",
+                    )
+                    activity.finish_attempt(
+                        connection, attempt_id, status="resolved",
+                        outcome=f"Resolved redirected URL to underlying source item #{target_id}.",
+                        ended_at=datetime.now(timezone.utc), task_type="source_acquisition", stage="prepare",
+                        provider=None, model=None, billing_mode="local_no_inference",
+                        observation={
+                            "usage_origin": "not_applicable",
+                            "usage_note": "Local redirect convergence only; no inference call made.",
+                        },
+                    )
+                return "resolved"
         version_id = source.get("version_id")
         if version_id:
             passages = source["passages"]
