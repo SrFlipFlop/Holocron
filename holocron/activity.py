@@ -1262,39 +1262,17 @@ def render(connection, path, *, now=None):
         if attempt["job_id"] is not None:
             attempts_by_job.setdefault(attempt["job_id"], []).append(attempt)
 
+    from . import scheduling, source_links
     for jid, iid, url, status, created, attempts_count, retry, error, priority, lease, _, item_status, title in jobs_rows:
-        eligible = retry or ("owner retry required" if status == "needs_owner_action" else "now")
-        if status == "proposed":
-            eligible = "completed"
-        elif status == "resolved":
-            eligible = "resolved"
-        elif pause:
-            eligible = pause[1] or "owner retry required"
-        if error:
-            reason = error
-        elif status == "proposed":
-            reason = "No pause recorded"
-        elif status == "resolved":
-            reason = "Linked to direct source; no further work on this capture"
-        elif status == "running":
-            reason = "Analysis in progress"
-        elif status == "waiting" and item_status == "waiting_for_inference":
-            reason = (
-                "Source acquired; waiting for inference (background analysis paused in Settings)"
-                if not rt["analysis_enabled"]
-                else "Source acquired; waiting for inference"
-            )
-        elif not rt["analysis_enabled"] and status == "waiting":
-            reason = "Worker has not claimed this job (background analysis paused in Settings)"
-        elif not attempts_count:
-            reason = "Worker has not claimed this job"
-        else:
-            reason = "No pause recorded"
-        from . import scheduling
+        resolved = status == "resolved" or source_links.is_resolved(connection, iid)
         decision = scheduling.eligibility(connection, jid, now_dt)
         reason = decision[1]
-        eligible = ("completed" if status == "proposed" else "running; lease until " + scheduling.format_time(decision[2], rt)
-                    if decision[1].startswith("Running;") else scheduling.format_time(decision[2], rt))
+        eligible = (
+            "completed" if status == "proposed"
+            else "resolved" if resolved
+            else "running; lease until " + scheduling.format_time(decision[2], rt)
+            if decision[1].startswith("Running;") else scheduling.format_time(decision[2], rt)
+        )
         age = _format_duration(created, now_iso, now_dt)
         latest_link = ""
         job_attempts = attempts_by_job.get(jid) or []
@@ -1312,8 +1290,8 @@ def render(connection, path, *, now=None):
             f'<form method="post" action="/jobs/{jid}/priority">'
             '<label>Priority (higher first)<input type="number" name="priority" min="-100" max="100" required></label>'
             "<button>Set priority</button></form>"
-            f'<form method="post" action="/jobs/{jid}/retry"><button>Retry job</button></form>'
-            + (f'<form method="post" action="/jobs/{jid}/process-now"><button>Process now</button></form>' if status not in ('running', 'proposed') else '')
+            + (f'<form method="post" action="/jobs/{jid}/retry"><button>Retry job</button></form>' if not resolved else '')
+            + (f'<form method="post" action="/jobs/{jid}/process-now"><button>Process now</button></form>' if not resolved and status not in ('running', 'proposed') else '')
             + "</div></article>"
         )
     body += "</div></section>"

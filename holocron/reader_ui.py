@@ -197,7 +197,7 @@ def _reader(connection, item_id, analysis_id=None):
     if job:
         from . import scheduling
         side += '<p class="hr-notice">' + esc(scheduling.description(connection, job[2])) + '</p>'
-        if job[0] not in ('running', 'proposed'):
+        if job[0] not in ('running', 'proposed', 'resolved') and not resolved_target:
             side += f'<form method="post" action="/jobs/{job[2]}/process-now"><button>Process now</button></form>'
         paused = job[0] in ('waiting', 'running') and not runtime.settings(connection)['analysis_enabled']
         work = ('Waiting for analysis' if job[0] == 'waiting' else 'Analyzed' if job[0] == 'proposed' else

@@ -68,15 +68,18 @@ def next_window(now, policy):
 
 def eligibility(connection, job_id, now=None):
     """Return the same admission decision used by the worker and private views."""
+    from . import source_links
     from .runtime import settings
     policy = settings(connection)
     now = now or datetime.now(timezone.utc)
-    row = connection.execute('SELECT status,retry_at,lease_until,attempts,last_error FROM jobs WHERE id=?', (job_id,)).fetchone()
+    row = connection.execute('SELECT item_id,status,retry_at,lease_until,attempts,last_error FROM jobs WHERE id=?', (job_id,)).fetchone()
     if not row:
         return False, 'Work not found', None
-    status, retry, lease, attempts, error = row
+    item_id, status, retry, lease, attempts, error = row
     if status == 'proposed':
         return False, 'Completed', None
+    if status == 'resolved' or source_links.is_resolved(connection, item_id):
+        return False, 'Linked to direct source; no further work on this capture', None
     if status == 'running' and lease and datetime.fromisoformat(lease) >= now:
         return False, 'Running; an active call may finish after pause', lease
     if not policy['analysis_enabled']:
@@ -131,6 +134,8 @@ def description(connection, job_id, now=None):
     _, reason, next_at = eligibility(connection, job_id, now)
     if reason == 'Completed':
         return 'Completed; no further analysis queued'
+    if reason == 'Linked to direct source; no further work on this capture':
+        return reason
     if reason.startswith('Running;'):
         return reason + ' · Lease until: ' + format_time(next_at, settings(connection))
     return reason + ' · Next eligible: ' + format_time(next_at, settings(connection))

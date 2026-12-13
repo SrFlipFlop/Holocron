@@ -298,6 +298,8 @@ def recover_direct_link(database, origin_item_id, target_url, note=""):
             (target_item_id,),
         )
         connection.execute("UPDATE source_items SET status = 'resolved' WHERE id = ?", (origin_item_id,))
+        connection.execute("DELETE FROM process_now WHERE job_id IN (SELECT id FROM jobs WHERE item_id = ?)", (origin_item_id,))
+        connection.execute("DELETE FROM automatic_failures WHERE job_id IN (SELECT id FROM jobs WHERE item_id = ?)", (origin_item_id,))
         connection.execute(
             "INSERT INTO jobs (item_id, status, created_at) VALUES (?, 'resolved', ?) "
             "ON CONFLICT(item_id) DO UPDATE SET status = 'resolved', lease_until = NULL, claim_token = NULL, "
@@ -358,7 +360,7 @@ def supply_source_text(
             ).fetchone()
             if not existing:
                 raise ValueError("Source item not found.")
-            if existing[2] == "resolved":
+            if existing[2] == "resolved" or source_links.is_resolved(connection, item_id):
                 raise ValueError("This capture is already linked to a direct source item; supply text there instead.")
             job = connection.execute(
                 "SELECT status, lease_until FROM jobs WHERE item_id = ?", (item_id,)
@@ -375,7 +377,7 @@ def supply_source_text(
                 "SELECT id, original_url, status FROM source_items WHERE canonical_url = ?", (url_identity,)
             ).fetchone()
             item_id = existing[0]
-            if existing[2] == "resolved":
+            if existing[2] == "resolved" or source_links.is_resolved(connection, item_id):
                 raise ValueError("This URL is already linked to a direct source item; supply text there instead.")
             job = connection.execute(
                 "SELECT status, lease_until FROM jobs WHERE item_id = ?", (item_id,)
@@ -644,9 +646,9 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         raise ValueError("Process now accepts no fields.")
                     with connect(self.server.database) as connection:
                         connection.execute("BEGIN IMMEDIATE")
-                        job = connection.execute("SELECT status FROM jobs WHERE id=?", (job_id,)).fetchone()
-                        if not job or job[0] in ('running', 'proposed'):
-                            raise ValueError("Select queued work; running/completed work cannot be requested now.")
+                        job = connection.execute("SELECT item_id, status FROM jobs WHERE id=?", (job_id,)).fetchone()
+                        if not job or job[1] in ('running', 'proposed', 'resolved') or source_links.is_resolved(connection, job[0]):
+                            raise ValueError("Select queued work; running, completed, or resolved work cannot be requested now.")
                         connection.execute("INSERT OR IGNORE INTO process_now(job_id) VALUES (?)", (job_id,))
                     self.respond(303, "", {"Location": "/processing"})
                     return
@@ -665,7 +667,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         raise ValueError("Job not found.")
                     if action == "priority":
                         connection.execute("UPDATE jobs SET priority = ? WHERE id = ?", (priority, job_id))
-                    elif job[1] not in ("running", "proposed", "resolved"):
+                    elif job[1] not in ("running", "proposed", "resolved") and not source_links.is_resolved(connection, job[0]):
                         # Unknown reset/auth pauses require an explicit owner retry; a known reset cannot be bypassed.
                         connection.execute("DELETE FROM provider_auth_pause")
                         connection.execute("DELETE FROM provider_pause WHERE retry_at IS NULL")

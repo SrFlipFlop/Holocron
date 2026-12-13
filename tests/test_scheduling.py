@@ -450,3 +450,72 @@ class SchedulingTest(unittest.TestCase):
         self.start_server()
         self.assertEqual(self.run_at('2026-12-12T12:59:00+00:00'), 'idle')
         self.assertEqual(self.run_at('2026-12-12T13:00:00+00:00'), 'proposed')
+
+    def test_resolved_origin_stays_terminal_under_scheduling_process_now_and_auth_pause(self):
+        from urllib.error import HTTPError
+        from email.message import Message
+        self.configure()
+        self.request('/capture', data=dict(url='https://www.linkedin.com/posts/origin-post', note='SECRET-ORIGIN-NOTE'))
+        self.assertEqual(self.request('/jobs/1/process-now', data={})[0], 200)
+        status, _, target_loc = self.request('/items/1/recover/link', data=dict(
+            url='https://example.com/recovered-article', note='SECRET-RECOVERY-NOTE'))
+        self.assertEqual(status, 200)
+        self.assertTrue(target_loc.endswith('/items/2'))
+        origin_doc = self.request_at('2026-12-12T12:00:00+00:00', '/items/1')[1]
+        self.assertIn('Linked to direct source; no further work on this capture', origin_doc)
+        self.assertIn('SECRET-ORIGIN-NOTE', origin_doc)
+        self.assertIn('href="/items/2"', origin_doc)
+        self.assertNotIn('action="/jobs/1/process-now"', origin_doc)
+        self.assertNotIn('action="/jobs/1/retry"', origin_doc)
+        self.assertNotIn('Scheduled wait', origin_doc)
+        self.assertNotIn('owner action required', origin_doc.lower())
+        monitor = self.request_at('2026-12-12T12:00:00+00:00', '/processing')[1]
+        self.assertIn('Next eligible: resolved', monitor)
+        self.assertIn('Linked to direct source; no further work on this capture', monitor)
+        self.assertNotIn('action="/jobs/1/process-now"', monitor)
+        self.assertNotIn('action="/jobs/1/retry"', monitor)
+        self.assertEqual(self.request('/jobs/1/process-now', data={})[0], 400)
+        fetched = []
+        def fetch(url):
+            fetched.append(url)
+            return SOURCE_FIXTURE
+        with patch('holocron.worker.datetime') as clock:
+            clock.now.return_value = datetime.fromisoformat('2026-12-12T12:00:00+00:00')
+            self.assertEqual(worker.process_next(self.database, fetcher=fetch,
+                                                 analyzer=lambda _: ANALYSIS_FIXTURE, app_managed=True), 'idle')
+        self.assertEqual(fetched, [])
+        self.assertEqual(self.request('/jobs/2/process-now', data={})[0], 200)
+        headers = Message()
+        headers['Retry-After'] = '3600'
+        with patch('holocron.worker.datetime') as clock:
+            clock.now.return_value = datetime.fromisoformat('2026-12-12T12:00:00+00:00')
+            with self.assertRaises(HTTPError):
+                worker.process_next(self.database, fetcher=fetch,
+                    analyzer=lambda _: (_ for _ in ()).throw(HTTPError('https://api.openai.com/v1/responses', 401, 'auth', headers, None)), app_managed=True)
+        self.assertEqual(fetched, ['https://example.com/recovered-article'])
+        origin_under_auth = self.request_at('2026-12-12T12:30:00+00:00', '/items/1')[1]
+        self.assertIn('Linked to direct source; no further work on this capture', origin_under_auth)
+        self.assertNotIn('owner action required', origin_under_auth.lower())
+        # Retrying a resolved origin must not requeue it or clear the backlog auth pause.
+        self.request('/jobs/1/retry', data={})
+        self.assertEqual(self.run_at('2026-12-12T13:05:00+00:00'), 'idle')
+        self.assertEqual(self.run_at('2026-12-12T21:00:00+00:00'), 'idle')
+        self.request('/jobs/2/retry', data={})
+        self.stop_server()
+        self.start_server()
+        self.assertEqual(self.run_at('2026-12-12T21:00:00+00:00'), 'proposed')
+        self.assertEqual(self.run_at('2026-12-12T21:05:00+00:00'), 'idle')
+        target_doc = self.request_at('2026-12-12T21:05:00+00:00', '/items/2')[1]
+        self.assertIn(ANALYSIS_FIXTURE['brief_summary'], target_doc)
+        self.assertIn('SECRET-ORIGIN-NOTE', target_doc)
+        self.assertIn('SECRET-RECOVERY-NOTE', target_doc)
+        self.assertIn('https://www.linkedin.com/posts/origin-post', target_doc)
+        # Retrying a completed job must also leave an active auth pause intact.
+        self.request('/capture', data=dict(url='https://example.com/after-complete'))
+        with patch('holocron.worker.datetime') as clock:
+            clock.now.return_value = datetime.fromisoformat('2026-12-12T21:10:00+00:00')
+            with self.assertRaises(HTTPError):
+                worker.process_next(self.database, fetcher=fetch,
+                    analyzer=lambda _: (_ for _ in ()).throw(HTTPError('https://api.openai.com/v1/responses', 401, 'auth', Message(), None)), app_managed=True)
+        self.request('/jobs/2/retry', data={})
+        self.assertEqual(self.run_at('2026-12-12T21:15:00+00:00'), 'idle')
