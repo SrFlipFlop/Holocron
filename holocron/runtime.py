@@ -10,6 +10,7 @@ from pathlib import Path
 
 DEFAULT_MODEL = "gpt-6.2-sol"
 _FORM_FIELDS = frozenset({
+    "timezone", "hours_start", "hours_end", "workload_cap",
     "model",
     "allowed_hosts",
     "analysis_enabled",
@@ -60,6 +61,8 @@ def initialize(connection):
     """Ensure durable runtime settings and status storage exists with safe defaults."""
     connection.execute(_TABLE_SQL)
     connection.execute("INSERT OR IGNORE INTO runtime_settings (id) VALUES (1)")
+    from . import scheduling
+    scheduling.initialize(connection)
 
 
 def settings(connection):
@@ -69,6 +72,7 @@ def settings(connection):
         f"SELECT {', '.join(_SETTINGS_COLUMNS)} FROM runtime_settings WHERE id = 1"
     ).fetchone()
     record = dict(zip(_SETTINGS_COLUMNS, row))
+    record.update(dict(zip(("timezone", "hours_start", "hours_end", "workload_cap"), connection.execute("SELECT timezone,hours_start,hours_end,workload_cap FROM runtime_settings WHERE id=1").fetchone())))
     record["analysis_enabled"] = bool(record["analysis_enabled"])
     record["discovery_enabled"] = bool(record["discovery_enabled"])
     return record
@@ -146,6 +150,8 @@ def save(connection, fields, credentials):
         connection.execute("BEGIN IMMEDIATE")
     try:
         current = settings(connection)
+        from . import scheduling
+        policy = scheduling.validate(fields, current)
         analysis_enabled = _checkbox(fields, "analysis_enabled")
         discovery_enabled = _checkbox(fields, "discovery_enabled")
         plan_consent = _checkbox(fields, "plan_consent")
@@ -179,6 +185,7 @@ def save(connection, fields, credentials):
                 now,
             ),
         )
+        connection.execute("UPDATE runtime_settings SET timezone=?,hours_start=?,hours_end=?,workload_cap=? WHERE id=1", tuple(policy[name] for name in scheduling.COLUMNS))
         if manage_tx:
             connection.commit()
     except Exception:
@@ -222,9 +229,9 @@ def render(connection, credentials, supervisor=None, *, error=None):
     pause_row = ""
     if pause:
         pause_reason = html.escape(pause[0])
-        pause_until = html.escape(pause[1] or "owner retry required")
+        pause_until = html.escape(pause[1] or "not supplied; owner retry required")
         pause_row = (
-            f'<p class="rt-alert">Provider pause: {pause_reason} · Next eligible: {pause_until}</p>'
+            f'<p class="rt-alert">Provider pause: {pause_reason} · Observed provider reset (UTC): {pause_until}</p>'
         )
 
     last_analysis_at = html.escape(current["last_analysis_at"] or "Never")
@@ -291,7 +298,7 @@ def render(connection, credentials, supervisor=None, *, error=None):
         "</label>"
         '<label class="rt-check">'
         f'<input type="checkbox" name="analysis_enabled" value="yes"{analysis_checked}>'
-        "<span>Enable background ChatGPT analysis (sequential, one job at a time). Disabling stops new claims; an active call may finish.</span>"
+        "<span>Enable background ChatGPT analysis (sequential, one job at a time). Disabling stops new analysis admissions; source acquisition can continue and an active call may finish.</span>"
         "</label>"
         '<label class="rt-check">'
         f'<input type="checkbox" name="plan_consent" value="yes">'
@@ -301,6 +308,12 @@ def render(connection, credentials, supervisor=None, *, error=None):
         f'<input type="checkbox" name="discovery_enabled" value="yes"{discovery_checked}>'
         "<span>Enable independent scheduled discovery for already-approved feed, arXiv, CISA KEV, and Hacker News sources.</span>"
         "</label>"
+        '<label>Timezone (IANA name)<input name="timezone" required value="' + html.escape(current['timezone'], quote=True) + '"></label>'
+        '<label>Allowed hours start<input type="time" name="hours_start" required value="' + current['hours_start'] + '"></label>'
+        '<label>Allowed hours end<input type="time" name="hours_end" required value="' + current['hours_end'] + '"></label>'
+        '<p>Start is included; end is excluded. Equal times allow all day. Overnight windows and daylight saving time use the selected timezone.</p>'
+        '<label>Optional workload cap<input type="number" name="workload_cap" min="1" max="10000" value="' + str(current['workload_cap'] or '') + '"></label>'
+        '<p>Maximum analysis admissions in any rolling 24 hours, including retries. Blank means uncapped. This is your workload setting, not a provider allowance. Process now bypasses hours only, once on the next admission.</p>'
         '<button type="submit">Save runtime settings</button>'
         "</form>"
         "</div>"
@@ -324,12 +337,9 @@ def _safe_error(error):
 def _default_analyzer(database, *, model, credentials, allowed_hosts):
     from . import worker
 
-    return worker.process_next(
-        database,
-        fetcher=partial(worker.fetch_public_source, allowed_hosts=allowed_hosts),
-        analyzer=partial(worker.chatgpt_analysis, credentials=credentials, model=model),
-        model=model,
-    )
+    # The worker snapshots saved policy/model/hosts in the atomic claim transaction.
+    return worker.process_next(database, app_managed=True, runtime_credentials=credentials)
+
 
 
 def _default_pollers():
@@ -446,18 +456,21 @@ class Supervisor:
             with connect(self.database) as connection:
                 current = settings(connection)
                 pause = _provider_pause(connection)
-            provider_paused = bool(pause and (pause[1] is None or pause[1] > datetime.now(timezone.utc).isoformat()))
+                auth_paused = bool(connection.execute("SELECT 1 FROM provider_auth_pause WHERE id=1").fetchone())
+                from . import scheduling
+                policy_wait = any(scheduling.eligibility(connection, jid)[1].startswith(('Scheduled wait', 'Workload cap'))
+                                  for (jid,) in connection.execute("SELECT id FROM jobs WHERE status IN ('waiting','retry_at')").fetchall())
+            provider_paused = auth_paused or bool(pause and (pause[1] is None or pause[1] > datetime.now(timezone.utc).isoformat()))
             allowed_hosts = frozenset(
                 host for host in current["allowed_hosts"].split(",") if host
             )
             with self._lifecycle_lock:
                 if self._stop.is_set():
                     return "stopped"
-            if allowed_hosts and (not current["analysis_enabled"] or provider_paused):
+            if allowed_hosts and (not current["analysis_enabled"] or provider_paused or policy_wait):
                 from . import worker
                 acquired = worker.process_next(self.database,
-                    fetcher=partial(worker.fetch_public_source, allowed_hosts=allowed_hosts),
-                    acquire_only=True)
+                    acquire_only=True, app_managed=True, runtime_credentials=self.credentials)
                 if acquired != "idle":
                     self._record_status(column_prefix="analysis", status=acquired, error=None)
             if not current["analysis_enabled"]:
