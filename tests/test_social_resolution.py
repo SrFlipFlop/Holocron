@@ -749,6 +749,117 @@ class SocialResolutionTest(unittest.TestCase):
             self.assertIn(f'href="{direct_path}"', origin_doc)
             self.assertNotIn("Retry job", origin_doc)
 
+    def test_truncated_ambiguous_standalone_selection_preserves_partial_coverage_and_migrates_conservatively(self):
+        post_url = "https://www.linkedin.com/posts/long-ambiguous-54k"
+        long_text = "Substantive post evidence. " * 2000  # 54,000 chars
+        self.assertGreater(len(long_text), 40_000)
+        pages = {
+            post_url: (
+                "<html><head><title>Long LinkedIn Essay</title><meta name='author' content='Ada Writer'></head>"
+                f"<body><article><p>{long_text}</p>"
+                "<p><a href='https://publisher.example/ref-a'>Ref A</a> "
+                "<a href='https://publisher.example/ref-b'>Ref B</a></p></article></body></html>"
+            ),
+        }
+        _, _, post_loc = self.request("/capture", data={"url": post_url, "note": "LONG-PRIVATE-NOTE"})
+        post_path = post_loc.removeprefix(self.base)
+        fetcher = partial(fetch_public_source, allowed_hosts={"www.linkedin.com"})
+        with self._mock_pages(pages):
+            self.assertEqual(process_next(self.database, fetcher=fetcher, acquire_only=True), "needs_owner_action")
+
+        # Restart before owner selects standalone mode.
+        self.stop_server()
+        self.start_server()
+        _, pending_doc, _ = self.request(post_path)
+        self.assertIn("truncated", pending_doc.lower())
+
+        status, selected_doc, _ = self.request(
+            f"{post_path}/select-source",
+            data={"mode": "standalone", "note": "SELECT-LONG-NOTE"},
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("Coverage: truncated", selected_doc)
+        self.assertNotIn("Coverage: full", selected_doc)
+
+        payloads = []
+        self.assertEqual(
+            process_next(
+                self.database,
+                fetcher=lambda _u: self.fail("retained standalone text must not refetch"),
+                analyzer=lambda p: (
+                    payloads.append(p)
+                    or {
+                        "brief_summary": "Summary of truncated standalone post.",
+                        "detailed_summary": "Partial retained evidence from truncated post.",
+                        "takeaways": [{"kind": "claim", "text": "Substantive post evidence retained up to bound."}],
+                        "claims": [{"text": "Substantive post evidence retained up to bound.", "passage_id": 1}],
+                        "topic": "Partial coverage",
+                        "page_change": "Substantive post evidence retained.",
+                    }
+                ),
+            ),
+            "proposed",
+        )
+        self.assertEqual(len(payloads), 1)
+        self.assertEqual(payloads[0]["coverage"], "truncated")
+        self.assertNotIn("LONG-PRIVATE-NOTE", repr(payloads[0]))
+        self.assertNotIn("SELECT-LONG-NOTE", repr(payloads[0]))
+
+        with app.connect(self.database) as connection:
+            coverage, retained_len = connection.execute(
+                "SELECT coverage, (SELECT SUM(LENGTH(text)) FROM passages WHERE version_id = v.id) "
+                "FROM source_versions v WHERE v.item_id = 1"
+            ).fetchone()
+        self.assertEqual(coverage, "truncated")
+        self.assertLessEqual(retained_len, 40_000)
+
+        self.stop_server()
+        self.start_server()
+        _, after_doc, _ = self.request(post_path)
+        self.assertIn("Coverage: truncated", after_doc)
+        self.assertNotIn("Coverage: full", after_doc)
+
+        # Verify conservative migration of legacy social_post_contexts lacking commentary_coverage.
+        import sqlite3
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            legacy_db = Path(tmp) / "legacy.sqlite3"
+            app.initialize(legacy_db)
+            with sqlite3.connect(legacy_db) as conn:
+                conn.execute("DROP TABLE social_post_contexts")
+                conn.execute(
+                    "CREATE TABLE social_post_contexts ("
+                    "item_id INTEGER PRIMARY KEY REFERENCES source_items(id), "
+                    "platform TEXT NOT NULL, author TEXT NOT NULL DEFAULT '', "
+                    "title TEXT NOT NULL DEFAULT '', commentary TEXT NOT NULL DEFAULT '', "
+                    "observed_at TEXT NOT NULL, resolution_state TEXT NOT NULL, "
+                    "candidates_json TEXT NOT NULL DEFAULT '[]')"
+                )
+            id_capped = app.capture(legacy_db, "https://x.com/legacy/status/1", "")
+            id_short = app.capture(legacy_db, "https://x.com/legacy/status/2", "")
+            with sqlite3.connect(legacy_db) as conn:
+                conn.execute(
+                    "INSERT INTO social_post_contexts VALUES (?, 'X', 'Legacy', 'Capped', ?, '2026-12-13', 'needs_selection', '[]')",
+                    (id_capped, "x" * 40_000),
+                )
+                conn.execute(
+                    "INSERT INTO social_post_contexts VALUES (?, 'X', 'Legacy', 'Short', ?, '2026-12-13', 'needs_selection', '[]')",
+                    (id_short, "Legacy observed post commentary without recorded original length. " * 3),
+                )
+                conn.execute("UPDATE jobs SET status='needs_owner_action'")
+                conn.commit()
+            # Re-initializing migrates conservatively: 40k -> truncated, shorter unknown -> excerpt (never full).
+            app.initialize(legacy_db)
+            app.select_social_source(legacy_db, id_capped, mode="standalone")
+            app.select_social_source(legacy_db, id_short, mode="standalone")
+            with app.connect(legacy_db) as conn:
+                cov_capped = conn.execute("SELECT coverage FROM source_versions WHERE item_id=?", (id_capped,)).fetchone()[0]
+                cov_short = conn.execute("SELECT coverage FROM source_versions WHERE item_id=?", (id_short,)).fetchone()[0]
+            self.assertEqual(cov_capped, "truncated")
+            self.assertEqual(cov_short, "excerpt")
+
 
 if __name__ == "__main__":
     unittest.main()

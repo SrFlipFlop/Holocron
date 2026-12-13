@@ -96,9 +96,14 @@ def _reader(connection, item_id, analysis_id=None):
             if social_context['author']
             else f"{social_context['platform']} post"
         )
+        cov_note = (
+            ' Retained post text is truncated at 40,000 characters.'
+            if social_context.get('commentary_coverage') == 'truncated'
+            else ''
+        )
         body += (
             f'<section class="hr-history"><h2>Discovery post commentary · attributed to {esc(who)}</h2>'
-            '<p class="hr-byline">Attributed to the social post; separate from underlying source claims.</p>'
+            f'<p class="hr-byline">Attributed to the social post; separate from underlying source claims.{cov_note}</p>'
             f'<blockquote>{esc(social_context["commentary"])}</blockquote></section>'
         )
     if aid:

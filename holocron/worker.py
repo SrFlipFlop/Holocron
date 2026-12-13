@@ -478,6 +478,7 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                     author=source.get("author", ""),
                     title=source.get("title", ""),
                     commentary=source.get("commentary", ""),
+                    commentary_coverage=source.get("commentary_coverage") or source.get("coverage"),
                     observed_at=now,
                     resolution_state="resolved_link",
                 )
@@ -522,6 +523,7 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                     author=source.get("author", ""),
                     title=source.get("title", ""),
                     commentary=source.get("commentary", ""),
+                    commentary_coverage=source.get("commentary_coverage") or source.get("coverage"),
                     observed_at=now,
                     resolution_state="needs_selection",
                     candidates=source.get("candidates") or (),
@@ -606,6 +608,7 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                         author=source.get("author", ""),
                         title=source.get("title", ""),
                         commentary=source.get("commentary", text),
+                        commentary_coverage=source.get("commentary_coverage") or source.get("coverage"),
                         observed_at=now,
                         resolution_state="standalone_post",
                     )

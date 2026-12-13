@@ -107,11 +107,25 @@ CREATE TABLE IF NOT EXISTS social_post_contexts (
     author TEXT NOT NULL DEFAULT '',
     title TEXT NOT NULL DEFAULT '',
     commentary TEXT NOT NULL DEFAULT '',
+    commentary_coverage TEXT NOT NULL DEFAULT 'excerpt',
     observed_at TEXT NOT NULL,
     resolution_state TEXT NOT NULL,
     candidates_json TEXT NOT NULL DEFAULT '[]'
 );
 """
+
+
+def initialize(connection):
+    """Ensure social_post_contexts exists and conservatively migrate legacy rows."""
+    connection.executescript(SCHEMA)
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(social_post_contexts)")}
+    if "commentary_coverage" not in columns:
+        connection.execute(
+            "ALTER TABLE social_post_contexts ADD COLUMN commentary_coverage TEXT NOT NULL DEFAULT 'excerpt'"
+        )
+        connection.execute(
+            "UPDATE social_post_contexts SET commentary_coverage = 'truncated' WHERE length(commentary) >= 40000"
+        )
 
 
 def _extract_host(url_or_host):
@@ -283,6 +297,7 @@ def inspect_social_document(original_url, final_url, raw_html):
             "Use Link a direct source URL or Paste source text below to recover this capture."
         )
 
+    commentary_coverage = "truncated" if len(body_text) > 40_000 else "full"
     commentary = body_text[:40_000]
     if len(candidates) == 1:
         return {
@@ -292,6 +307,7 @@ def inspect_social_document(original_url, final_url, raw_html):
             "author": author,
             "title": title,
             "commentary": commentary,
+            "commentary_coverage": commentary_coverage,
         }
 
     if len(candidates) > 1:
@@ -301,6 +317,7 @@ def inspect_social_document(original_url, final_url, raw_html):
             "author": author,
             "title": title,
             "commentary": commentary,
+            "commentary_coverage": commentary_coverage,
             "candidates": candidates,
         }
 
@@ -320,9 +337,10 @@ def inspect_social_document(original_url, final_url, raw_html):
             "title": resolved_title,
             "publisher": publisher,
             "published_at": parser.published_at,
-            "text": body_text[:40_000],
+            "text": commentary,
             "commentary": commentary,
-            "coverage": "truncated" if len(body_text) > 40_000 else "full",
+            "commentary_coverage": commentary_coverage,
+            "coverage": commentary_coverage,
             "extraction_version": "social-post-v1",
             "provenance": "fetched-social-post",
         }
@@ -341,6 +359,7 @@ def save_context(
     author="",
     title="",
     commentary="",
+    commentary_coverage=None,
     observed_at,
     resolution_state,
     candidates=(),
@@ -350,20 +369,29 @@ def save_context(
         {"url": str(c["url"])[:2048], "label": str(c.get("label") or c["url"])[:200]}
         for c in list(candidates)[:MAX_CANDIDATES]
     ]
+    raw_commentary = str(commentary)
+    if commentary_coverage in ("full", "truncated", "excerpt", "abstract-only"):
+        resolved_coverage = "truncated" if len(raw_commentary) > 40_000 else commentary_coverage
+    elif len(raw_commentary) > 40_000:
+        resolved_coverage = "truncated"
+    else:
+        resolved_coverage = "excerpt"
     connection.execute(
         "INSERT INTO social_post_contexts "
-        "(item_id, platform, author, title, commentary, observed_at, resolution_state, candidates_json) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+        "(item_id, platform, author, title, commentary, commentary_coverage, observed_at, resolution_state, candidates_json) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
         "ON CONFLICT(item_id) DO UPDATE SET "
         "platform = excluded.platform, author = excluded.author, title = excluded.title, "
-        "commentary = excluded.commentary, observed_at = excluded.observed_at, "
-        "resolution_state = excluded.resolution_state, candidates_json = excluded.candidates_json",
+        "commentary = excluded.commentary, commentary_coverage = excluded.commentary_coverage, "
+        "observed_at = excluded.observed_at, resolution_state = excluded.resolution_state, "
+        "candidates_json = excluded.candidates_json",
         (
             item_id,
             str(platform)[:40],
             str(author)[:200],
             str(title)[:300],
-            str(commentary)[:40_000],
+            raw_commentary[:40_000],
+            resolved_coverage,
             str(observed_at),
             str(resolution_state)[:40],
             json.dumps(cleaned_candidates, ensure_ascii=False),
@@ -374,7 +402,8 @@ def save_context(
 def get_context(connection, item_id):
     try:
         row = connection.execute(
-            "SELECT item_id, platform, author, title, commentary, observed_at, resolution_state, candidates_json "
+            "SELECT item_id, platform, author, title, commentary, commentary_coverage, observed_at, "
+            "resolution_state, candidates_json "
             "FROM social_post_contexts WHERE item_id = ?",
             (item_id,),
         ).fetchone()
@@ -383,7 +412,7 @@ def get_context(connection, item_id):
     if not row:
         return None
     try:
-        candidates = json.loads(row[7] or "[]")
+        candidates = json.loads(row[8] or "[]")
     except ValueError:
         candidates = []
     return {
@@ -392,8 +421,9 @@ def get_context(connection, item_id):
         "author": row[2],
         "title": row[3],
         "commentary": row[4],
-        "observed_at": row[5],
-        "resolution_state": row[6],
+        "commentary_coverage": row[5] or "excerpt",
+        "observed_at": row[6],
+        "resolution_state": row[7],
         "candidates": candidates,
     }
 
@@ -405,7 +435,8 @@ def linked_contexts(connection, origin_ids):
     placeholders = ",".join("?" for _ in ids)
     try:
         rows = connection.execute(
-            "SELECT item_id, platform, author, title, commentary, observed_at, resolution_state, candidates_json "
+            "SELECT item_id, platform, author, title, commentary, commentary_coverage, observed_at, "
+            "resolution_state, candidates_json "
             f"FROM social_post_contexts WHERE item_id IN ({placeholders})",
             ids,
         ).fetchall()
@@ -414,7 +445,7 @@ def linked_contexts(connection, origin_ids):
     result = {}
     for row in rows:
         try:
-            candidates = json.loads(row[7] or "[]")
+            candidates = json.loads(row[8] or "[]")
         except ValueError:
             candidates = []
         result[row[0]] = {
@@ -423,8 +454,9 @@ def linked_contexts(connection, origin_ids):
             "author": row[2],
             "title": row[3],
             "commentary": row[4],
-            "observed_at": row[5],
-            "resolution_state": row[6],
+            "commentary_coverage": row[5] or "excerpt",
+            "observed_at": row[6],
+            "resolution_state": row[7],
             "candidates": candidates,
         }
     return result

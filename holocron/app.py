@@ -157,7 +157,7 @@ def initialize(database):
         from . import runtime, activity, social
         runtime.initialize(connection)
         activity.initialize(connection)
-        connection.executescript(social.SCHEMA)
+        social.initialize(connection)
         version_columns = {row[1] for row in connection.execute("PRAGMA table_info(source_versions)")}
         if "coverage" not in version_columns:
             connection.execute("ALTER TABLE source_versions ADD COLUMN coverage TEXT NOT NULL DEFAULT 'excerpt'")
@@ -356,7 +356,13 @@ def select_social_source(database, item_id, *, selected_url="", mode="link", not
             author = ctx["author"].strip()
             publisher = f"{author} on {platform}" if author else f"{platform} post"
             title = ctx["title"].strip() or (f"Post by {author} on {platform}" if author else f"{platform} post")
-            coverage = "truncated" if len(normalized) > 40_000 else "full"
+            stored_coverage = ctx.get("commentary_coverage")
+            if stored_coverage == "truncated" or len(normalized) > 40_000:
+                coverage = "truncated"
+            elif stored_coverage in ("full", "excerpt", "abstract-only"):
+                coverage = stored_coverage
+            else:
+                coverage = "excerpt"
             if note:
                 connection.execute(
                     "INSERT INTO captures (item_id, original_url, note, provenance, captured_at) "
