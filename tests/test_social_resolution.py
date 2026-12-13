@@ -970,6 +970,160 @@ class SocialResolutionTest(unittest.TestCase):
             self.assertIn(f'action="{shell_path}/recover/text"', doc)
             self.assertNotIn("Retained readable content", doc)
 
+    def test_scheduling_process_now_and_workload_cap_reservations_across_social_and_redirect_resolution(self):
+        from datetime import datetime, timezone
+        from pathlib import Path
+        from holocron import runtime, scheduling, worker
+
+        fixed_now = datetime(2026, 12, 13, 14, 0, 0, tzinfo=timezone.utc)  # Outside 02:00-04:00 UTC window.
+
+        class FixedDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return fixed_now if tz else fixed_now.replace(tzinfo=None)
+
+        credentials = Path(self.directory.name) / "auth.json"
+        credentials.write_text("{}")
+        self.server.credentials = credentials
+        status, _, _ = self.request(
+            "/settings",
+            data={
+                "model": "fixture",
+                "allowed_hosts": "x.com,t.co,publisher.example",
+                "hosts_consent": "yes",
+                "analysis_enabled": "yes",
+                "plan_consent": "yes",
+                "timezone": "UTC",
+                "hours_start": "02:00",
+                "hours_end": "04:00",
+                "workload_cap": "1",
+            },
+        )
+        self.assertEqual(status, 200)
+
+        post1 = "https://x.com/sched/status/1"
+        post2 = "https://x.com/sched/status/2"
+        short1 = "https://t.co/sched-short"
+        target1 = "https://publisher.example/sched-paper"
+        target2a = "https://publisher.example/choice-a"
+        target2b = "https://publisher.example/choice-b"
+
+        pages = {
+            post1: (
+                "<html><head><title>Sched 1</title><meta name='author' content='Sched Author'></head>"
+                f"<body><article><p>Sched 1 commentary.</p><a href='{short1}'>Paper</a></article></body></html>"
+            ),
+            post2: (
+                "<html><head><title>Sched 2</title><meta name='author' content='Sched Author 2'></head>"
+                f"<body><article><p>Sched 2 comparing two links.</p>"
+                f"<a href='{target2a}'>Choice A</a> <a href='{target2b}'>Choice B</a></article></body></html>"
+            ),
+            target1: (
+                "<html><head><title>Scheduled Target Paper</title><meta property='og:site_name' content='Sched Press'></head>"
+                "<body><article><p>Scheduled paper evidence analyzed exactly once under a rolling workload cap "
+                "after local social and redirect resolutions released their reservations.</p></article></body></html>"
+            ),
+            target2a: (
+                "<html><head><title>Choice A</title></head>"
+                "<body><article><p>Choice A text must wait once cap is exhausted.</p></article></body></html>"
+            ),
+        }
+        redirects = {short1: target1}
+
+        self.request("/capture", data={"url": post1, "note": "SCHED-NOTE-1"})
+        self.request("/capture", data={"url": post2, "note": "SCHED-NOTE-2"})
+
+        fetcher = partial(fetch_public_source, allowed_hosts={"x.com", "t.co", "publisher.example"})
+        payloads = []
+
+        def fake_analyzer(payload):
+            payloads.append(payload)
+            return {
+                "brief_summary": "Scheduled target summary.",
+                "detailed_summary": "Detailed scheduled target findings.",
+                "takeaways": [{"kind": "claim", "text": "Scheduled paper evidence retained."}],
+                "claims": [{"text": "Scheduled paper evidence retained.", "passage_id": 1}],
+                "topic": "Scheduling",
+                "page_change": "Scheduled paper evidence retained.",
+            }
+
+        with self._mock_pages(pages, redirects=redirects), \
+             patch.object(worker, "datetime", FixedDateTime), \
+             patch.object(scheduling, "datetime", FixedDateTime):
+            # Outside allowed hours without process-now -> idle.
+            self.assertEqual(
+                process_next(self.database, fetcher=fetcher, analyzer=fake_analyzer, app_managed=True),
+                "idle",
+            )
+
+            # Request process-now on both social captures.
+            self.assertEqual(self.request("/jobs/1/process-now", data={})[0], 200)
+            self.assertEqual(self.request("/jobs/2/process-now", data={})[0], 200)
+
+            # Step 1: post1 resolves -> short1; cap reservation released (0/1), process-now propagated.
+            self.assertEqual(
+                process_next(self.database, fetcher=fetcher, analyzer=fake_analyzer, app_managed=True),
+                "resolved",
+            )
+            with app.connect(self.database) as conn:
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM analysis_admissions").fetchone()[0], 0)
+
+            # Step 2: post2 hits needs_selection; cap reservation released (0/1), process-now retained.
+            self.assertEqual(
+                process_next(self.database, fetcher=fetcher, analyzer=fake_analyzer, app_managed=True),
+                "needs_owner_action",
+            )
+            with app.connect(self.database) as conn:
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM analysis_admissions").fetchone()[0], 0)
+
+            # Step 3: short1 redirects -> target1; cap reservation released (0/1), process-now propagated.
+            self.assertEqual(
+                process_next(self.database, fetcher=fetcher, analyzer=fake_analyzer, app_managed=True),
+                "resolved",
+            )
+            with app.connect(self.database) as conn:
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM analysis_admissions").fetchone()[0], 0)
+
+            # Step 4: target1 analyzes once outside hours via propagated process-now; consumes 1/1 cap!
+            self.assertEqual(
+                process_next(self.database, fetcher=fetcher, analyzer=fake_analyzer, app_managed=True),
+                "proposed",
+            )
+            with app.connect(self.database) as conn:
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM analysis_admissions").fetchone()[0], 1)
+
+            # Owner selects Choice A on post2 -> propagates process-now, but workload_cap=1 still blocks!
+            self.assertEqual(
+                self.request("/items/2/select-source", data={"url": target2a})[0],
+                200,
+            )
+            self.assertEqual(
+                process_next(self.database, fetcher=fetcher, analyzer=fake_analyzer, app_managed=True),
+                "idle",
+            )
+
+        self.assertEqual(len(payloads), 1)
+        self.assertEqual(payloads[0]["url"], target1)
+
+        # Resolved origins remain terminal across process-now, refresh, and select-source.
+        self.assertEqual(self.request("/jobs/1/process-now", data={})[0], 400)
+        self.assertEqual(self.request("/items/1/refresh", data={})[0], 400)
+        self.assertEqual(self.request("/items/1/select-source", data={"url": target1})[0], 400)
+
+        # All local resolution/ambiguity attempts recorded honestly as local_no_inference with zero dangling leases.
+        with app.connect(self.database) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM jobs WHERE lease_until IS NOT NULL").fetchone()[0], 0)
+            local_attempts = conn.execute(
+                "SELECT task_type, billing_mode, usage_origin, status FROM processing_attempts ORDER BY id"
+            ).fetchall()
+        self.assertEqual(local_attempts[:3], [
+            ("source_acquisition", "local_no_inference", "not_applicable", "resolved"),
+            ("source_acquisition", "local_no_inference", "not_applicable", "needs_owner_action"),
+            ("source_acquisition", "local_no_inference", "not_applicable", "resolved"),
+        ])
+        self.assertEqual(local_attempts[3][0], "source_analysis")
+        self.assertEqual(local_attempts[3][3], "proposed")
+
 
 if __name__ == "__main__":
     unittest.main()
