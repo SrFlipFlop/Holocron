@@ -314,7 +314,7 @@ def render(connection, credentials, supervisor=None, *, error=None):
         '<p>Start is included; end is excluded. Equal times allow all day. Overnight windows and daylight saving time use the selected timezone.</p>'
         '<label>Optional workload cap<input type="number" name="workload_cap" min="1" max="10000" value="' + str(current['workload_cap'] or '') + '"></label>'
         '<p>Maximum analysis admissions in any rolling 24 hours, including retries. Blank means uncapped. This is your workload setting, not a provider allowance. Process now bypasses hours only, once on the next admission.</p>'
-        '<button type="submit">Save runtime settings</button>' 
+        '<button type="submit">Save runtime settings</button>'
         "</form>"
         "</div>"
         "</section>"
