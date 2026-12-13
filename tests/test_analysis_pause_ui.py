@@ -75,19 +75,20 @@ class AnalysisPauseUITest(unittest.TestCase):
         for path in ('/', '/inbox'):
             self.assertIn('Analysis in progress', self.request(path)[1])
 
-    def test_unanalyzed_linkedin_links_explain_direct_article_requirement(self):
-        notice = 'This LinkedIn link is saved. Automatic analysis currently requires a direct public article URL; LinkedIn posts and short links are not supported.'
-        for host in ('lnkd.in', 'linkedin.com', 'www.linkedin.com', 'example.com', 'linkedin.com.example.com'):
+    def test_unanalyzed_social_links_explain_public_resolution_and_recovery_actions(self):
+        notice = 'This social link is saved. Holocron resolves publicly accessible X and LinkedIn posts'
+        for host in ('lnkd.in', 'linkedin.com', 'www.linkedin.com', 'x.com', 'example.com', 'linkedin.com.example.com'):
             with self.subTest(host=host):
                 document = self.request('/capture', data={'url': f'https://{host}/post'})[1]
-                if host in ('lnkd.in', 'linkedin.com', 'www.linkedin.com'):
+                if host in ('lnkd.in', 'linkedin.com', 'www.linkedin.com', 'x.com'):
                     self.assertIn(notice, document)
-                    self.assertIn('href="/inbox">Capture a direct article link in Inbox</a>', document)
+                    self.assertIn('href="/settings">Settings</a>', document)
+                    self.assertIn('direct-source-link or pasted-text recovery actions below', document)
                     self.assertIn('Analysis is paused', document)
                 else:
                     self.assertNotIn(notice, document)
 
-    def test_completed_reader_does_not_show_pause_or_linkedin_capture_guidance(self):
+    def test_completed_reader_does_not_show_pause_or_social_capture_guidance(self):
         from holocron.worker import process_next
         self.request('/capture', data={'url': 'https://lnkd.in/post'})
         process_next(self.database, lambda _: {'title': 'Retained fixture', 'publisher': 'Example',
@@ -97,4 +98,4 @@ class AnalysisPauseUITest(unittest.TestCase):
         document = self.request('/items/1')[1]
         self.assertIn('Retained summary.', document)
         self.assertNotIn('analysis is paused', document.lower())
-        self.assertNotIn('This LinkedIn link is saved.', document)
+        self.assertNotIn('This social link is saved.', document)
