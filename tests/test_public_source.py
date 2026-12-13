@@ -169,7 +169,7 @@ class PublicSourceTransportTest(unittest.TestCase):
             return _http_response(200, "OK", article)
 
         harness = _NetworkHarness(dns_map, responder)
-        with patch("socket.getaddrinfo", side_effect=harness.getaddrinfo), \
+        with patch("holocron.public_fetch._resolve_dns", side_effect=harness.getaddrinfo), \
              patch("socket.socket", side_effect=harness.make_socket), \
              patch("ssl.create_default_context", side_effect=harness.make_ssl_context):
             source = fetch_public_source(url, allowed_hosts={host})
@@ -260,7 +260,7 @@ class PublicSourceTransportTest(unittest.TestCase):
                 content_type="text/plain" if target == "/robots.txt" else "text/html; charset=utf-8",
             ),
         )
-        with patch("socket.getaddrinfo", side_effect=harness.getaddrinfo), \
+        with patch("holocron.public_fetch._resolve_dns", side_effect=harness.getaddrinfo), \
              patch("socket.socket", side_effect=harness.make_socket), \
              patch("ssl.create_default_context", side_effect=harness.make_ssl_context):
             source = fetch_public_source("https://rebind.example/page", allowed_hosts={"rebind.example"})
@@ -283,7 +283,7 @@ class PublicSourceTransportTest(unittest.TestCase):
                     {"private.example": ips},
                     lambda *_a: self.fail("must never send request to private IP"),
                 )
-                with patch("socket.getaddrinfo", side_effect=harness.getaddrinfo), \
+                with patch("holocron.public_fetch._resolve_dns", side_effect=harness.getaddrinfo), \
                      patch("socket.socket", side_effect=harness.make_socket):
                     with self.assertRaisesRegex(ValueError, "private address"):
                         fetch_public_source("https://private.example/page", allowed_hosts={"private.example"})
@@ -303,7 +303,7 @@ class PublicSourceTransportTest(unittest.TestCase):
             return _http_response(404, "Not Found", b"")
 
         harness = _NetworkHarness({"start.example": ["93.184.216.34"], "dest.example": ["93.184.216.35"]}, valid_responder)
-        with patch("socket.getaddrinfo", side_effect=harness.getaddrinfo), \
+        with patch("holocron.public_fetch._resolve_dns", side_effect=harness.getaddrinfo), \
              patch("socket.socket", side_effect=harness.make_socket), \
              patch("ssl.create_default_context", side_effect=harness.make_ssl_context):
             source = fetch_public_source("https://start.example/go", allowed_hosts={"start.example", "dest.example"})
@@ -316,7 +316,7 @@ class PublicSourceTransportTest(unittest.TestCase):
             if target == "/robots.txt"
             else _http_response(302, "Found", b"", extra_headers={"Location": "https://publisher.example/large"})
         ))
-        with patch("socket.getaddrinfo", side_effect=harness2.getaddrinfo), \
+        with patch("holocron.public_fetch._resolve_dns", side_effect=harness2.getaddrinfo), \
              patch("socket.socket", side_effect=harness2.make_socket), \
              patch("ssl.create_default_context", side_effect=harness2.make_ssl_context):
             with self.assertRaisesRegex(ValueError, "Approve this publisher host"):
@@ -334,7 +334,7 @@ class PublicSourceTransportTest(unittest.TestCase):
                         else _http_response(302, "Found", b"", extra_headers={"Location": loc})
                     ),
                 )
-                with patch("socket.getaddrinfo", side_effect=harness3.getaddrinfo), \
+                with patch("holocron.public_fetch._resolve_dns", side_effect=harness3.getaddrinfo), \
                      patch("socket.socket", side_effect=harness3.make_socket), \
                      patch("ssl.create_default_context", side_effect=harness3.make_ssl_context):
                     with self.assertRaises(ValueError):
@@ -350,7 +350,7 @@ class PublicSourceTransportTest(unittest.TestCase):
             return _http_response(302, "Found", b"", extra_headers={"Location": "https://dest.example/private"})
 
         harness4 = _NetworkHarness({"start.example": ["93.184.216.34"], "dest.example": ["93.184.216.35"]}, robots_deny_responder)
-        with patch("socket.getaddrinfo", side_effect=harness4.getaddrinfo), \
+        with patch("holocron.public_fetch._resolve_dns", side_effect=harness4.getaddrinfo), \
              patch("socket.socket", side_effect=harness4.make_socket), \
              patch("ssl.create_default_context", side_effect=harness4.make_ssl_context):
             with self.assertRaisesRegex(ValueError, "robots rules disallow"):
@@ -365,7 +365,7 @@ class PublicSourceTransportTest(unittest.TestCase):
             return _http_response(302, "Found", b"", extra_headers={"Location": f"https://loop.example{nxt}"})
 
         harness = _NetworkHarness({"loop.example": ["93.184.216.34"]}, cycle_responder)
-        with patch("socket.getaddrinfo", side_effect=harness.getaddrinfo), \
+        with patch("holocron.public_fetch._resolve_dns", side_effect=harness.getaddrinfo), \
              patch("socket.socket", side_effect=harness.make_socket), \
              patch("ssl.create_default_context", side_effect=harness.make_ssl_context):
             with self.assertRaisesRegex(ValueError, "redirect loop"):
@@ -379,7 +379,7 @@ class PublicSourceTransportTest(unittest.TestCase):
             return _http_response(302, "Found", b"", extra_headers={"Location": f"https://chain.example/hop-{n + 1}"})
 
         harness2 = _NetworkHarness({"chain.example": ["93.184.216.34"]}, hop_responder)
-        with patch("socket.getaddrinfo", side_effect=harness2.getaddrinfo), \
+        with patch("holocron.public_fetch._resolve_dns", side_effect=harness2.getaddrinfo), \
              patch("socket.socket", side_effect=harness2.make_socket), \
              patch("ssl.create_default_context", side_effect=harness2.make_ssl_context):
             with self.assertRaisesRegex(ValueError, "redirect limit"):
@@ -395,7 +395,7 @@ class PublicSourceTransportTest(unittest.TestCase):
             return (chunks, None)
 
         harness = _NetworkHarness({"stream.example": ["93.184.216.34"]}, chunked_oversize)
-        with patch("socket.getaddrinfo", side_effect=harness.getaddrinfo), \
+        with patch("holocron.public_fetch._resolve_dns", side_effect=harness.getaddrinfo), \
              patch("socket.socket", side_effect=harness.make_socket), \
              patch("ssl.create_default_context", side_effect=harness.make_ssl_context):
             with self.assertRaisesRegex(ValueError, "configured size limit"):
@@ -412,7 +412,7 @@ class PublicSourceTransportTest(unittest.TestCase):
             return (chunks, lambda: clock.advance(8.0))
 
         harness = _NetworkHarness({"slow.example": ["93.184.216.34"]}, slow_body_responder, clock=clock)
-        with patch("socket.getaddrinfo", side_effect=harness.getaddrinfo), \
+        with patch("holocron.public_fetch._resolve_dns", side_effect=harness.getaddrinfo), \
              patch("socket.socket", side_effect=harness.make_socket), \
              patch("ssl.create_default_context", side_effect=harness.make_ssl_context), \
              patch("holocron.public_fetch._monotonic", side_effect=clock):
@@ -434,7 +434,7 @@ class PublicSourceTransportTest(unittest.TestCase):
             return _http_response(302, "Found", b"", extra_headers={"Location": f"https://slow-redir.example/hop-{n + 1}"})
 
         harness2 = _NetworkHarness({"slow-redir.example": ["93.184.216.34"]}, slow_redirect_responder, clock=clock2)
-        with patch("socket.getaddrinfo", side_effect=harness2.getaddrinfo), \
+        with patch("holocron.public_fetch._resolve_dns", side_effect=harness2.getaddrinfo), \
              patch("socket.socket", side_effect=harness2.make_socket), \
              patch("ssl.create_default_context", side_effect=harness2.make_ssl_context), \
              patch("holocron.public_fetch._monotonic", side_effect=clock2):
