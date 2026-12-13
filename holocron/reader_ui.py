@@ -4,7 +4,7 @@ import html
 import json
 from urllib.parse import urlsplit
 
-from . import discovery, kev, review, runtime, source_links
+from . import discovery, kev, review, runtime, social, source_links
 
 CSS = '''<style>
 .hr-reader{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:22px;align-items:start;max-width:1320px;margin:auto}.hr-reader *{box-sizing:border-box}.hr-paper{grid-column:1;grid-row:1;background:#f0eee6;color:#263733;padding:clamp(24px,4vw,55px);border-radius:6px;min-width:0}.hr-paper a{color:#355e47}.hr-paper h1{font:400 clamp(29px,3vw,43px)/1.18 Georgia,serif;letter-spacing:-1px;margin:20px 0}.hr-kicker{font-size:11px;letter-spacing:1.6px;text-transform:uppercase;color:#637368}.hr-byline{color:#68756d;font-size:13px}.hr-paper h2,.hr-paper h3{margin-top:30px;font-weight:550}.hr-paper p,.hr-paper li{line-height:1.8}.hr-paper .hr-brief{font-size:18px;white-space:pre-line}.hr-reader pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;line-height:1.8}.hr-reader blockquote{margin:18px 0;padding:16px 20px;border-left:2px solid #9aab8f;background:#e6e8dd;white-space:pre-line;line-height:1.8}.hr-side{grid-column:2;grid-row:1;min-width:0;background:var(--panel,#192823);border:1px solid var(--line,#344b40);border-radius:5px;padding:22px;color:var(--ink,#e2e8e1)}.hr-side p{font-size:13px;line-height:1.7}.hr-side h2{font-size:20px;margin-top:8px}.hr-side h3{font-size:15px}.hr-side a{color:var(--accent,#a4d6b7)}.hr-side label{display:block;margin:14px 0;font-size:13px;line-height:1.6}.hr-side input:not([type=checkbox]),.hr-side textarea{display:block;width:100%;max-width:100%;box-sizing:border-box;background:#101d18;color:#e3e8df;border:1px solid #52685b;border-radius:3px;padding:10px;font:inherit}.hr-side textarea{min-height:100px}.hr-side input[type=checkbox]{width:auto;margin-right:8px}.hr-decisions{display:grid;grid-template-columns:1fr 1fr;gap:8px}.hr-decisions button,.hr-side button{min-height:44px;background:#24372f;color:#d4e4d7;border:1px solid #52715e;border-radius:3px;padding:8px 12px;cursor:pointer}.hr-decisions button[value=accept]{background:#a4d6b7;color:#193426}.hr-reader summary{cursor:pointer;min-height:44px;padding:12px 0}.hr-reader a,.hr-reader summary,.hr-reader button{touch-action:manipulation}.hr-reader :focus-visible{outline:2px solid #569273;outline-offset:3px}.hr-reader a{overflow-wrap:anywhere}.hr-note{border-left:2px solid #bba97e;padding-left:20px}.hr-notice{border:1px solid #bcad80;padding:14px;line-height:1.6}.hr-history{border-top:1px solid #ccd3c4;margin-top:30px;padding-top:12px}.hr-takeaways{padding-left:22px}.hr-takeaways li{padding:14px 0;border-bottom:1px solid #d5d9cd}.hr-type{display:block;text-transform:uppercase;font-size:11px;letter-spacing:1px;color:#687b68}.hr-ancillary{max-width:1000px}.hr-ancillary pre{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7}.hr-ancillary blockquote{border-left:2px solid var(--accent,#a4d6b7);padding-left:18px}.hr-ancillary p[id]{scroll-margin-top:24px;padding:18px;border:1px solid var(--line,#344b40);line-height:1.8}.hr-ancillary :target{outline:2px solid var(--gold,#c3b38b)}
@@ -57,6 +57,8 @@ def _reader(connection, item_id, analysis_id=None):
         title = title[0] if title else item[0]
     resolved_target = source_links.resolved_target(connection, item_id) if analysis_id is None else None
     linked_origins = source_links.linked_origins(connection, item_id) if analysis_id is None else []
+    social_context = social.get_context(connection, item_id) if analysis_id is None else None
+    origin_social = social.linked_contexts(connection, [o[0] for o in linked_origins]) if linked_origins else {}
     body = f'<div class="hr-kicker">Source reader · {"Historical analysis" if analysis_id else "Retained source item"}</div><h1>{esc(title)}</h1>'
     if version:
         body += (f'<p class="hr-byline">{esc(version[2])} · {esc(version[3] or "Publication date not retained")}<br>'
@@ -78,26 +80,42 @@ def _reader(connection, item_id, analysis_id=None):
     latest_provenance = None
     if version:
         coverage, latest_provenance = connection.execute('SELECT coverage, provenance FROM source_versions WHERE id=?', (version[0],)).fetchone()
-        origin_label = 'Origin: Owner-supplied source text · ' if latest_provenance == 'owner-supplied' else ''
+        origin_label = (
+            'Origin: Owner-supplied source text · ' if latest_provenance == 'owner-supplied'
+            else 'Origin: Accessible social post · ' if latest_provenance == 'fetched-social-post'
+            else ''
+        )
         body += f'<p class="hr-notice">{origin_label}Coverage: {esc(coverage)}. Explanations apply only to retained material; partial evidence is not a complete-paper analysis.</p>'
         body += '<details open><summary>Retained readable content</summary>'
         for pid, text in connection.execute('SELECT id,text FROM passages WHERE version_id=? ORDER BY ordinal', (version[0],)):
             body += f'<p id="retained-passage-{pid}">{esc(text)} <a href="/sources/{version[0]}#passage-{pid}">Exact passage</a></p>'
         body += '</details>'
+    if social_context and social_context['commentary'] and latest_provenance != 'fetched-social-post':
+        who = (
+            f"{social_context['author']} on {social_context['platform']}"
+            if social_context['author']
+            else f"{social_context['platform']} post"
+        )
+        body += (
+            f'<section class="hr-history"><h2>Discovery post commentary · attributed to {esc(who)}</h2>'
+            '<p class="hr-byline">Attributed to the social post; separate from underlying source claims.</p>'
+            f'<blockquote>{esc(social_context["commentary"])}</blockquote></section>'
+        )
     if aid:
         body += _analysis(connection, aid, version[0])
     elif not resolved_target:
         body += '<div class="hr-notice"><h2>Waiting for analysis</h2><p>No summary or takeaways have been generated for this retained item.</p></div>'
-    if not aid and not resolved_target and urlsplit(item[0]).hostname in ('lnkd.in', 'linkedin.com', 'www.linkedin.com'):
-        body += ('<p class="hr-notice">This LinkedIn link is saved. Automatic analysis currently requires a direct public article URL; '
-                 'LinkedIn posts and short links are not supported. '
-                 '<a href="/inbox">Capture a direct article link in Inbox</a>.</p>')
+    if not aid and not resolved_target and latest_provenance != 'owner-supplied' and social.is_social_host(item[0]):
+        body += (
+            '<p class="hr-notice">This social link is saved. Holocron resolves publicly accessible X and LinkedIn posts '
+            'when their host is approved in <a href="/settings">Settings</a> and permitted by robots rules; '
+            'if access is blocked or login-gated, use the direct-source-link or pasted-text recovery actions below.</p>'
+        )
     job = connection.execute('SELECT status,last_error,id,retry_at FROM jobs WHERE item_id=?', (item_id,)).fetchone()
     if analysis_id is None and not resolved_target:
-        host = urlsplit(item[0]).hostname
         blocked = item[1] in ('needs_owner_action', 'retry_at') or bool(job and job[0] in ('needs_owner_action', 'retry_at'))
-        unsupported = host in ('lnkd.in', 'linkedin.com', 'www.linkedin.com', 'x.com', 'www.x.com', 'twitter.com', 'www.twitter.com')
-        prominent = (blocked or (unsupported and not aid and latest_provenance != 'owner-supplied'))
+        unsupported = social.is_social_host(item[0])
+        prominent = (blocked or (unsupported and not aid and latest_provenance not in ('owner-supplied', 'fetched-social-post')))
         link_form = (
             f'<section id="recover-link"><h3>Link a direct source URL</h3>'
             f'<p>Attach the direct public article or paper URL while retaining this original capture and your notes.</p>'
@@ -172,6 +190,18 @@ def _reader(connection, item_id, analysis_id=None):
                     body += f'<br><a href="{esc(origin_url)}">{esc(origin_url)}</a>'
                 if assoc_note:
                     body += f'<p>Recovery note: {esc(assoc_note)}</p>'
+                ctx = origin_social.get(origin_id)
+                if ctx and ctx['commentary']:
+                    who = (
+                        f"{ctx['author']} on {ctx['platform']}"
+                        if ctx['author']
+                        else f"{ctx['platform']} post"
+                    )
+                    body += (
+                        f'<p><strong>Post commentary</strong> (attributed to {esc(who)} — '
+                        'separate from underlying source claims):</p>'
+                        f'<blockquote>{esc(ctx["commentary"])}</blockquote>'
+                    )
                 for ourl, onote, oprov, oat in origin_caps:
                     body += f'<p>{esc(oprov[:1].upper() + oprov[1:])} · {esc(oat)} · {esc(ourl)}'
                     if onote:

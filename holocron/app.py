@@ -154,9 +154,10 @@ def initialize(database):
     with connect(database) as connection:
         connection.execute("PRAGMA journal_mode = WAL")
         connection.executescript(SCHEMA + review.SCHEMA + discovery.SCHEMA + kev.SCHEMA)
-        from . import runtime, activity
+        from . import runtime, activity, social
         runtime.initialize(connection)
         activity.initialize(connection)
+        connection.executescript(social.SCHEMA)
         version_columns = {row[1] for row in connection.execute("PRAGMA table_info(source_versions)")}
         if "coverage" not in version_columns:
             connection.execute("ALTER TABLE source_versions ADD COLUMN coverage TEXT NOT NULL DEFAULT 'excerpt'")
@@ -264,7 +265,8 @@ def recover_direct_link(database, origin_item_id, target_url, note=""):
         if target_identity == origin[1]:
             raise ValueError("Direct source URL matches this capture's URL. Retry the job or supply source text instead.")
         existing_link = connection.execute(
-            "SELECT target_item_id FROM source_associations WHERE origin_item_id = ? AND relation = 'direct_source_recovery' ORDER BY id DESC LIMIT 1",
+            "SELECT target_item_id FROM source_associations WHERE origin_item_id = ? "
+            "AND relation IN ('direct_source_recovery', 'social_post_resolution') ORDER BY id DESC LIMIT 1",
             (origin_item_id,),
         ).fetchone()
         connection.execute(
