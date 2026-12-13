@@ -413,6 +413,44 @@ class SchedulingTest(unittest.TestCase):
             self.request('/jobs/1/retry', data={})
         self.assertIn('No model inference performed', self.request('/processing/attempts/2')[1])
 
+    def test_oauth_refresh_throttle_resumes_at_observed_reset_without_owner_recovery(self):
+        import json
+        from urllib.error import HTTPError
+        from email.message import Message
+        from test_processing_usage import _FakeHTTPResponse, _sse_envelope
+        self.configure(hours_start='00:00', hours_end='00:00', workload_cap='1',
+                       allowed_hosts='example.com', hosts_consent='yes')
+        self.request('/capture', data=dict(url='https://example.com/oauth-throttle'))
+        credentials = self.server.credentials
+        record = {'client_id': 'fixture', 'scopes': ['chatgpt.tokens.use.direct'],
+                  'expires_at': 0, 'refresh_token': 'fixture-refresh'}
+        credentials.write_text(json.dumps(record))
+        credentials.chmod(0o600)
+        headers = Message()
+        headers['Retry-After'] = '3600'
+        with patch('holocron.worker.datetime') as clock, patch('holocron.worker.fetch_public_source', return_value=SOURCE_FIXTURE), patch('holocron.chatgpt_auth.urlopen', side_effect=HTTPError('https://auth.openai.com/api/accounts/oauth/token', 429, 'limit', headers, None)), patch('holocron.worker.urllib.request.urlopen', side_effect=AssertionError('No model request before authorization')):
+            clock.now.return_value = datetime.fromisoformat('2026-12-12T12:00:00+00:00')
+            with self.assertRaises(HTTPError):
+                worker.process_next(self.database, app_managed=True, runtime_credentials=credentials)
+        attempt = self.request('/processing/attempts/1')[1]
+        self.assertIn('authenticate', attempt)
+        self.assertIn('No model inference performed', attempt)
+        self.assertIn('observed reset', self.request_at('2026-12-12T12:59:00+00:00', '/items/1')[1])
+        self.request('/jobs/1/process-now', data={})
+        self.stop_server()
+        self.start_server()
+        self.assertEqual(self.run_at('2026-12-12T12:59:00+00:00'), 'idle')
+        # A fresh fixture token models successful authorization after the reset.
+        # The cap remains one: the failed refresh must not consume its reservation.
+        credentials.write_text(json.dumps(dict(record, expires_at=4102444800, access_token='fixture-access')))
+        events = _sse_envelope(
+            {'type': 'response.output_text.delta', 'delta': json.dumps(ANALYSIS_FIXTURE)},
+            {'type': 'response.completed', 'response': {'status': 'completed'}})
+        with patch('holocron.worker.datetime') as clock, patch('holocron.worker.fetch_public_source', return_value=SOURCE_FIXTURE), patch('holocron.worker.urllib.request.urlopen', return_value=_FakeHTTPResponse(events)):
+            clock.now.return_value = datetime.fromisoformat('2026-12-12T13:00:00+00:00')
+            self.assertEqual(worker.process_next(self.database, app_managed=True, runtime_credentials=credentials), 'proposed')
+        self.assertIn(ANALYSIS_FIXTURE['brief_summary'], self.request('/items/1')[1])
+
     def test_auth_failure_with_observed_reset_still_requires_owner_recovery(self):
         from urllib.error import HTTPError
         from email.message import Message

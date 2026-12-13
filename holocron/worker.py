@@ -219,6 +219,7 @@ def chatgpt_analysis(payload, credentials, model):
         failure = error if transient else ProviderPause("ChatGPT authentication failed before inference. Reconnect using chatgpt_auth sign-in, then Retry job.")
         failure.provider_observation = observation
         failure.no_inference = True
+        failure.authentication_refused = not transient
         if transient:
             raise
         raise failure from error
@@ -794,7 +795,7 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                     reason = "Automatic retry limit reached (3 failed analysis admissions); capacity unknown. Resolve the provider/source issue, then Retry job."
                 else:
                     reason += f" Automatic retry {failures}/3; next attempt after " + ("observed reset." if observed_backoff else "15 minutes.")
-            if provider_error and (getattr(error, "code", None) in (401, 403) or getattr(error, "no_inference", False)):
+            if provider_error and (getattr(error, "code", None) in (401, 403) or getattr(error, "authentication_refused", False)):
                 connection.execute("INSERT OR REPLACE INTO provider_auth_pause(id,reason) VALUES (1,?)", (reason,))
             if provider_error or observed_backoff:
                 connection.execute("INSERT OR REPLACE INTO provider_pause (id, reason, retry_at) VALUES (1, ?, ?)",
