@@ -6,6 +6,8 @@ Worktree: `/tmp/holocron-spec15-issue18`
 Base integration at start: `20defda`
 Latest merged approved `spec-15-integration`: `8fce218` (includes reviewed `#20` scheduling/quota-aware waits `30b5771`; merged via `9480031`)
 
+Consolidation update: this original implementer report is historical. The final candidate on `issue-18-final-fixes` merges this branch at `b15cdfb`, the independently approved deadline fix `eb42f87`, and the self-closing void-element fix `a62395b`. See [the final consolidation report](issue-18-final-consolidation-2026-12-13.md) for current deadline behavior, checks and review status. References below to a pending deadline review/consolidation describe the original branch only and are superseded for the final candidate.
+
 ## Delivered Vertical Slices
 
 1. **Validated public connection transport (`3c9abf6`)**
