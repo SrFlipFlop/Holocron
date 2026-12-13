@@ -28,12 +28,21 @@ class SchedulingTest(unittest.TestCase):
             return worker.process_next(self.database, fetcher=lambda _: SOURCE_FIXTURE,
                                        analyzer=lambda _: ANALYSIS_FIXTURE, app_managed=True)
 
+    def request_at(self, instant, path, **kwargs):
+        fixed = datetime.fromisoformat(instant)
+        with patch('holocron.activity.datetime') as activity_clock, patch('holocron.scheduling.datetime') as schedule_clock:
+            activity_clock.now.return_value = fixed
+            activity_clock.fromisoformat.side_effect = datetime.fromisoformat
+            schedule_clock.now.return_value = fixed
+            schedule_clock.fromisoformat.side_effect = datetime.fromisoformat
+            return self.request(path, **kwargs)
+
     def test_schedule_selection_and_restart(self):
         self.configure()
         self.request('/capture', data=dict(url='https://example.com/first', note='Retained'))
         self.request('/capture', data=dict(url='https://example.com/second'))
         self.assertEqual(self.run_at('2026-12-12T12:00:00+00:00'), 'idle')
-        body = self.request('/processing')[1]
+        body = self.request_at('2026-12-12T12:00:00+00:00', '/processing')[1]
         self.assertIn('Scheduled wait', body)
         self.assertIn('0 total', body)
         self.assertIn('Europe/Madrid', body)
@@ -61,7 +70,7 @@ class SchedulingTest(unittest.TestCase):
         self.stop_server()
         self.start_server()
         self.assertEqual(self.run_at('2026-12-13T11:59:00+00:00'), 'idle')
-        self.assertIn('Workload cap reached', self.request('/processing')[1])
+        self.assertIn('Workload cap reached', self.request_at('2026-12-13T11:59:00+00:00', '/processing')[1])
         self.assertEqual(self.run_at('2026-12-13T12:00:00+00:00'), 'proposed')
 
     def test_pause_blocks_selection_while_active_work_can_finish(self):
@@ -148,7 +157,7 @@ class SchedulingTest(unittest.TestCase):
         self.request('/jobs/1/process-now', data={})
         self.request('/jobs/1/retry', data={})
         self.assertEqual(self.run_at('2026-12-12T12:59:00+00:00'), 'idle')
-        self.assertIn('observed reset', self.request('/items/1')[1])
+        self.assertIn('observed reset', self.request_at('2026-12-12T12:59:00+00:00', '/items/1')[1])
         self.assertEqual(self.run_at('2026-12-12T13:00:00+00:00'), 'proposed')
         self.request('/capture', data=dict(url='https://example.com/auth'))
         def auth(_):
