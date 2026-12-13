@@ -103,9 +103,43 @@ def _reader(connection, item_id, analysis_id=None):
         )
     if aid:
         body += _analysis(connection, aid, version[0])
-    elif not resolved_target:
+    elif not resolved_target and not (social_context and social_context['resolution_state'] == 'needs_selection'):
         body += '<div class="hr-notice"><h2>Waiting for analysis</h2><p>No summary or takeaways have been generated for this retained item.</p></div>'
-    if not aid and not resolved_target and latest_provenance != 'owner-supplied' and social.is_social_host(item[0]):
+    if (
+        analysis_id is None
+        and not resolved_target
+        and social_context
+        and social_context['resolution_state'] == 'needs_selection'
+        and social_context['candidates']
+    ):
+        options_html = ''
+        for idx, cand in enumerate(social_context['candidates'], 1):
+            curl = cand['url']
+            clabel = cand.get('label') or curl
+            options_html += (
+                f'<label><input type="radio" name="url" value="{esc(curl)}"{" required" if idx == 1 else ""}> '
+                f'<strong>{esc(clabel)}</strong><br><small>{esc(curl)}</small></label>'
+            )
+        standalone_form = ''
+        if len((social_context.get('commentary') or '').strip()) >= 80:
+            standalone_form = (
+                f'<form method="post" action="/items/{item_id}/select-source">'
+                '<input type="hidden" name="mode" value="standalone">'
+                '<button type="submit">Analyze this standalone post instead</button></form>'
+            )
+        body += (
+            '<section id="select-source" class="hr-notice" aria-label="Choose underlying source">'
+            '<h2>Choose underlying source</h2>'
+            '<p>Multiple plausible source links were found in this post. Choose one to acquire and analyze; '
+            'Holocron does not automatically crawl every linked page.</p>'
+            f'<form method="post" action="/items/{item_id}/select-source">'
+            f'{options_html}'
+            '<label for="select-source-note">Private note (optional — never sent for analysis)</label>'
+            '<textarea id="select-source-note" name="note" maxlength="4096" rows="2"></textarea>'
+            '<button type="submit">Analyze selected source</button></form>'
+            f'{standalone_form}</section>'
+        )
+    elif not aid and not resolved_target and latest_provenance != 'owner-supplied' and social.is_social_host(item[0]):
         body += (
             '<p class="hr-notice">This social link is saved. Holocron resolves publicly accessible X and LinkedIn posts '
             'when their host is approved in <a href="/settings">Settings</a> and permitted by robots rules; '

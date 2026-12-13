@@ -136,9 +136,11 @@ def _items(connection):
             ctx = origin_social.get(origin_id)
             if ctx and ctx['commentary']:
                 linked_commentary.append(ctx['commentary'])
+        ctx_self = social.get_context(connection, i)
         result.append(dict(
             id=i, title=t, original_url=original_url, status=s, job=j, error=e,
             resolved_target=target,
+            needs_selection=bool(ctx_self and ctx_self['resolution_state'] == 'needs_selection' and ctx_self['candidates']),
             notes=connection.execute("SELECT note FROM captures WHERE item_id=? AND note<>'' ORDER BY id", (i,)).fetchall(),
             linked_notes=linked_notes,
             linked_commentary=linked_commentary,
@@ -174,7 +176,12 @@ def _source_list(items):
             host = urlsplit(item.get('original_url') or '').hostname
             blocked = item['status'] in ('needs_owner_action', 'retry_at') or item['job'] in ('needs_owner_action', 'retry_at')
             unsupported_social = host in _SOCIAL_HOSTS and item['status'] != 'proposed'
-            if blocked or unsupported_social:
+            if item.get('needs_selection'):
+                body += (f'<p class="meta">Action needed: '
+                         f'<a href="/items/{item["id"]}#select-source">Choose underlying source link</a> · '
+                         f'<a href="/items/{item["id"]}#recover-link">Add direct source link</a> · '
+                         f'<a href="/items/{item["id"]}#recover-text">Paste source text</a></p>')
+            elif blocked or unsupported_social:
                 body += (f'<p class="meta">Recovery actions: '
                          f'<a href="/items/{item["id"]}#recover-link">Add direct source link</a> · '
                          f'<a href="/items/{item["id"]}#recover-text">Paste source text</a></p>')

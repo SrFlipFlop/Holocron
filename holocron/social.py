@@ -2,6 +2,7 @@
 
 import html.parser
 import json
+import sqlite3
 from urllib.parse import urljoin, urlsplit
 
 from . import source_links
@@ -371,11 +372,14 @@ def save_context(
 
 
 def get_context(connection, item_id):
-    row = connection.execute(
-        "SELECT item_id, platform, author, title, commentary, observed_at, resolution_state, candidates_json "
-        "FROM social_post_contexts WHERE item_id = ?",
-        (item_id,),
-    ).fetchone()
+    try:
+        row = connection.execute(
+            "SELECT item_id, platform, author, title, commentary, observed_at, resolution_state, candidates_json "
+            "FROM social_post_contexts WHERE item_id = ?",
+            (item_id,),
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return None
     if not row:
         return None
     try:
@@ -399,11 +403,14 @@ def linked_contexts(connection, origin_ids):
     if not ids:
         return {}
     placeholders = ",".join("?" for _ in ids)
-    rows = connection.execute(
-        "SELECT item_id, platform, author, title, commentary, observed_at, resolution_state, candidates_json "
-        f"FROM social_post_contexts WHERE item_id IN ({placeholders})",
-        ids,
-    ).fetchall()
+    try:
+        rows = connection.execute(
+            "SELECT item_id, platform, author, title, commentary, observed_at, resolution_state, candidates_json "
+            f"FROM social_post_contexts WHERE item_id IN ({placeholders})",
+            ids,
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return {}
     result = {}
     for row in rows:
         try:

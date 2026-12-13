@@ -361,6 +361,298 @@ class SocialResolutionTest(unittest.TestCase):
         self.assertIn("Owner-supplied source text", p2_doc)
         self.assertIn("GATED-X-NOTE", p2_doc)
 
+    def test_ambiguous_multi_link_post_requires_owner_selection_before_target_acquisition_and_survives_restart(self):
+        post_url = "https://x.com/dave/status/303"
+        paper_a = "https://publisher.example/paper-a"
+        paper_b = "https://arxiv.org/abs/2612.02443v1"
+        fetched_urls = []
+        pages = {
+            post_url: (
+                "<html><head><title>Dave on X</title>"
+                '<meta name="author" content="Dave Analyst"></head>'
+                "<body><article><p>Dave commentary: comparing Paper A and Paper B side by side.</p>"
+                f'<p><a href="{paper_a}">Paper A &lt;draft&gt;</a> and '
+                f'<a href="{paper_b}">Paper B arXiv</a></p></article></body></html>'
+            ),
+            paper_a: (
+                "<html><head><title>Paper A Findings</title>"
+                '<meta property="og:site_name" content="Publisher A"></head>'
+                "<body><article><p>Paper A proves bounded queues prevent memory exhaustion under load "
+                "when every hop validates public network access.</p></article></body></html>"
+            ),
+        }
+
+        def tracking_read(url, max_bytes, *, html_only=True):
+            fetched_urls.append(url)
+            if url.endswith("/robots.txt"):
+                return "User-agent: *\nAllow: /\n"
+            if url not in pages:
+                raise AssertionError(f"Unselected candidate must not be crawled: {url}")
+            return pages[url]
+
+        _, _, post_loc = self.request("/capture", data={"url": post_url, "note": "PRIVATE-DAVE-NOTE"})
+        post_path = post_loc.removeprefix(self.base)
+        fetcher = partial(fetch_public_source, allowed_hosts={"x.com", "publisher.example", "arxiv.org"})
+
+        with patch("holocron.worker._read_public", side_effect=tracking_read):
+            self.assertEqual(process_next(self.database, fetcher=fetcher, acquire_only=True), "needs_owner_action")
+            # Worker stays idle while waiting for owner selection; neither candidate was fetched.
+            self.assertEqual(process_next(self.database, fetcher=fetcher, acquire_only=True), "idle")
+
+        self.assertNotIn(paper_a, fetched_urls)
+        self.assertNotIn(paper_b, fetched_urls)
+        _, attempt1, _ = self.request("/processing/attempts/1")
+        self.assertIn("source_acquisition", attempt1)
+        self.assertIn("needs_owner_action", attempt1)
+        self.assertIn("No model inference performed", attempt1)
+
+        # Survives restart before owner chooses.
+        self.stop_server()
+        self.start_server()
+        _, inbox_doc, _ = self.request("/inbox")
+        self.assertIn(f'href="{post_path}#select-source"', inbox_doc)
+        self.assertIn("Choose underlying source link", inbox_doc)
+
+        _, post_doc, _ = self.request(post_path)
+        self.assertIn("Choose underlying source", post_doc)
+        self.assertIn(f'action="{post_path}/select-source"', post_doc)
+        self.assertIn(paper_a, post_doc)
+        self.assertIn(paper_b, post_doc)
+        self.assertIn("Paper A &lt;draft&gt;", post_doc)
+        self.assertIn("Paper B arXiv", post_doc)
+        self.assertIn("Dave commentary: comparing Paper A and Paper B side by side.", post_doc)
+
+        # Auth, CSRF, and candidate-allowlist protections on selection endpoint.
+        import base64
+        from urllib.error import HTTPError
+        from urllib.parse import urlencode
+        from urllib.request import Request, urlopen
+
+        self.assertEqual(
+            self.request(f"{post_path}/select-source", data={"url": paper_a}, password=None)[0],
+            401,
+        )
+        credential = base64.b64encode(b"owner:test-secret").decode()
+        with self.assertRaises(HTTPError) as cross_site:
+            urlopen(Request(
+                self.base + f"{post_path}/select-source",
+                data=urlencode({"url": paper_a}).encode(),
+                headers={
+                    "Authorization": f"Basic {credential}",
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "Origin": "https://evil.example",
+                },
+            ))
+        self.assertEqual(cross_site.exception.code, 403)
+        self.assertEqual(
+            self.request(f"{post_path}/select-source", data={"url": "https://evil.example/unlisted"})[0],
+            400,
+        )
+        self.assertEqual(
+            self.request(f"{post_path}/select-source", data={"url": "http://127.0.0.1/secret"})[0],
+            400,
+        )
+
+        # Owner selects Paper A -> resolves capture and queues Paper A once.
+        status, selected_doc, selected_loc = self.request(
+            f"{post_path}/select-source",
+            data={"url": paper_a, "note": "OWNER-CHOICE-NOTE"},
+        )
+        self.assertEqual(status, 200)
+        selected_path = selected_loc.removeprefix(self.base)
+        self.assertNotEqual(selected_path, post_path)
+        # Re-selecting on already-resolved post is rejected cleanly.
+        self.assertEqual(self.request(f"{post_path}/select-source", data={"url": paper_b})[0], 400)
+
+        payloads = []
+
+        def fake_analyzer(payload):
+            payloads.append(payload)
+            return {
+                "brief_summary": "Paper A explains bounded queues.",
+                "detailed_summary": "Detailed Paper A findings on bounded queues.",
+                "takeaways": [{"kind": "claim", "text": "Bounded queues prevent memory exhaustion."}],
+                "claims": [{"text": "Bounded queues prevent memory exhaustion.", "passage_id": 1}],
+                "topic": "Bounded queues",
+                "page_change": "Bounded queues prevent memory exhaustion.",
+            }
+
+        with patch("holocron.worker._read_public", side_effect=tracking_read):
+            self.assertEqual(process_next(self.database, fetcher=fetcher, analyzer=fake_analyzer), "proposed")
+            self.assertEqual(process_next(self.database, fetcher=fetcher, analyzer=fake_analyzer), "idle")
+
+        self.assertIn(paper_a, fetched_urls)
+        self.assertNotIn(paper_b, fetched_urls)
+        self.assertEqual(len(payloads), 1)
+        self.assertEqual(payloads[0]["url"], paper_a)
+        for secret in ("Dave commentary", "PRIVATE-DAVE-NOTE", "OWNER-CHOICE-NOTE"):
+            self.assertNotIn(secret, repr(payloads[0]))
+
+        self.stop_server()
+        self.start_server()
+        _, final_doc, _ = self.request(selected_path)
+        for expected in (
+            "Paper A Findings",
+            "Paper A explains bounded queues.",
+            post_url,
+            "Dave Analyst",
+            "Dave commentary: comparing Paper A and Paper B side by side.",
+            "PRIVATE-DAVE-NOTE",
+            "OWNER-CHOICE-NOTE",
+        ):
+            self.assertIn(expected, final_doc)
+
+    def test_ambiguous_post_owner_can_choose_standalone_post_analysis_instead_of_links(self):
+        post_url = "https://www.linkedin.com/posts/eve-multi-link-essay"
+        pages = {
+            post_url: (
+                "<html><head><title>Eve on LinkedIn</title>"
+                '<meta name="author" content="Eve Author"></head>'
+                "<body><article>"
+                "<p>Eve wrote a substantive standalone synthesis comparing design trade-offs across local archives "
+                "and explicitly notes why her own operational observations matter independently.</p>"
+                '<p><a href="https://publisher.example/ref-1">Ref 1</a> '
+                '<a href="https://publisher.example/ref-2">Ref 2</a></p>'
+                "</article></body></html>"
+            ),
+        }
+        _, _, post_loc = self.request("/capture", data={"url": post_url, "note": "PRIVATE-EVE-NOTE"})
+        post_path = post_loc.removeprefix(self.base)
+        fetcher = partial(fetch_public_source, allowed_hosts={"www.linkedin.com", "publisher.example"})
+        with self._mock_pages(pages):
+            self.assertEqual(process_next(self.database, fetcher=fetcher, acquire_only=True), "needs_owner_action")
+
+        status, post_doc, _ = self.request(
+            f"{post_path}/select-source",
+            data={"mode": "standalone", "note": "OWNER-STANDALONE-NOTE"},
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("Origin: Accessible social post", post_doc)
+        self.assertIn("Eve wrote a substantive standalone synthesis", post_doc)
+
+        payloads = []
+        self.assertEqual(
+            process_next(
+                self.database,
+                fetcher=lambda _u: self.fail("standalone post already retained; must not crawl links"),
+                analyzer=lambda p: (
+                    payloads.append(p)
+                    or {
+                        "brief_summary": "Eve synthesizes local archive trade-offs.",
+                        "detailed_summary": "Detailed notes from Eve's standalone post.",
+                        "takeaways": [{"kind": "interpretation", "text": "Operational observations matter independently."}],
+                        "claims": [{"text": "Eve compares design trade-offs across local archives.", "passage_id": 1}],
+                        "topic": "Local archives",
+                        "page_change": "Eve compares design trade-offs.",
+                    }
+                ),
+            ),
+            "proposed",
+        )
+        self.assertEqual(len(payloads), 1)
+        self.assertEqual(payloads[0]["provenance"], "fetched-social-post")
+        self.assertNotIn("PRIVATE-EVE-NOTE", repr(payloads[0]))
+        self.assertNotIn("OWNER-STANDALONE-NOTE", repr(payloads[0]))
+
+    def test_social_short_link_redirect_converges_and_unsafe_network_hops_fail_safely_in_worker(self):
+        import test_public_source as tps
+
+        short_ok = "https://lnkd.in/good-article"
+        direct_ok = "https://publisher.example/target-paper"
+        short_priv = "https://lnkd.in/to-private"
+        short_loop = "https://lnkd.in/loop-a"
+        short_disallowed = "https://lnkd.in/to-unapproved"
+        oversize_url = "https://publisher.example/oversize"
+
+        def responder(_sock, target, headers):
+            host = headers["host"]
+            if target == "/robots.txt":
+                return tps._http_response(200, "OK", b"User-agent: *\nAllow: /\n", content_type="text/plain")
+            if host == "lnkd.in":
+                if target == "/good-article":
+                    return tps._http_response(302, "Found", b"", extra_headers={"Location": direct_ok})
+                if target == "/to-private":
+                    return tps._http_response(302, "Found", b"", extra_headers={"Location": "http://127.0.0.1/secret"})
+                if target == "/loop-a":
+                    return tps._http_response(302, "Found", b"", extra_headers={"Location": "https://lnkd.in/loop-b"})
+                if target == "/loop-b":
+                    return tps._http_response(302, "Found", b"", extra_headers={"Location": short_loop})
+                if target == "/to-unapproved":
+                    return tps._http_response(302, "Found", b"", extra_headers={"Location": "https://unapproved.example/doc"})
+            if host == "publisher.example":
+                if target == "/target-paper":
+                    return tps._http_response(
+                        200, "OK",
+                        b"<title>Redirected Paper</title><p>" + b"Validated target evidence. " * 6 + b"</p>",
+                    )
+                if target == "/oversize":
+                    return tps._http_response(200, "OK", b"<p>" + b"x" * 512_005 + b"</p>")
+            return tps._http_response(404, "Not Found", b"")
+
+        harness = tps._NetworkHarness(
+            {"lnkd.in": ["93.184.216.34"], "publisher.example": ["93.184.216.35"], "unapproved.example": ["93.184.216.36"]},
+            responder,
+        )
+
+        _, _, ok_short_loc = self.request("/capture", data={"url": short_ok, "note": "SHORT-NOTE"})
+        _, _, ok_direct_loc = self.request("/capture", data={"url": direct_ok, "note": "DIRECT-NOTE"})
+        _, _, priv_loc = self.request("/capture", data={"url": short_priv, "note": "PRIV-NOTE"})
+        _, _, loop_loc = self.request("/capture", data={"url": short_loop, "note": "LOOP-NOTE"})
+        _, _, dis_loc = self.request("/capture", data={"url": short_disallowed, "note": "DIS-NOTE"})
+        _, _, over_loc = self.request("/capture", data={"url": oversize_url, "note": "OVER-NOTE"})
+
+        fetcher = partial(fetch_public_source, allowed_hosts={"lnkd.in", "publisher.example"})
+        analyzer_calls = []
+
+        def fake_analyzer(payload):
+            analyzer_calls.append(payload)
+            return {
+                "brief_summary": "Redirected paper analyzed once.",
+                "detailed_summary": "Detailed findings from redirected paper.",
+                "takeaways": [{"kind": "claim", "text": "Validated target evidence retained."}],
+                "claims": [{"text": "Validated target evidence retained.", "passage_id": 1}],
+                "topic": "Safe redirects",
+                "page_change": "Validated target evidence retained.",
+            }
+
+        with patch("socket.getaddrinfo", side_effect=harness.getaddrinfo), \
+             patch("socket.socket", side_effect=harness.make_socket), \
+             patch("ssl.create_default_context", side_effect=harness.make_ssl_context):
+            # Item 1 (short_ok) resolves to Item 2 (direct_ok).
+            self.assertEqual(process_next(self.database, fetcher=fetcher, analyzer=fake_analyzer), "resolved")
+            # Item 2 (direct_ok) analyzes once.
+            self.assertEqual(process_next(self.database, fetcher=fetcher, analyzer=fake_analyzer), "proposed")
+            # Items 3, 4, 5, 6 fail safely at the network boundary -> needs_owner_action.
+            for _ in range(4):
+                with self.assertRaises(ValueError):
+                    process_next(self.database, fetcher=fetcher, analyzer=fake_analyzer)
+            # No dangling leases or infinite retry loops left.
+            self.assertEqual(process_next(self.database, fetcher=fetcher, analyzer=fake_analyzer), "idle")
+
+        self.assertEqual(len(analyzer_calls), 1)
+        self.assertEqual(analyzer_calls[0]["url"], direct_ok)
+        # Unapproved host was never even resolved in DNS.
+        self.assertNotIn("unapproved.example", [h for h, _ in harness.dns_calls])
+
+        with app.connect(self.database) as connection:
+            self.assertEqual(
+                connection.execute("SELECT COUNT(*) FROM jobs WHERE lease_until IS NOT NULL").fetchone()[0],
+                0,
+            )
+
+        for loc in (priv_loc, loop_loc, dis_loc, over_loc):
+            path = loc.removeprefix(self.base)
+            _, doc, _ = self.request(path)
+            self.assertIn("Status: Blocked", doc)
+            self.assertIn(f'action="{path}/recover/link"', doc)
+            self.assertIn(f'action="{path}/recover/text"', doc)
+
+        _, target_doc, _ = self.request(ok_direct_loc.removeprefix(self.base))
+        self.assertIn(short_ok, target_doc)
+        self.assertIn("SHORT-NOTE", target_doc)
+        self.assertIn("DIRECT-NOTE", target_doc)
+        self.assertIn("Redirected paper analyzed once.", target_doc)
+
 
 if __name__ == "__main__":
     unittest.main()
