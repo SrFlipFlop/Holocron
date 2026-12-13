@@ -1,6 +1,23 @@
 # Development handoff
 
-Updated 2026-12-12. Production MVP code: `spec-1-integration` at `08eb29c`; subsequent evidence/handoff commit does not change application code. PR [#11](https://github.com/SrFlipFlop/Holocron/pull/11) implements spec #1, backend issues #2–#10 and approved UI/runtime issues #12–#14. The owner merged PR #11 into main on 2026-12-11 (`a630e3e`); its old parent and implementation issues are closed.
+Updated 2026-12-13. Production MVP code: `spec-1-integration` at `08eb29c`; subsequent evidence/handoff commit does not change application code. PR [#11](https://github.com/SrFlipFlop/Holocron/pull/11) implements spec #1, backend issues #2–#10 and approved UI/runtime issues #12–#14. The owner merged PR #11 into main on 2026-12-11 (`a630e3e`); its old parent and implementation issues are closed.
+
+## Current spec #15 checkpoint — issue #20 merged, 2026-12-13
+
+Fresh merger integrated final issue #20 candidate `afbf0cc3a4d81d069a6365498e58001e40370832` into `spec-15-integration` with `--no-ff` as `30b57714cf1d405288baeb4e8afd3a706bd62ca5`, preserving the Codex implementation, Antigravity synchronization/fixes, handoff `489c76d`, and Codex OAuth throttle fix `59da3fd`. Integration base `0b00b9a52b97801e394e06b269d683557670d1ec` and both #20 worktrees were clean beforehand; integration was already an ancestor of the candidate. The original `issue-20-scheduling` branch remains at `489c76d59fe0d5d907e8a49f8cccff9bf5b660c9`; the final branch is `issue-20-oauth-throttle-fix` in `/tmp/holocron-spec15-issue20-oauth`.
+
+Independent Antigravity review approved application code at exact `59da3fd9fca7f06e099f87b68f20d5d460f0fb60` (`/tmp/holocron-spec15-context/agy-review20-final.md`). The merger independently inspected the remaining delta: `84f9afe` incorporates only the Agy handoff document, and `afbf0cc` removes one trailing space in `holocron/runtime.py`. Before this development-handoff checkpoint, the entire merged tree exactly matched the final candidate (tree `4f55a278feb7144ca4ffceb9fb538c443f230fc1`). Both parent ancestries, `git diff --check 0b00b9a HEAD`, and `python3 -m compileall -q holocron tests` passed. No behavior changed during merge, so suites were not rerun by the merger.
+
+Actual prior targeted checks: scheduling 22, batch recovery 10, processing/usage 11, backlog 8, runtime 14, analysis-pause UI 5, reader UI 7 and source library 8 passed in the fresh continuation. The Codex OAuth fix passed six focused auth cases; independent Agy verification passed six auth cases, one recovered-text case and seven boundary probes. These are targeted results, not a full-suite claim. The committed original continuation report is [issue #20 scheduling handoff](../verification/issue-20-scheduling-handoff-2026-12-13.md); its then-pending review is superseded by the final independent approval above. Historical timing qualifications below remain recorded.
+
+| Issue | Current status / next action | Saved branch / commit | Worktree |
+| --- | --- | --- | --- |
+| #16, #17, #19 | Landed in integration; earlier review and merge evidence below. | Preserved issue branches and merge commits | Earlier temporary paths may need recreation from Git. |
+| #20 | Landed with independent Agy final approval; scheduling, quota-aware waits and OAuth throttle fix included. | `issue-20-oauth-throttle-fix` at `afbf0cc`; merge `30b57714cf1d405288baeb4e8afd3a706bd62ca5` | `/tmp/holocron-spec15-issue20-oauth` |
+| #18 | Agy social-resolution fixes active after Codex review found three P2 defects; Codex transport deadline fix under Agy peer review. Synchronize and independently approve final candidate before a separate integration merge. | `issue-18-social-resolution`; `issue-18-transport-deadline-fix` at `eb42f8767e8132dd8905da59bc52f2ea6d4e7f3d` | `/tmp/holocron-spec15-issue18`; `/tmp/holocron-spec15-issue18-deadline` |
+| #21 | Browser preparation committed; complete desktop/mobile deterministic fixture flows passed. Synchronize #18 and #20, then complete final acceptance and owner trial gate. | `issue-21-owner-acceptance` at `525f1593648b42111b4f5744af0002ad15fd5db0` | `/tmp/holocron-spec15-issue21` |
+
+The owner explicitly selected `a630e3e` (main before spec #15) as the final code-review baseline on 2026-12-13; no further baseline confirmation is needed. Final independent Standards and Spec review axes remain pending. Context: `/tmp/holocron-spec15-context/final-review-baseline.md`. Keep PR [#22](https://github.com/SrFlipFlop/Holocron/pull/22) **draft** through final review and #21's owner-selected batch, explicit bounded live-call budget and owner quality-feedback gate. This merger made no push; the coordinator handles already-authorized reviewed pushes. No live calls, main merge, owner-data edits, serving-checkout changes or worktree cleanup occurred. The dated checkpoints below preserve historical and superseded assignment states.
 
 ## Resumed spec #15 work — 2026-12-13
 
