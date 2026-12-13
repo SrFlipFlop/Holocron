@@ -154,9 +154,10 @@ def initialize(database):
     with connect(database) as connection:
         connection.execute("PRAGMA journal_mode = WAL")
         connection.executescript(SCHEMA + review.SCHEMA + discovery.SCHEMA + kev.SCHEMA)
-        from . import runtime, activity
+        from . import runtime, activity, social
         runtime.initialize(connection)
         activity.initialize(connection)
+        social.initialize(connection)
         version_columns = {row[1] for row in connection.execute("PRAGMA table_info(source_versions)")}
         if "coverage" not in version_columns:
             connection.execute("ALTER TABLE source_versions ADD COLUMN coverage TEXT NOT NULL DEFAULT 'excerpt'")
@@ -264,7 +265,8 @@ def recover_direct_link(database, origin_item_id, target_url, note=""):
         if target_identity == origin[1]:
             raise ValueError("Direct source URL matches this capture's URL. Retry the job or supply source text instead.")
         existing_link = connection.execute(
-            "SELECT target_item_id FROM source_associations WHERE origin_item_id = ? AND relation = 'direct_source_recovery' ORDER BY id DESC LIMIT 1",
+            "SELECT target_item_id FROM source_associations WHERE origin_item_id = ? "
+            f"AND relation IN {source_links.RELATIONS_SQL} ORDER BY id DESC LIMIT 1",
             (origin_item_id,),
         ).fetchone()
         connection.execute(
@@ -306,7 +308,136 @@ def recover_direct_link(database, origin_item_id, target_url, note=""):
             "retry_at = NULL, last_error = NULL, refresh_requested = 0",
             (origin_item_id, now),
         )
+        connection.execute(
+            "UPDATE social_post_contexts SET resolution_state = 'resolved_link', candidates_json = '[]' WHERE item_id = ?",
+            (origin_item_id,),
+        )
     return target_item_id
+
+
+def select_social_source(database, item_id, *, selected_url="", mode="link", note=""):
+    from . import social
+
+    if mode not in ("link", "standalone"):
+        raise ValueError("Choose either a candidate link or standalone post analysis.")
+    if len(note) > 4096:
+        raise ValueError("Note must be 4096 characters or fewer.")
+    now = datetime.now(timezone.utc).isoformat()
+    with connect(database) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        item = connection.execute(
+            "SELECT id, original_url, status FROM source_items WHERE id = ?",
+            (item_id,),
+        ).fetchone()
+        if not item:
+            raise ValueError("Source item not found.")
+        if source_links.is_resolved(connection, item_id):
+            raise ValueError("This social capture is already resolved to an underlying source.")
+        job = connection.execute(
+            "SELECT status, lease_until FROM jobs WHERE item_id = ?", (item_id,)
+        ).fetchone()
+        if job and job[0] == "running" and job[1] and job[1] > now:
+            raise ValueError("Source is currently processing; wait for the active worker attempt to finish.")
+        ctx = social.get_context(connection, item_id)
+        if not ctx or ctx["resolution_state"] != "needs_selection":
+            raise ValueError("This capture does not have pending candidate links awaiting selection.")
+
+        if mode == "standalone":
+            commentary = ctx["commentary"].strip()
+            if len(commentary) < 80:
+                raise ValueError(
+                    "Retained post text is too short to analyze as a standalone source; "
+                    "select a candidate link or paste source text instead."
+                )
+            passages = [part.strip() for part in commentary.split("\n") if part.strip()]
+            if len(passages) > 80:
+                passages = passages[:79] + ["\n".join(passages[79:])]
+            normalized = "\n".join(passages)
+            fingerprint = hashlib.sha256(normalized.encode()).hexdigest()
+            platform = ctx["platform"] or social.platform_name(item[1])
+            author = ctx["author"].strip()
+            publisher = f"{author} on {platform}" if author else f"{platform} post"
+            title = ctx["title"].strip() or (f"Post by {author} on {platform}" if author else f"{platform} post")
+            stored_coverage = ctx.get("commentary_coverage")
+            if stored_coverage == "truncated" or len(normalized) > 40_000:
+                coverage = "truncated"
+            elif stored_coverage in ("full", "excerpt", "abstract-only"):
+                coverage = stored_coverage
+            else:
+                coverage = "excerpt"
+            if note:
+                connection.execute(
+                    "INSERT INTO captures (item_id, original_url, note, provenance, captured_at) "
+                    "VALUES (?, ?, ?, 'owner-selected standalone post', ?)",
+                    (item_id, item[1], note, now),
+                )
+            latest = connection.execute(
+                "SELECT id, content_fingerprint FROM source_versions WHERE item_id = ? ORDER BY id DESC LIMIT 1",
+                (item_id,),
+            ).fetchone()
+            if latest and latest[1] == fingerprint:
+                version_id = latest[0]
+            else:
+                revision = hashlib.sha256(f"{fingerprint}:{latest[0]}".encode()).hexdigest() if latest else fingerprint
+                version_id = connection.execute(
+                    "INSERT INTO source_versions "
+                    "(item_id, title, publisher, published_at, observed_at, fingerprint, extraction_version, "
+                    "content_fingerprint, coverage, provenance) "
+                    "VALUES (?, ?, ?, NULL, ?, ?, 'social-post-v1', ?, ?, 'fetched-social-post')",
+                    (item_id, title, publisher, now, revision, fingerprint, coverage),
+                ).lastrowid
+                for ordinal, passage in enumerate(passages, 1):
+                    connection.execute(
+                        "INSERT OR IGNORE INTO passages (version_id, ordinal, text) VALUES (?, ?, ?)",
+                        (version_id, ordinal, passage),
+                    )
+            connection.execute(
+                "UPDATE social_post_contexts SET resolution_state = 'standalone_post', candidates_json = '[]' "
+                "WHERE item_id = ?",
+                (item_id,),
+            )
+            completed = connection.execute(
+                "SELECT 1 FROM analyses a JOIN proposals p ON p.analysis_id = a.id WHERE a.version_id = ?",
+                (version_id,),
+            ).fetchone()
+            new_job_status = "proposed" if completed else "waiting"
+            new_item_status = "proposed" if completed else "waiting_for_inference"
+            connection.execute(
+                "DELETE FROM automatic_failures WHERE job_id IN (SELECT id FROM jobs WHERE item_id = ?)",
+                (item_id,),
+            )
+            connection.execute(
+                "INSERT INTO jobs (item_id, status, created_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(item_id) DO UPDATE SET status = ?, lease_until = NULL, claim_token = NULL, "
+                "retry_at = NULL, last_error = NULL, refresh_requested = 0",
+                (item_id, new_job_status, now, new_job_status),
+            )
+            connection.execute("UPDATE source_items SET status = ? WHERE id = ?", (new_item_status, item_id))
+            return item_id
+
+        chosen = canonical_url(selected_url)
+        allowed_candidates = set()
+        for candidate in ctx["candidates"]:
+            try:
+                allowed_candidates.add(canonical_url(candidate.get("url", "")))
+            except ValueError:
+                continue
+        if chosen not in allowed_candidates:
+            raise ValueError("Select one of the retained candidate links for this post, or use Link a direct source URL.")
+        target_id = social.link_social_resolution(
+            connection,
+            item_id,
+            chosen,
+            now=now,
+            provenance="owner-selected social link",
+            note=note,
+        )
+        connection.execute(
+            "UPDATE social_post_contexts SET resolution_state = 'resolved_link', candidates_json = '[]' "
+            "WHERE item_id = ?",
+            (item_id,),
+        )
+        return target_id
 
 
 def supply_source_text(
@@ -467,6 +598,11 @@ def supply_source_text(
                     (item_id, now),
                 )
             connection.execute("UPDATE source_items SET status = 'waiting_for_inference' WHERE id = ?", (item_id,))
+        connection.execute(
+            "UPDATE social_post_contexts SET resolution_state = 'standalone_post', candidates_json = '[]' "
+            "WHERE item_id = ? AND resolution_state = 'needs_selection'",
+            (item_id,),
+        )
     return item_id
 
 
@@ -562,8 +698,9 @@ class CaptureHandler(BaseHTTPRequestHandler):
         promote_post = re.fullmatch(r"/items/(\d+)/promote", self.path)
         recover_link_post = re.fullmatch(r"/items/(\d+)/recover/link", self.path)
         recover_text_post = re.fullmatch(r"/items/(\d+)/recover/text", self.path)
+        select_source_post = re.fullmatch(r"/items/(\d+)/select-source", self.path)
         capture_text_post = self.path == "/capture/text"
-        if self.path != "/capture" and not review_post and not refresh_post and not control and self.path not in ("/sources/register", "/sources/arxiv", "/sources/kev/register", "/settings") and not promote_post and not recover_link_post and not recover_text_post and not capture_text_post:
+        if self.path != "/capture" and not review_post and not refresh_post and not control and self.path not in ("/sources/register", "/sources/arxiv", "/sources/kev/register", "/settings") and not promote_post and not recover_link_post and not recover_text_post and not select_source_post and not capture_text_post:
             self.respond(404, page("Not found", "<p>Page not found.</p>"))
             return
         origin = self.headers.get("Origin")
@@ -610,6 +747,22 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     url=fields.get("url", [""])[0] if capture_text_post else "",
                     coverage=fields["coverage"][0].strip(),
                     source_text=fields["source_text"][0],
+                    note=fields.get("note", [""])[0],
+                )
+                self.respond(303, "", {"Location": f"/items/{target_id}"})
+                return
+            if select_source_post:
+                if set(fields) - {"url", "mode", "note"} or any(len(values) != 1 for values in fields.values()):
+                    raise ValueError("Choose one candidate source link or standalone mode and one optional note.")
+                mode = fields.get("mode", ["link"])[0].strip() or "link"
+                selected_url = fields.get("url", [""])[0].strip()
+                if mode == "link" and not selected_url:
+                    raise ValueError("Select one of the candidate source links.")
+                target_id = select_social_source(
+                    self.server.database,
+                    int(select_source_post[1]),
+                    selected_url=selected_url,
+                    mode=mode,
                     note=fields.get("note", [""])[0],
                 )
                 self.respond(303, "", {"Location": f"/items/{target_id}"})
@@ -690,7 +843,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     else:
                         item_id = int(self.path.split("/")[2])
                         job = connection.execute("SELECT status FROM jobs WHERE item_id=?", (item_id,)).fetchone()
-                        if not job or job[0] in ("running", "resolved"):
+                        if not job or job[0] in ("running", "resolved") or source_links.is_resolved(connection, item_id):
                             raise ValueError("Source does not exist, is currently processing, or is already resolved to another source.")
                         latest_prov = connection.execute(
                             "SELECT provenance FROM source_versions WHERE item_id=? ORDER BY id DESC LIMIT 1",

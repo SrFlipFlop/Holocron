@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from . import runtime, source_links
+from . import runtime, social, source_links
 
 
 def _esc(value):
@@ -113,7 +113,7 @@ def _recent_batches(connection):
     return f'<details><summary>Recent batch captures ({len(rows)})</summary><ul>{items}</ul></details>'
 
 
-_SOCIAL_HOSTS = frozenset({'lnkd.in', 'linkedin.com', 'www.linkedin.com', 'x.com', 'www.x.com', 'twitter.com', 'www.twitter.com'})
+_SOCIAL_HOSTS = social.SOCIAL_HOSTS
 
 
 def _items(connection):
@@ -126,15 +126,24 @@ def _items(connection):
         resolved = source_links.resolved_target(connection, i)
         target = resolved[:2] if resolved else None
         linked_notes = []
-        for origin_id, _url, _note, _at in source_links.linked_origins(connection, i):
+        linked_commentary = []
+        origins = source_links.linked_origins(connection, i)
+        origin_social = social.linked_contexts(connection, [o[0] for o in origins]) if origins else {}
+        for origin_id, _url, _note, _at in origins:
             linked_notes.extend(connection.execute(
                 "SELECT note FROM captures WHERE item_id=? AND note<>'' ORDER BY id", (origin_id,),
             ).fetchall())
+            ctx = origin_social.get(origin_id)
+            if ctx and ctx['commentary']:
+                linked_commentary.append(ctx['commentary'])
+        ctx_self = social.get_context(connection, i)
         result.append(dict(
             id=i, title=t, original_url=original_url, status=s, job=j, error=e,
             resolved_target=target,
+            needs_selection=bool(ctx_self and ctx_self['resolution_state'] == 'needs_selection' and ctx_self['candidates']),
             notes=connection.execute("SELECT note FROM captures WHERE item_id=? AND note<>'' ORDER BY id", (i,)).fetchall(),
             linked_notes=linked_notes,
+            linked_commentary=linked_commentary,
         ))
     return result
 
@@ -169,7 +178,12 @@ def _source_list(items):
             host = urlsplit(item.get('original_url') or '').hostname
             blocked = item['status'] in ('needs_owner_action', 'retry_at') or item['job'] in ('needs_owner_action', 'retry_at')
             unsupported_social = host in _SOCIAL_HOSTS and item['status'] != 'proposed'
-            if blocked or unsupported_social:
+            if item.get('needs_selection'):
+                body += (f'<p class="meta">Action needed: '
+                         f'<a href="/items/{item["id"]}#select-source">Choose underlying source link</a> · '
+                         f'<a href="/items/{item["id"]}#recover-link">Add direct source link</a> · '
+                         f'<a href="/items/{item["id"]}#recover-text">Paste source text</a></p>')
+            elif blocked or unsupported_social:
                 body += (f'<p class="meta">Recovery actions: '
                          f'<a href="/items/{item["id"]}#recover-link">Add direct source link</a> · '
                          f'<a href="/items/{item["id"]}#recover-text">Paste source text</a></p>')
@@ -338,7 +352,8 @@ def render(connection, path):
                 'JOIN source_versions v ON v.id=a.version_id WHERE v.item_id=?', (item['id'], item['id'])).fetchall()
             searchable = ([item['title']] + [text for row in explanations for text in row if text] +
                           [t[0] for t in takeaways] + [p['topic'] for p in proposals if p['item_id'] == item['id']] +
-                          [note for (note,) in item['notes']] + [note for (note,) in item.get('linked_notes', [])])
+                          [note for (note,) in item['notes']] + [note for (note,) in item.get('linked_notes', [])] +
+                          list(item.get('linked_commentary', [])))
             if not query or any(query.casefold() in text.casefold() for text in searchable):
                 source_results.append(item)
         results = '<h2>Source library</h2><p>Retained sources and explanations; no page publication required.</p>' + _source_list(source_results) + '<h2>Knowledge pages</h2>' + results

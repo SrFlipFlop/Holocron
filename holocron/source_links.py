@@ -1,11 +1,15 @@
-"""Read retained direct-source recovery chains without rewriting their history."""
+"""Read retained direct-source recovery, social-resolution, and redirect chains without rewriting their history."""
+
+LINK_RELATIONS = ("direct_source_recovery", "social_post_resolution", "redirect_resolution")
+RELATIONS_SQL = "('direct_source_recovery', 'social_post_resolution', 'redirect_resolution')"
+_REL_SQL = RELATIONS_SQL
 
 
 def is_resolved(connection, item_id):
     return connection.execute(
         "SELECT 1 FROM source_items i WHERE i.id=? AND (i.status='resolved' OR EXISTS ("
-        "SELECT 1 FROM source_associations sa WHERE sa.origin_item_id=i.id "
-        "AND sa.relation='direct_source_recovery'))", (item_id,),
+        f"SELECT 1 FROM source_associations sa WHERE sa.origin_item_id=i.id "
+        f"AND sa.relation IN {_REL_SQL}))", (item_id,),
     ).fetchone() is not None
 
 
@@ -16,8 +20,8 @@ def terminal_item(connection, item_id, *, forbidden=()):
             raise ValueError("Direct source link would create a circular reference.")
         seen.add(item_id)
         link = connection.execute(
-            "SELECT target_item_id FROM source_associations WHERE origin_item_id=? "
-            "AND relation='direct_source_recovery' ORDER BY id DESC LIMIT 1", (item_id,),
+            f"SELECT target_item_id FROM source_associations WHERE origin_item_id=? "
+            f"AND relation IN {_REL_SQL} ORDER BY id DESC LIMIT 1", (item_id,),
         ).fetchone()
         if not link:
             return item_id
@@ -40,12 +44,12 @@ def linked_origins(connection, item_id):
     return connection.execute(
         "WITH RECURSIVE ancestors(id) AS (SELECT ? UNION "
         "SELECT sa.origin_item_id FROM source_associations sa JOIN ancestors a ON sa.target_item_id=a.id "
-        "WHERE sa.relation='direct_source_recovery') "
+        f"WHERE sa.relation IN {_REL_SQL}) "
         "SELECT sa.origin_item_id, i.original_url, sa.note, sa.created_at FROM source_associations sa "
         "JOIN source_items i ON i.id=sa.origin_item_id "
         "WHERE sa.origin_item_id IN (SELECT id FROM ancestors WHERE id<>?) "
-        "AND sa.relation='direct_source_recovery' "
+        f"AND sa.relation IN {_REL_SQL} "
         "AND sa.id=(SELECT MAX(latest.id) FROM source_associations latest "
-        "WHERE latest.origin_item_id=sa.origin_item_id AND latest.relation='direct_source_recovery') "
+        f"WHERE latest.origin_item_id=sa.origin_item_id AND latest.relation IN {_REL_SQL}) "
         "ORDER BY sa.id", (item_id, item_id),
     ).fetchall()
