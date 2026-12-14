@@ -67,6 +67,9 @@ Open a captured item to read its retained content, original link, summaries, typ
 
 With the app running, approved public HTML hosts are acquired in the background even while model analysis is disabled or paused. Enable analysis in **Settings** after configuring credentials and granting plan usage consent to generate explanations without worker commands. The local host must remain running. Captures, retained content and explanations survive restart.
 
+**Settings → Explanation depth** controls new summaries and takeaways: **Modest** aims for 200–300 detailed-summary words and two-sentence takeaways; **Fuller** (default) aims for 300–500 words and 3–5 takeaways of 2–4 sentences; **Deep** aims for 700–1000 words and expanded takeaways. Brief summaries aim for 60–100 words. These are soft, source-proportionate targets: excerpts, abstracts and thin sources can be shorter, with their scope explicit. Unsupported claims are never added to reach a length. The preference survives restart, applies when a worker claims a job, and does not regenerate existing explanations. Readers show the depth requested for each new analysis; legacy analyses have unknown depth.
+
+
 Coverage is displayed beside content and explanations: full, truncated, abstract-only, excerpt or owner-supplied. HTML transport is bounded to 512,000 bytes (4 MiB for exact arXiv paper HTML routes), and readable extraction to 40,000 characters. Direct arXiv abstract pages retain only their abstract; a partial/abstract explanation is not a complete-paper analysis. Older versions whose full scope was not recorded are conservatively labeled excerpt. Unsupported or oversized material remains saved with recovery instructions.
 
 ## Discover an approved publisher feed
