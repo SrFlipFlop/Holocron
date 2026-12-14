@@ -3,6 +3,15 @@
 Updated 2026-12-14. Production MVP code: `spec-1-integration` at `08eb29c`; subsequent evidence/handoff commit does not change application code. PR [#11](https://github.com/SrFlipFlop/Holocron/pull/11) implements spec #1, backend issues #2–#10 and approved UI/runtime issues #12–#14. The owner merged PR #11 into main on 2026-12-11 (`a630e3e`); its old parent and implementation issues are closed.
 
 
+
+## Current spec #15 checkpoint — three reading depths generated, owner choice pending
+
+2026-12-14: owner requested a three-way comparison of the selected newsletter plus a selectable depth with **Fuller default**. Reviewed candidate `5260e14` is merged as `039ad99e946dd4f64968998a7c46398685fb4b4f`; exact candidate/merge tree equality and clean status verified. Durable Settings preference reaches the actual provider via atomic worker snapshot; new analysis metadata records requested depth, legacy stays unknown, and existing explanations/dedup remain preserved. Author52 focused cases passed; Agy static review found no actionable defects (no independent test rerun or fresh full-suite claim).
+
+Actual same-input comparison completed through real browser/default worker: Modest73/237 brief/detailed words, Fuller74/373, Deep80/779; takeaway word ranges31–40,34–39,65–86. Three successful additional calls,19,338 provider-reported tokens. **Lifetime trial budget6/10 used,4 unused**, with all workers stopped and datasets paused. The one unanalysed acquisition seed was SQLite-backed-up into3 isolated variants; original three analyses remain intact. Private outputs and interactive/text comparison: ignored `data/spec15-depth-comparison-2026-12-14/comparison.html` and `comparison.md`. Desktop/mobile comparison switching/layout passed. Separate worker-free original trial viewer was refreshed; original owner inbox/serving08eb29c unchanged.
+
+[Depth refinement evidence](../verification/spec15-reading-depth-2026-12-14.md). Owner choice requested against the concrete comparison; keep #21 and PR #22 draft pending feedback. Do not re-request URLs or the already-authorized10-call budget. Robots #23/#24 remain separately deferred. Prior checkpoints below preserve history.
+
 ## Current spec #15 checkpoint — bounded live trial run, owner feedback pending
 
 2026-12-14: owner supplied six sources and authorized **10 total model attempts including retries**, using the existing rolling 24-hour cap. Real private browser + default Supervisor trial at integration merge `c1754d3` completed **three successful analyses in three attempts**, all provider-reported: 16,274 input + 3,983 output = 20,257 tokens. Three other sources remain actionable blocks (robots disallow, robots.txt HTTP 404, HTML size limit). Analysis is paused, trial worker stopped, and a fresh mobile server/browser readback passed without another model attempt. Three knowledge-page proposals remain pending; nothing published.
