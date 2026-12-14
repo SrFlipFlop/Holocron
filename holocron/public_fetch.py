@@ -2,6 +2,7 @@
 
 import codecs
 import contextlib
+from enum import Enum
 import http.client
 import ipaddress
 import json
@@ -33,6 +34,11 @@ _DNS_ENV_KEYS = ("PATH", "SYSTEMROOT", "WINDIR", "RES_OPTIONS", "HOSTALIASES", "
 _REAL_SOCKET_CLASS = socket.socket
 
 _BUDGET_LOCAL = threading.local()
+
+
+class FetchStage(Enum):
+    ROBOTS = "Publisher robots.txt"
+    ARTICLE = "Article fetch"
 
 
 def _monotonic():
@@ -586,13 +592,13 @@ def fetch_public_document(
             parts = urlsplit(current)
             _resolve_allowed_port(parts, allowed_ports)
             _require_allowed_host(parts.hostname, allowed, managed)
-            with _resource_stage("Publisher robots.txt"):
+            with _resource_stage(FetchStage.ROBOTS):
                 robots = _load_robots(parts.scheme, parts.netloc)
                 if not robots.can_fetch("Holocron", current):
                     raise ValueError("Publisher robots rules disallow this URL.")
             limit = max_bytes_for_url(current)
             try:
-                with _resource_stage("Article fetch"):
+                with _resource_stage(FetchStage.ARTICLE):
                     raw = reader(current, limit, html_only=html_only)
                 return {
                     "url": url,

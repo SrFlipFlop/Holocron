@@ -125,7 +125,7 @@ def fetch_public_source(url, *, allowed_hosts=None):
             read_hop=_read_public,
         )
     except urllib.error.HTTPError as exc:
-        if is_social and exc.code in (401, 403, 404, 410) and getattr(exc, "public_fetch_stage", None) != "Publisher robots.txt":
+        if is_social and exc.code in (401, 403, 404, 410) and getattr(exc, "public_fetch_stage", None) != public_fetch.FetchStage.ROBOTS:
             raise ValueError(
                 f"{social.platform_name(url)} post is inaccessible (HTTP {exc.code}); "
                 "use Link a direct source URL or Paste source text below to recover this capture."
@@ -872,7 +872,7 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                     detail += "; access denied; resolve publisher access before retrying."
                 elif isinstance(error, urllib.error.HTTPError) and error.code == 429:
                     detail += "; wait/backoff before retrying."
-                reason = activity.redact_text(f"{resource}: {type(error).__name__}: {detail}", max_len=500)
+                reason = activity.redact_text(f"{resource.value}: {type(error).__name__}: {detail}", max_len=500)
             permanent = isinstance(error, ValueError) or (isinstance(error, urllib.error.HTTPError)
                         and 400 <= error.code < 500 and error.code not in (408, 429))
             state = "needs_owner_action" if permanent else "retry_at"

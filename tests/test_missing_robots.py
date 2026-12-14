@@ -101,8 +101,11 @@ class MissingRobotsTest(unittest.TestCase):
         supervisor = runtime.Supervisor(self.database, Path(self.directory.name) / 'unused.json')
         # Reproduce the pre-upgrade public fetch failure, without editing durable status.
         old_failure = HTTPError('https://example.com/robots.txt', 404, 'Not Found', {}, None)
-        with patch('holocron.public_fetch.fetch_public_document', side_effect=old_failure):
-            self.assertEqual(supervisor.tick_analysis(), 'error')
+        from holocron.worker import process_next
+        def legacy_fetcher(_url):
+            raise old_failure
+        with self.assertRaises(HTTPError):
+            process_next(self.database, fetcher=legacy_fetcher, acquire_only=True)
         self.stop_server()
         self.start_server()
         self.assertIn('Original capture', self.request('/items/1')[1])
@@ -119,3 +122,24 @@ class MissingRobotsTest(unittest.TestCase):
         self.assertIn('HTTP Error 404', self.request('/processing/attempts/1')[1])
         self.assertIn('source_acquisition', self.request('/processing/attempts/2')[1])
         self.assertEqual(self.request('/processing/attempts/3')[0], 404)
+
+    def test_ui_retry_preserves_observed_robots_backoff(self):
+        from datetime import datetime, timedelta, timezone
+        self.request('/settings', data={'allowed_hosts': 'example.com', 'hosts_consent': 'yes'})
+        self.request('/capture', data={'url': 'https://example.com/limited'})
+        supervisor = runtime.Supervisor(self.database, Path(self.directory.name) / 'unused.json')
+        failure = HTTPError('https://example.com/robots.txt', 429, 'Limited', {'Retry-After': '7200'}, None)
+        with patch('holocron.worker._read_public', side_effect=failure) as network:
+            self.assertEqual(supervisor.tick_analysis(), 'error')
+            self.stop_server()
+            self.start_server()
+            self.request('/jobs/1/retry', data={})
+            self.request('/jobs/1/process-now', data={})
+            self.assertEqual(supervisor.tick_analysis(), 'disabled')
+            self.assertEqual(network.call_count, 1)
+            self.assertEqual(self.request('/processing/attempts/2')[0], 404)
+            future = datetime.now(timezone.utc) + timedelta(hours=3)
+            with patch('holocron.worker.datetime') as clock:
+                clock.now.return_value = future
+                self.assertEqual(supervisor.tick_analysis(), 'error')
+            self.assertEqual(network.call_count, 2)

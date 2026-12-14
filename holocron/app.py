@@ -910,11 +910,15 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         connection.execute("DELETE FROM provider_auth_pause")
                         connection.execute("DELETE FROM provider_pause WHERE retry_at IS NULL")
                         connection.execute("DELETE FROM automatic_failures WHERE job_id=?", (job_id,))
-                        connection.execute("UPDATE jobs SET status = 'waiting', retry_at = NULL, last_error = NULL WHERE id = ?", (job_id,))
-                        connection.execute(
-                            "UPDATE source_items SET status = ? WHERE id = ?",
-                            (_waiting_item_status(connection, job[0]), job[0]),
-                        )
+                        # Source backoff is local to this job and survives owner retry,
+                        # including an observed publisher Retry-After.
+                        acquisition_wait = connection.execute(
+                            "SELECT retry_at FROM processing_attempts WHERE job_id=? "
+                            "AND task_type='source_acquisition' ORDER BY id DESC LIMIT 1", (job_id,)
+                        ).fetchone()
+                        retry_at = acquisition_wait[0] if acquisition_wait else None
+                        connection.execute("UPDATE jobs SET status = 'waiting', retry_at = ? WHERE id = ?", (retry_at, job_id))
+                        connection.execute("UPDATE source_items SET status = 'waiting' WHERE id = ?", (job[0],))
                 self.respond(303, "", {"Location": "/backlog"})
                 return
             if review_post or refresh_post:
