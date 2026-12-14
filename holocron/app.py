@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
-from . import review, discovery, kev, source_links
+from . import review, discovery, kev, source_links, source_versions
 
 
 SCHEMA = """
@@ -299,15 +299,8 @@ def recover_direct_link(database, origin_item_id, target_url, note=""):
             "UPDATE source_items SET status = 'captured' WHERE id = ? AND status = 'discovered'",
             (target_item_id,),
         )
-        connection.execute("UPDATE source_items SET status = 'resolved' WHERE id = ?", (origin_item_id,))
-        connection.execute("DELETE FROM process_now WHERE job_id IN (SELECT id FROM jobs WHERE item_id = ?)", (origin_item_id,))
-        connection.execute("DELETE FROM automatic_failures WHERE job_id IN (SELECT id FROM jobs WHERE item_id = ?)", (origin_item_id,))
-        connection.execute(
-            "INSERT INTO jobs (item_id, status, created_at) VALUES (?, 'resolved', ?) "
-            "ON CONFLICT(item_id) DO UPDATE SET status = 'resolved', lease_until = NULL, claim_token = NULL, "
-            "retry_at = NULL, last_error = NULL, refresh_requested = 0",
-            (origin_item_id, now),
-        )
+        # Manual recovery consumes the origin override without transferring it.
+        source_links.finalize_resolved_origin(connection, origin_item_id, now=now)
         connection.execute(
             "UPDATE social_post_contexts SET resolution_state = 'resolved_link', candidates_json = '[]' WHERE item_id = ?",
             (origin_item_id,),
@@ -372,25 +365,18 @@ def select_social_source(database, item_id, *, selected_url="", mode="link", not
                     (item_id, item[1], note, now),
                 )
             latest = connection.execute(
-                "SELECT id, content_fingerprint FROM source_versions WHERE item_id = ? ORDER BY id DESC LIMIT 1",
+                "SELECT id, content_fingerprint, coverage FROM source_versions WHERE item_id = ? ORDER BY id DESC LIMIT 1",
                 (item_id,),
             ).fetchone()
-            if latest and latest[1] == fingerprint:
+            if latest and (latest[1], latest[2]) == (fingerprint, coverage):
                 version_id = latest[0]
             else:
-                revision = hashlib.sha256(f"{fingerprint}:{latest[0]}".encode()).hexdigest() if latest else fingerprint
-                version_id = connection.execute(
-                    "INSERT INTO source_versions "
-                    "(item_id, title, publisher, published_at, observed_at, fingerprint, extraction_version, "
-                    "content_fingerprint, coverage, provenance) "
-                    "VALUES (?, ?, ?, NULL, ?, ?, 'social-post-v1', ?, ?, 'fetched-social-post')",
-                    (item_id, title, publisher, now, revision, fingerprint, coverage),
-                ).lastrowid
-                for ordinal, passage in enumerate(passages, 1):
-                    connection.execute(
-                        "INSERT OR IGNORE INTO passages (version_id, ordinal, text) VALUES (?, ?, ?)",
-                        (version_id, ordinal, passage),
-                    )
+                version_id = source_versions.append_version(
+                    connection, item_id, previous_version_id=latest[0] if latest else None,
+                    content_fingerprint=fingerprint, title=title, publisher=publisher, published_at=None,
+                    observed_at=now, extraction_version="social-post-v1", coverage=coverage,
+                    provenance="fetched-social-post", passages=passages,
+                )
             connection.execute(
                 "UPDATE social_post_contexts SET resolution_state = 'standalone_post', candidates_json = '[]' "
                 "WHERE item_id = ?",
@@ -552,18 +538,12 @@ def supply_source_text(
         ):
             version_id = latest[0]
         else:
-            revision = hashlib.sha256(f"{fingerprint}:{latest[0]}".encode()).hexdigest() if latest else fingerprint
-            version_id = connection.execute(
-                "INSERT INTO source_versions "
-                "(item_id, title, publisher, published_at, observed_at, fingerprint, extraction_version, content_fingerprint, coverage, provenance) "
-                "VALUES (?, ?, ?, NULL, ?, ?, 'owner-supplied-v1', ?, ?, 'owner-supplied')",
-                (item_id, resolved_title, publisher, now, revision, fingerprint, coverage),
-            ).lastrowid
-            for ordinal, passage in enumerate(passages, 1):
-                connection.execute(
-                    "INSERT OR IGNORE INTO passages (version_id, ordinal, text) VALUES (?, ?, ?)",
-                    (version_id, ordinal, passage),
-                )
+            version_id = source_versions.append_version(
+                connection, item_id, previous_version_id=latest[0] if latest else None,
+                content_fingerprint=fingerprint, title=resolved_title, publisher=publisher, published_at=None,
+                observed_at=now, extraction_version="owner-supplied-v1", coverage=coverage,
+                provenance="owner-supplied", passages=passages,
+            )
 
         completed = connection.execute(
             "SELECT 1 FROM analyses a JOIN proposals p ON p.analysis_id = a.id WHERE a.version_id = ?",

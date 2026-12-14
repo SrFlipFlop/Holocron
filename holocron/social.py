@@ -637,28 +637,12 @@ def link_social_resolution(
         "UPDATE source_items SET status = 'captured' WHERE id = ? AND status = 'discovered'",
         (target_item_id,),
     )
-    had_process_now = propagate_process_now or bool(
-        connection.execute(
-            "DELETE FROM process_now WHERE job_id IN (SELECT id FROM jobs WHERE item_id = ?)",
-            (origin_item_id,),
-        ).rowcount
-    )
-    connection.execute(
-        "DELETE FROM automatic_failures WHERE job_id IN (SELECT id FROM jobs WHERE item_id = ?)",
-        (origin_item_id,),
-    )
-    if had_process_now:
+    had_process_now = source_links.finalize_resolved_origin(connection, origin_item_id, now=now)
+    if propagate_process_now or had_process_now:
         target_job = connection.execute(
             "SELECT id, status FROM jobs WHERE item_id = ?",
             (target_item_id,),
         ).fetchone()
         if target_job and target_job[1] not in ("running", "proposed", "resolved"):
             connection.execute("INSERT OR IGNORE INTO process_now(job_id) VALUES (?)", (target_job[0],))
-    connection.execute("UPDATE source_items SET status = 'resolved' WHERE id = ?", (origin_item_id,))
-    connection.execute(
-        "INSERT INTO jobs (item_id, status, created_at) VALUES (?, 'resolved', ?) "
-        "ON CONFLICT(item_id) DO UPDATE SET status = 'resolved', lease_until = NULL, claim_token = NULL, "
-        "retry_at = NULL, last_error = NULL, refresh_requested = 0",
-        (origin_item_id, now),
-    )
     return target_item_id
