@@ -268,7 +268,8 @@ def read_public_hop(url, max_bytes, *, html_only=True, deadline=None, timeout=DE
 
         chunks = []
         total = 0
-        while True:
+        # A completed framed response can close the socket owned by its file.
+        while not response.isclosed():
             remaining = _remaining_timeout(active_deadline)
             if active_sock is not None:
                 active_sock.settimeout(remaining)
@@ -283,6 +284,8 @@ def read_public_hop(url, max_bytes, *, html_only=True, deadline=None, timeout=DE
             chunks.append(chunk)
 
         data = b"".join(chunks)
+        if response.length:
+            raise http.client.IncompleteRead(data, response.length)
         return data.decode(headers.get_content_charset() or "utf-8", errors="replace")
     except Exception as exc:
         if expired.is_set() or isinstance(exc, socket.timeout):

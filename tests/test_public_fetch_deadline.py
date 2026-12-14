@@ -89,6 +89,10 @@ class PublicFetchDeadlineTest(unittest.TestCase):
         head = b'HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 60\r\n\r\n'
         self.wire_timeout([head] + [b'x'] * 60)
 
+    def test_chunked_body_trickle_releases_worker_and_closes_transport(self):
+        head = b'HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nTransfer-Encoding: chunked\r\n\r\n'
+        self.wire_timeout([head] + [b'1\r\nx\r\n'] * 60 + [b'0\r\n\r\n'])
+
     def test_verified_tls_body_trickle_releases_worker_and_closes_transport(self):
         head = b'HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 60\r\n\r\n'
         self.wire_timeout([head] + [b'x'] * 60, tls=True)
