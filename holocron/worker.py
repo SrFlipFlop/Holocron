@@ -200,7 +200,9 @@ def chatgpt_analysis(payload, credentials, model):
         if transient:
             raise
         raise failure from error
-    prompt = ("Return only JSON matching the supplied schema with brief_summary, detailed_summary, "
+    from . import explanation_depth
+    prompt = (explanation_depth.guidance(payload.get("explanation_depth", explanation_depth.DEFAULT)) +
+              "Return only JSON matching the supplied schema with brief_summary, detailed_summary, "
               "takeaways (array of objects with nonempty text and kind), claims (array of objects with "
               "nonempty text and integer passage_id), topic (a short subject), and page_change "
               "(a cited topic-page contribution). Each takeaway kind must be exactly claim "
@@ -478,9 +480,10 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
         if not row:
             return "idle"
         job_id, item_id, url, refresh_requested = row
+        from .runtime import settings
+        current = settings(connection)
+        requested_depth = current["explanation_depth"]
         if runtime_credentials is not None:
-            from .runtime import settings
-            current = settings(connection)
             model = current["model"]
             fetcher = partial(fetch_public_source, allowed_hosts=frozenset(filter(None, current["allowed_hosts"].split(","))))
             analyzer = partial(chatgpt_analysis, credentials=runtime_credentials, model=model)
@@ -735,7 +738,7 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                     },
                 )
             return "proposed" if completed else "acquired"
-        payload = {"url": url, "title": source["title"], "publisher": source["publisher"],
+        payload = {"explanation_depth": requested_depth, "url": url, "title": source["title"], "publisher": source["publisher"],
                    "source_version": version_id,
                    "coverage": source.get("coverage", "abstract-only" if source.get("extraction_version") == "arxiv-abstract-v1" else "excerpt"),
                    "provenance": source.get("provenance", "fetched"),
@@ -797,10 +800,10 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                 )
                 return "superseded"
             inserted = connection.execute("INSERT OR IGNORE INTO analyses "
-                               "(version_id, brief_summary, detailed_summary, model, prompt_version, created_at) "
-                               "VALUES (?, ?, ?, ?, 'analysis-v3', ?)",
+                               "(version_id, brief_summary, detailed_summary, model, prompt_version, created_at, explanation_depth) "
+                               "VALUES (?, ?, ?, ?, 'analysis-v4', ?, ?)",
                                (version_id, result["brief_summary"], result["detailed_summary"],
-                                model, now)).rowcount
+                                model, now, requested_depth)).rowcount
             analysis_id = connection.execute("SELECT id FROM analyses WHERE version_id = ?", (version_id,)).fetchone()[0]
             if inserted:
                 for ordinal, takeaway in enumerate(result["takeaways"], 1):
