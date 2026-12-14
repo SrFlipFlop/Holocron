@@ -4,6 +4,15 @@ Updated 2026-12-14. Production MVP code: `spec-1-integration` at `08eb29c`; subs
 
 
 
+
+## Current spec #15 checkpoint — owner requested PR review and merge
+
+2026-12-14: after reviewing the trial/comparison and discussing persistence, the owner explicitly requested: “let's push all this to a PR and I will review and merge.” This supersedes the earlier instruction to hold PR #22 in draft pending a separate chat acceptance. The coordinator advances the existing PR to ready for owner review; review and merge belong to the owner. Fuller remains the default; the owner is considering Modest/Fuller, and the samples remain available for that review. Do not claim semantic quality is automatically proven or trigger more inference.
+
+Reviewed application head `039ad99` and comparison-evidence head `d46a61a` are pushed on `spec-15-integration`. Evidence: 207-test complete suite at earlier `dd9653b`; subsequent transport fix32 focused checks plus16 independent Agy checks; depth refinement52 focused checks and Agy static review. No fresh full-suite result is claimed after those refinements. Six successful live attempts out of10 authorized; all trial workers stopped and datasets paused. The separate private viewer has no worker. Original owner inbox and serving pin08eb29c remain unchanged.
+
+PR scope is implemented ingestion/usage/scheduling/depth selection plus planning/verification documents. SQLite is authoritative; general JSON/Markdown export/import, richer relationships/learning and same-source analysis-revision workflows are documented future directions, not implemented features. Robots #23/#24 remain separate follow-ups. Preserve any other session's worktree (including `issue-23-missing-robots`). Older draft-hold/acceptance-pending checkpoints below are historical.
+
 ## Current spec #15 checkpoint — three reading depths generated, owner choice pending
 
 2026-12-14: owner requested a three-way comparison of the selected newsletter plus a selectable depth with **Fuller default**. Reviewed candidate `5260e14` is merged as `039ad99e946dd4f64968998a7c46398685fb4b4f`; exact candidate/merge tree equality and clean status verified. Durable Settings preference reaches the actual provider via atomic worker snapshot; new analysis metadata records requested depth, legacy stays unknown, and existing explanations/dedup remain preserved. Author52 focused cases passed; Agy static review found no actionable defects (no independent test rerun or fresh full-suite claim).

@@ -28,6 +28,14 @@ One task history and usage model supports ingestion/analysis now and future comp
 
 The private Processing & usage view explains current work, queue age, waiting reasons, next eligibility and observed consumption by task/provider/time. Optional caps are workload controls, not simulated provider balances. Scheduling and accounting share existing durable work rather than creating an unrelated queue per future feature.
 
+## Persistence and portable views
+
+SQLite is the authoritative store for source items, immutable retained versions/passages, analyses, typed takeaways, evidence-linked claims, reviews and processing history. The model's validated JSON is stored as structured records. Markdown/HTML comparison documents are derived reading views; they do not replace the database.
+
+For future interoperability, use versioned JSON exports that preserve stable identifiers, provenance and relationships, with Markdown exports for reading and personal-note tools. General export/import is future work; the current comparison files are acceptance artifacts. Maintain one authoritative record of edits and decisions instead of independently editing database and exported copies.
+
+The current application commits one analysis per retained source version. A future explicit regeneration workflow should introduce analysis revisions before retaining multiple depths or prompt results for the same source version, preserving earlier evidence and owner corrections. Richer typed relationships and learning feedback/progress should link to those records. These are future capabilities, not claims about the ingestion implementation.
+
 ## Later: compile the wiki
 
 Source items contribute to revisable topic knowledge. Automatically organize clearly attributed generated material; protect owner notes, corrections and decisions. Existing published knowledge and legacy review records remain intact. Define any migration of publication policy in the compilation slice.
