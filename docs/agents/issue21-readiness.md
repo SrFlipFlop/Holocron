@@ -1,5 +1,7 @@
 # Issue #21 deterministic readiness
 
+Latest checkpoint: final reviews/fixes are integrated and the bounded owner trial has run (three successful analyses, three actionable source blocks, 3/10 model attempts used). Owner quality/workflow feedback is pending. See [current live-trial evidence](../verification/spec15-live-trial-2026-12-14.md); preparation chronology below is historical.
+
 Status: ingestion, scheduling and social deterministic browser preparation passed, 2026-12-14. This is bounded deterministic evidence for [#21](https://github.com/SrFlipFlop/Holocron/issues/21), not completion of its human acceptance gate. Initial base integration: `0b00b9a`; scheduling preparation merged approved integration `8fce218` through issue-branch merge `3927166`. The owner database and serving checkout are outside this work.
 
 ## Reproduction
@@ -69,7 +71,7 @@ The social browser flow verifies:
 
 The final social command exited zero on mobile (390×844) and desktop (1280×800), including layout/control checks on pending selection, blocked recovery, local attempts, truncated standalone content, analyzed sources, converged attribution and restarted search. No production behavior change was required. The initial new-driver execution also passed both viewports; a fixture helper's closing tag was then corrected to valid HTML before the final rerun. Temporary supplementary execution evidence is `/tmp/issue21-social-final.log`; the committed driver and this report are sufficient to recreate it. The existing legacy, ingestion and scheduling commands were then rerun sequentially after approved #18 integration; each exited zero with both mobile and desktop passing. Python `compileall` for `holocron` and `scripts` and `git diff --check` passed. Current temporary supplementary logs are `/tmp/issue21-legacy-final.log`, `/tmp/issue21-ingestion-final.log` and `/tmp/issue21-scheduling-final.log`. This was a browser acceptance rerun, not the broad deterministic suite reserved for final review/fixes.
 
-## Remaining acceptance work
+## Historical remaining work at the preparation checkpoint
 
 Social browser preparation is complete, but final independent Antigravity addendum and the formal final Standards + Spec review against owner-selected base `a630e3e` remain pending. A confirmed coverage-refresh defect is reserved for the final fresh fixer: when fetched coverage changes from full to truncated while the retained 40,000 characters are identical, the old full source version/analysis can be reused and the reader still says full. This driver does not claim to verify that refresh case. Complete the fresh fix and one sequential broad deterministic regression suite after final review. Do not treat preparation coverage as final integrated acceptance.
 

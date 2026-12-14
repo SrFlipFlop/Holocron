@@ -2,6 +2,15 @@
 
 Updated 2026-12-14. Production MVP code: `spec-1-integration` at `08eb29c`; subsequent evidence/handoff commit does not change application code. PR [#11](https://github.com/SrFlipFlop/Holocron/pull/11) implements spec #1, backend issues #2–#10 and approved UI/runtime issues #12–#14. The owner merged PR #11 into main on 2026-12-11 (`a630e3e`); its old parent and implementation issues are closed.
 
+
+## Current spec #15 checkpoint — bounded live trial run, owner feedback pending
+
+2026-12-14: owner supplied six sources and authorized **10 total model attempts including retries**, using the existing rolling 24-hour cap. Real private browser + default Supervisor trial at integration merge `c1754d3` completed **three successful analyses in three attempts**, all provider-reported: 16,274 input + 3,983 output = 20,257 tokens. Three other sources remain actionable blocks (robots disallow, robots.txt HTTP 404, HTML size limit). Analysis is paused, trial worker stopped, and a fresh mobile server/browser readback passed without another model attempt. Three knowledge-page proposals remain pending; nothing published.
+
+The live trial found a real completed-response socket bug absent from the previous 207-test fixture pass. Codex reproduced/fixed it in `ee9b1dd`; Agy approved production and independently passed 16 wire/deadline cases; author checks total 32. Test-only `8fd32ba` resolves a redundant assertion. Fresh merger integrated `c1754d3`, preserving exact candidate tree and ordered parents, and fast-forwarded the separate trial checkout. The previous complete-suite result is pre-fix evidence; no new full-suite result is claimed.
+
+[Bounded trial evidence and qualifications](../verification/spec15-live-trial-2026-12-14.md). Owner-selected URLs, retained data and quality-review material remain private under ignored `data/spec15-owner-trial-2026-12-14/`; `owner-report.md` contains actual summaries/evidence/screenshots. A separate loopback viewer has no background worker. Original owner inbox and serving pin `08eb29c` remain intact; existing OAuth credentials refreshed normally. **Remaining: owner fidelity/usefulness/blocked-workflow judgment**, requested against that concrete report. URLs and numeric budget are already provided; do not re-request. Keep #21 incomplete and PR #22 draft pending feedback. No main merge or deployment. Historical checkpoints below are superseded where noted.
+
 ## Current spec #15 checkpoint — complete deterministic suite passed, 2026-12-14
 
 At integration head `dd9653b7b54ebaa6801676bcf30a08cb53e37ab8`, the coordinator recorded `python3 -m unittest discover -s tests -v > spec15-full-suite-dd9653b.log 2>&1`. Codex inspected the existing log's actual final output: **207 tests run in 784.901 seconds; OK**. The invocation is the coordinator's record; the log has no command header. This resolves the previously pending complete regression check. No tests were repeated during closeout; the historical 77-case result and separate focused correction remain qualified below.
