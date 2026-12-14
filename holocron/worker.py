@@ -116,7 +116,7 @@ def _read_public(url, max_bytes, *, html_only=True):
 
 
 def fetch_public_source(url, *, allowed_hosts=None):
-    """Fetch only an owner-approved public host; validate every redirect hop and decline absent/disallowing robots rules."""
+    """Fetch approved public hosts, validating each hop and respecting published robots rules."""
     is_social = social.is_social_host(url)
     try:
         document = public_fetch.fetch_public_document(
@@ -125,7 +125,7 @@ def fetch_public_source(url, *, allowed_hosts=None):
             read_hop=_read_public,
         )
     except urllib.error.HTTPError as exc:
-        if is_social and exc.code in (401, 403, 404, 410):
+        if is_social and exc.code in (401, 403, 404, 410) and getattr(exc, "public_fetch_stage", None) != "Publisher robots.txt":
             raise ValueError(
                 f"{social.platform_name(url)} post is inaccessible (HTTP {exc.code}); "
                 "use Link a direct source URL or Paste source text below to recover this capture."
@@ -865,11 +865,21 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
         provider_error = stage == "inference" and (isinstance(error, ProviderPause) or
                          isinstance(error, urllib.error.HTTPError) and error.code in (401, 403, 429))
         if stage == "prepare":
+            resource = getattr(error, "public_fetch_stage", None)
+            if resource:
+                detail = str(error)
+                if isinstance(error, urllib.error.HTTPError) and error.code in (401, 403):
+                    detail += "; access denied; resolve publisher access before retrying."
+                elif isinstance(error, urllib.error.HTTPError) and error.code == 429:
+                    detail += "; wait/backoff before retrying."
+                reason = activity.redact_text(f"{resource}: {type(error).__name__}: {detail}", max_len=500)
             permanent = isinstance(error, ValueError) or (isinstance(error, urllib.error.HTTPError)
                         and 400 <= error.code < 500 and error.code not in (408, 429))
             state = "needs_owner_action" if permanent else "retry_at"
             if permanent:
                 retry_at = None
+            elif isinstance(error, urllib.error.HTTPError):
+                retry_at = _observed_retry_at(error.headers, ended_dt) or retry_at
         if provider_error:
             state = "needs_owner_action"
             retry_at = None

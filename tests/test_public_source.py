@@ -178,6 +178,44 @@ class PublicSourceTransportTest(unittest.TestCase):
             source = fetch_public_source(url, allowed_hosts={host})
         return source, harness
 
+    def test_redirected_missing_robots_only_relaxes_original_authority(self):
+        for status in (404, 410):
+            with self.subTest(status=status):
+                def responder(_sock, target, headers):
+                    if headers['host'] == 'start.example' and target == '/robots.txt':
+                        return _http_response(302, 'Found', extra_headers={'Location': 'https://rules.example/missing'})
+                    if target == '/missing':
+                        return _http_response(status, 'Missing')
+                    if headers['host'] == 'rules.example' and target == '/robots.txt':
+                        return _http_response(200, 'OK', b'User-agent: *\nDisallow: /\n')
+                    if target == '/readable':
+                        return _http_response(200, 'OK', b'<p>' + b'Readable public evidence. ' * 10 + b'</p>')
+                    return _http_response(302, 'Found', extra_headers={'Location': 'https://rules.example/article'})
+                harness = _NetworkHarness({'start.example': ['93.184.216.34'], 'rules.example': ['93.184.216.35']}, responder)
+                with patch('holocron.public_fetch._resolve_dns', side_effect=harness.getaddrinfo), patch('socket.socket', side_effect=harness.make_socket), patch('ssl.create_default_context', side_effect=harness.make_ssl_context):
+                    source = fetch_public_source('https://start.example/readable', allowed_hosts={'start.example', 'rules.example'})
+                    self.assertIn('Readable public evidence.', source['text'])
+                    with self.assertRaisesRegex(ValueError, 'robots rules disallow'):
+                        fetch_public_source('https://start.example/go', allowed_hosts={'start.example', 'rules.example'})
+                self.assertFalse(any(b'GET /article ' in request for _, request in harness.requests))
+
+    def test_missing_robots_redirect_must_pass_host_and_network_checks(self):
+        for approved, addresses, message in (
+            (False, ['93.184.216.35'], 'Approve this publisher host'),
+            (True, ['10.0.0.1'], 'private address'),
+        ):
+            with self.subTest(approved=approved):
+                def responder(_sock, target, _headers):
+                    if target == '/robots.txt':
+                        return _http_response(302, 'Found', extra_headers={'Location': 'https://rules.example/missing'})
+                    return _http_response(404, 'Missing')
+                harness = _NetworkHarness({'start.example': ['93.184.216.34'], 'rules.example': addresses}, responder)
+                allowed = {'start.example', 'rules.example'} if approved else {'start.example'}
+                with patch('holocron.public_fetch._resolve_dns', side_effect=harness.getaddrinfo), patch('socket.socket', side_effect=harness.make_socket), patch('ssl.create_default_context', side_effect=harness.make_ssl_context):
+                    with self.assertRaisesRegex(ValueError, message):
+                        fetch_public_source('https://start.example/article', allowed_hosts=allowed)
+                self.assertEqual(len(harness.requests), 1)
+
     def test_arxiv_paper_html_accepts_four_mebibytes_and_caps_extracted_text(self):
         body = b"<title>Paper</title><p>" + b"Evidence. " * 5000 + b"</p>"
         article = body + b" " * (4 * 1024 * 1024 - len(body))
