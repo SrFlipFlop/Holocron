@@ -14,7 +14,7 @@ from pathlib import Path
 from functools import partial
 from urllib.parse import urlsplit
 
-from . import activity, public_fetch, social, source_links
+from . import activity, public_fetch, social, source_links, source_versions
 from .app import canonical_url, connect, initialize
 from .review import propose
 from .preparation import prepare_source
@@ -690,18 +690,13 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                 if latest and (latest[1], latest[2]) == (fingerprint, coverage):
                     version_id = latest[0]
                 else:
-                    # Content equality deduplicates consecutive observations only. A return
-                    # to older content is a new revision with its own analysis and review.
-                    revision = hashlib.sha256(f"{fingerprint}:{latest[0]}".encode()).hexdigest() if latest else fingerprint
-                    version_id = connection.execute("INSERT INTO source_versions "
-                        "(item_id,title,publisher,published_at,observed_at,fingerprint,extraction_version,content_fingerprint,coverage,provenance) "
-                        "VALUES (?,?,?,?,?,?,?,?,?,?)",
-                        (item_id, source["title"], source["publisher"], source.get("published_at"), now,
-                         revision, source.get("extraction_version", "html-v1"), fingerprint,
-                         coverage, source.get("provenance", "fetched"))).lastrowid
-                for ordinal, passage in enumerate(passages, 1):
-                    connection.execute("INSERT OR IGNORE INTO passages (version_id, ordinal, text) VALUES (?, ?, ?)",
-                                       (version_id, ordinal, passage))
+                    version_id = source_versions.append_version(
+                        connection, item_id, previous_version_id=latest[0] if latest else None,
+                        content_fingerprint=fingerprint, title=source["title"], publisher=source["publisher"],
+                        published_at=source.get("published_at"), observed_at=now,
+                        extraction_version=source.get("extraction_version", "html-v1"), coverage=coverage,
+                        provenance=source.get("provenance", "fetched"), passages=passages,
+                    )
                 connection.execute("UPDATE jobs SET refresh_requested = 0 WHERE id = ?", (job_id,))
                 connection.execute("UPDATE source_items SET status = 'waiting_for_inference' WHERE id = ?", (item_id,))
         if acquire_only:

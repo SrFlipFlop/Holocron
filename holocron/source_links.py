@@ -53,3 +53,27 @@ def linked_origins(connection, item_id):
         f"WHERE latest.origin_item_id=sa.origin_item_id AND latest.relation IN {_REL_SQL}) "
         "ORDER BY sa.id", (item_id, item_id),
     ).fetchall()
+
+
+def finalize_resolved_origin(connection, origin_item_id, *, now):
+    """Finish a linked origin in the caller's transaction; return any consumed override.
+
+    Callers retain responsibility for lease ownership/cycle checks and decide
+    whether an automatic resolution should transfer process-now to its target.
+    """
+    had_process_now = bool(connection.execute(
+        "DELETE FROM process_now WHERE job_id IN (SELECT id FROM jobs WHERE item_id = ?)",
+        (origin_item_id,),
+    ).rowcount)
+    connection.execute(
+        "DELETE FROM automatic_failures WHERE job_id IN (SELECT id FROM jobs WHERE item_id = ?)",
+        (origin_item_id,),
+    )
+    connection.execute("UPDATE source_items SET status = 'resolved' WHERE id = ?", (origin_item_id,))
+    connection.execute(
+        "INSERT INTO jobs (item_id, status, created_at) VALUES (?, 'resolved', ?) "
+        "ON CONFLICT(item_id) DO UPDATE SET status = 'resolved', lease_until = NULL, claim_token = NULL, "
+        "retry_at = NULL, last_error = NULL, refresh_requested = 0",
+        (origin_item_id, now),
+    )
+    return had_process_now
