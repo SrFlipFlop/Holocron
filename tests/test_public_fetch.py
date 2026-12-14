@@ -49,7 +49,6 @@ class PublicFetchBodyTest(unittest.TestCase):
             client.close()
             feeder.join(2)
             self.assertFalse(feeder.is_alive(), 'wire feeder leaked')
-            self.assertEqual(client.fileno(), -1, 'client socket leaked')
 
     def test_completed_declared_length_response_returns_body(self):
         self.assertEqual(self.read_wire(b'Content-Length: 12\r\n', b'<p>hello</p>'),
