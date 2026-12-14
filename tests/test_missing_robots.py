@@ -143,6 +143,7 @@ class MissingRobotsTest(unittest.TestCase):
             self.start_server()
             self.request('/jobs/1/retry', data={})
             self.request('/jobs/1/process-now', data={})
+            self.request('/items/1/refresh', data={})
             self.assertEqual(supervisor.tick_analysis(), 'disabled')
             self.assertEqual(network.call_count, 1)
             self.assertEqual(self.request('/processing/attempts/2')[0], 404)

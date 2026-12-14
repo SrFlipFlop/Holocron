@@ -120,6 +120,17 @@ def initialize(connection):
         connection.execute("ALTER TABLE processing_attempts ADD COLUMN observed_retry_at TEXT")
 
 
+def observed_source_retry_at(connection, job_id, now):
+    """Return the active publisher wait from the latest valid attempt, if any."""
+    attempt = connection.execute(
+        "SELECT task_type, observed_retry_at FROM processing_attempts WHERE job_id=? "
+        "AND status != 'superseded' ORDER BY id DESC LIMIT 1", (job_id,)
+    ).fetchone()
+    if attempt and attempt[0] == "source_acquisition" and attempt[1] and attempt[1] > now:
+        return attempt[1]
+    return None
+
+
 def redact_text(value, max_len=300):
     """Remove credentials, tokens, auth payloads, and emails from diagnostic text."""
     if value is None:

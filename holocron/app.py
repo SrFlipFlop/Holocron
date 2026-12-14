@@ -912,13 +912,8 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         connection.execute("DELETE FROM automatic_failures WHERE job_id=?", (job_id,))
                         # Only the latest valid attempt may impose a publisher wait;
                         # owner retry can clear our default transient-failure delay.
-                        acquisition_wait = connection.execute(
-                            "SELECT task_type, observed_retry_at FROM processing_attempts WHERE job_id=? "
-                            "AND status != 'superseded' ORDER BY id DESC LIMIT 1", (job_id,)
-                        ).fetchone()
-                        retry_at = acquisition_wait[1] if acquisition_wait and acquisition_wait[0] == 'source_acquisition' else None
-                        if retry_at and retry_at <= datetime.now(timezone.utc).isoformat():
-                            retry_at = None
+                        from . import activity
+                        retry_at = activity.observed_source_retry_at(connection, job_id, datetime.now(timezone.utc).isoformat())
                         status = 'retry_at' if retry_at else 'waiting'
                         connection.execute("UPDATE jobs SET status = ?, retry_at = ? WHERE id = ?", (status, retry_at, job_id))
                         connection.execute("UPDATE source_items SET status = ? WHERE id = ?", (status, job[0]))
@@ -935,7 +930,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         location = review.decide(connection, int(self.path.split("/")[2]), {k: v[0] for k,v in fields.items()})
                     else:
                         item_id = int(self.path.split("/")[2])
-                        job = connection.execute("SELECT status FROM jobs WHERE item_id=?", (item_id,)).fetchone()
+                        job = connection.execute("SELECT status, id FROM jobs WHERE item_id=?", (item_id,)).fetchone()
                         if not job or job[0] in ("running", "resolved") or source_links.is_resolved(connection, item_id):
                             raise ValueError("Source does not exist, is currently processing, or is already resolved to another source.")
                         latest_prov = connection.execute(
@@ -945,8 +940,11 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         orig = connection.execute("SELECT original_url FROM source_items WHERE id=?", (item_id,)).fetchone()
                         if (latest_prov and latest_prov[0] == "owner-supplied") or not (orig and orig[0].startswith(("http://", "https://"))):
                             raise ValueError("Owner-supplied source text cannot be refreshed from an external URL; submit updated pasted text or link a direct source URL instead.")
-                        connection.execute("UPDATE jobs SET status='waiting', last_error=NULL, retry_at=NULL, refresh_requested=1 WHERE item_id=?", (item_id,))
-                        connection.execute("UPDATE source_items SET status='captured' WHERE id=?", (item_id,))
+                        from . import activity
+                        retry_at = activity.observed_source_retry_at(connection, job[1], datetime.now(timezone.utc).isoformat())
+                        status = 'retry_at' if retry_at else 'waiting'
+                        connection.execute("UPDATE jobs SET status=?, last_error=NULL, retry_at=?, refresh_requested=1 WHERE item_id=?", (status, retry_at, item_id))
+                        connection.execute("UPDATE source_items SET status=? WHERE id=?", (status if retry_at else 'captured', item_id))
                         location = f"/items/{item_id}"
                 self.respond(303, "", {"Location": location})
                 return
