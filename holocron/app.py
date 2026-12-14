@@ -910,15 +910,18 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         connection.execute("DELETE FROM provider_auth_pause")
                         connection.execute("DELETE FROM provider_pause WHERE retry_at IS NULL")
                         connection.execute("DELETE FROM automatic_failures WHERE job_id=?", (job_id,))
-                        # Source backoff is local to this job and survives owner retry,
-                        # including an observed publisher Retry-After.
+                        # Only the latest valid attempt may impose a publisher wait;
+                        # owner retry can clear our default transient-failure delay.
                         acquisition_wait = connection.execute(
-                            "SELECT retry_at FROM processing_attempts WHERE job_id=? "
-                            "AND task_type='source_acquisition' ORDER BY id DESC LIMIT 1", (job_id,)
+                            "SELECT task_type, observed_retry_at FROM processing_attempts WHERE job_id=? "
+                            "AND status != 'superseded' ORDER BY id DESC LIMIT 1", (job_id,)
                         ).fetchone()
-                        retry_at = acquisition_wait[0] if acquisition_wait else None
-                        connection.execute("UPDATE jobs SET status = 'waiting', retry_at = ? WHERE id = ?", (retry_at, job_id))
-                        connection.execute("UPDATE source_items SET status = 'waiting' WHERE id = ?", (job[0],))
+                        retry_at = acquisition_wait[1] if acquisition_wait and acquisition_wait[0] == 'source_acquisition' else None
+                        if retry_at and retry_at <= datetime.now(timezone.utc).isoformat():
+                            retry_at = None
+                        status = 'retry_at' if retry_at else 'waiting'
+                        connection.execute("UPDATE jobs SET status = ?, retry_at = ? WHERE id = ?", (status, retry_at, job_id))
+                        connection.execute("UPDATE source_items SET status = ? WHERE id = ?", (status, job[0]))
                 self.respond(303, "", {"Location": "/backlog"})
                 return
             if review_post or refresh_post:

@@ -878,8 +878,10 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
             state = "needs_owner_action" if permanent else "retry_at"
             if permanent:
                 retry_at = None
-            elif isinstance(error, urllib.error.HTTPError):
-                retry_at = _observed_retry_at(error.headers, ended_dt) or retry_at
+        source_retry_at = None
+        if stage == "prepare" and isinstance(error, urllib.error.HTTPError) and not permanent:
+            source_retry_at = _observed_retry_at(error.headers, ended_dt)
+            retry_at = source_retry_at or retry_at
         if provider_error:
             state = "needs_owner_action"
             retry_at = None
@@ -956,7 +958,7 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                     connection, attempt_id, status="superseded", outcome=reason, ended_at=ended_dt,
                     task_type=final_task, stage="authenticate" if getattr(error, "no_inference", False) else stage, source_version_id=version_id,
                     provider=final_provider, model=final_model, billing_mode=final_billing,
-                    observation=final_obs, retry_at=retry_at,
+                    observation=final_obs, retry_at=retry_at, observed_retry_at=source_retry_at,
                 )
                 return "superseded"
             if app_managed and stage == "inference" and not provider_error and not getattr(error, "no_inference", False) and state == "retry_at":
@@ -983,7 +985,7 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                 connection, attempt_id, status=state, outcome=reason, ended_at=ended_dt,
                 task_type=final_task, stage="authenticate" if getattr(error, "no_inference", False) else stage, source_version_id=version_id,
                 provider=final_provider, model=final_model, billing_mode=final_billing,
-                observation=final_obs, retry_at=retry_at,
+                observation=final_obs, retry_at=retry_at, observed_retry_at=source_retry_at,
             )
         raise
 

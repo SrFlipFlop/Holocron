@@ -41,7 +41,8 @@ CREATE TABLE IF NOT EXISTS processing_attempts (
     cost_origin TEXT NOT NULL DEFAULT 'unavailable',
     usage_note TEXT,
     rate_limit_note TEXT,
-    retry_at TEXT
+    retry_at TEXT,
+    observed_retry_at TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_processing_attempts_provider_event
     ON processing_attempts(provider, provider_event_id)
@@ -114,6 +115,9 @@ class ProviderResult(dict):
 def initialize(connection):
     """Ensure durable processing attempt and usage tables exist."""
     connection.executescript(SCHEMA)
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(processing_attempts)")}
+    if "observed_retry_at" not in columns:
+        connection.execute("ALTER TABLE processing_attempts ADD COLUMN observed_retry_at TEXT")
 
 
 def redact_text(value, max_len=300):
@@ -471,6 +475,7 @@ def finish_attempt(
     billing_mode=None,
     observation=None,
     retry_at=None,
+    observed_retry_at=None,
 ):
     """Finalize an active attempt with safe redacted outcome and observed usage."""
     row = connection.execute(
@@ -513,7 +518,7 @@ def finish_attempt(
         "usage_origin = ?, usage_unit = ?, input_quantity = ?, output_quantity = ?, total_quantity = ?, "
         "cached_input_quantity = ?, reasoning_output_quantity = ?, estimate_input_quantity = ?, "
         "estimate_output_quantity = ?, estimate_unit = ?, cost_usd = ?, cost_origin = ?, "
-        "usage_note = ?, rate_limit_note = ?, retry_at = ? WHERE id = ?",
+        "usage_note = ?, rate_limit_note = ?, retry_at = ?, observed_retry_at = ? WHERE id = ?",
         (
             final_task,
             final_stage,
@@ -540,6 +545,7 @@ def finish_attempt(
             fields["usage_note"],
             fields["rate_limit_note"],
             retry_at,
+            observed_retry_at,
             attempt_id,
         ),
     )

@@ -55,19 +55,22 @@ class MissingRobotsTest(unittest.TestCase):
         import socket
         import ssl
         cases = [
-            ('article', HTTPError('https://example.com/article', 404, 'Not Found', {}, None), 'Article fetch', 'HTTP Error 404'),
-            ('robots', HTTPError('https://example.com/robots.txt', 401, 'Unauthorized', {}, None), 'Publisher robots.txt', 'access denied'),
-            ('robots', HTTPError('https://example.com/robots.txt', 403, 'Forbidden', {}, None), 'Publisher robots.txt', 'access denied'),
-            ('robots', HTTPError('https://example.com/robots.txt', 429, 'Too Many Requests', {'Retry-After': '7200'}, None), 'Publisher robots.txt', 'wait/backoff'),
-            ('robots', HTTPError('https://example.com/robots.txt', 503, 'Unavailable', {}, None), 'Publisher robots.txt', 'HTTP Error 503'),
-            ('robots', TimeoutError('configured time budget'), 'Publisher robots.txt', 'TimeoutError'),
-            ('robots', socket.gaierror('hostname could not be resolved'), 'Publisher robots.txt', 'gaierror'),
-            ('robots', ssl.SSLCertVerificationError('certificate verify failed'), 'Publisher robots.txt', 'SSLCertVerificationError'),
-            ('robots', 'User-agent: *\nDisallow: /\n', 'Publisher robots.txt', 'disallow'),
+            ('article', HTTPError('https://example.com/article', 404, 'Not Found', {}, None), 'Article fetch', 'HTTP Error 404', 'needs_owner_action'),
+            ('article', HTTPError('https://example.com/article', 410, 'Gone', {}, None), 'Article fetch', 'HTTP Error 410', 'needs_owner_action'),
+            ('robots', HTTPError('https://example.com/robots.txt', 451, 'Unavailable For Legal Reasons', {}, None), 'Publisher robots.txt', 'HTTP Error 451', 'needs_owner_action'),
+            ('robots', HTTPError('https://example.com/robots.txt', 401, 'Unauthorized', {}, None), 'Publisher robots.txt', 'access denied', 'needs_owner_action'),
+            ('robots', HTTPError('https://example.com/robots.txt', 403, 'Forbidden', {}, None), 'Publisher robots.txt', 'access denied', 'needs_owner_action'),
+            ('robots', HTTPError('https://example.com/robots.txt', 429, 'Too Many Requests', {'Retry-After': '7200'}, None), 'Publisher robots.txt', 'wait/backoff', 'retry_at'),
+            ('robots', HTTPError('https://example.com/robots.txt', 503, 'Unavailable', {}, None), 'Publisher robots.txt', 'HTTP Error 503', 'retry_at'),
+            ('robots', TimeoutError('configured time budget'), 'Publisher robots.txt', 'TimeoutError', 'retry_at'),
+            ('robots', socket.gaierror('hostname could not be resolved'), 'Publisher robots.txt', 'gaierror', 'retry_at'),
+            ('robots', ssl.SSLCertVerificationError('certificate verify failed'), 'Publisher robots.txt', 'SSLCertVerificationError', 'needs_owner_action'),
+            ('robots', ssl.SSLError('TLS handshake failed'), 'Publisher robots.txt', 'SSLError', 'retry_at'),
+            ('robots', 'User-agent: *\nDisallow: /\n', 'Publisher robots.txt', 'disallow', 'needs_owner_action'),
         ]
         self.request('/settings', data={'allowed_hosts': 'example.com', 'hosts_consent': 'yes'})
         supervisor = runtime.Supervisor(self.database, Path(self.directory.name) / 'unused.json')
-        for item, (failed_stage, failure, label, detail) in enumerate(cases, 1):
+        for item, (failed_stage, failure, label, detail, expected_state) in enumerate(cases, 1):
             with self.subTest(stage=failed_stage, detail=detail):
                 self.request('/capture', data={'url': f'https://example.com/case-{item}'})
                 articles = []
@@ -80,6 +83,8 @@ class MissingRobotsTest(unittest.TestCase):
                         return 'User-agent: *\nAllow: /\n'
                     articles.append(url)
                     raise failure
+                from datetime import datetime, timezone
+                started = datetime.now(timezone.utc)
                 with patch('holocron.worker._read_public', side_effect=read), patch(
                         'holocron.worker.chatgpt_analysis') as inference:
                     self.assertEqual(supervisor.tick_analysis(), 'error')
@@ -89,11 +94,14 @@ class MissingRobotsTest(unittest.TestCase):
                     self.assertIn(label, page)
                     self.assertIn(detail, page)
                 self.assertEqual(len(articles), int(failed_stage == 'article'))
+                self.assertIn(expected_state, self.request(f'/processing/attempts/{item}')[1])
                 if detail == 'wait/backoff':
                     from datetime import datetime, timedelta, timezone
                     # Inspect the public attempt view rather than database status.
-                    expected_hour = (datetime.now(timezone.utc) + timedelta(hours=2)).strftime('%Y-%m-%dT%H:')
-                    self.assertIn(expected_hour, self.request(f'/processing/attempts/{item}')[1])
+                    expected_hour = (started + timedelta(hours=2)).strftime('%Y-%m-%dT%H:')
+                    ended_hour = (datetime.now(timezone.utc) + timedelta(hours=2)).strftime('%Y-%m-%dT%H:')
+                    detail_page = self.request(f'/processing/attempts/{item}')[1]
+                    self.assertTrue(expected_hour in detail_page or ended_hour in detail_page)
 
     def test_prior_missing_robots_block_can_be_retried_after_restart(self):
         self.request('/settings', data={'allowed_hosts': 'example.com', 'hosts_consent': 'yes'})
@@ -143,3 +151,26 @@ class MissingRobotsTest(unittest.TestCase):
                 clock.now.return_value = future
                 self.assertEqual(supervisor.tick_analysis(), 'error')
             self.assertEqual(network.call_count, 2)
+
+    def test_superseded_source_wait_does_not_block_retry_of_later_analysis(self):
+        from datetime import datetime, timedelta, timezone
+        from holocron.worker import process_next
+        from test_backlog import SOURCE, RESULT
+        self.request('/capture', data={'url': 'https://example.com/lease'})
+        now = datetime.now(timezone.utc)
+        with patch('holocron.worker.datetime') as clock:
+            clock.now.return_value = now
+            def interrupted_fetch(_url):
+                clock.now.return_value = now + timedelta(minutes=6)
+                def interrupted_analysis(_payload):
+                    raise RuntimeError('Model interrupted')
+                with self.assertRaises(RuntimeError):
+                    process_next(self.database, lambda _: SOURCE, interrupted_analysis)
+                raise HTTPError('https://example.com/robots.txt', 429, 'Limited', {'Retry-After': '7200'}, None)
+            self.assertEqual(process_next(self.database, interrupted_fetch, lambda _: RESULT), 'superseded')
+            self.assertIn('superseded', self.request('/processing/attempts/1')[1])
+            self.assertIn('source_analysis', self.request('/processing/attempts/2')[1])
+            self.request('/jobs/1/retry', data={})
+            self.assertEqual(process_next(self.database, lambda _: SOURCE, lambda _: RESULT), 'proposed')
+        self.assertIn('One committed report.', self.request('/items/1')[1])
+        self.assertEqual(self.request('/processing/attempts/4')[0], 404)
