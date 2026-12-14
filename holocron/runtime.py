@@ -8,10 +8,12 @@ from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 
+from . import explanation_depth
+
 DEFAULT_MODEL = "gpt-6.2-sol"
 _FORM_FIELDS = frozenset({
     "timezone", "hours_start", "hours_end", "workload_cap",
-    "model",
+    "model", "explanation_depth",
     "allowed_hosts",
     "analysis_enabled",
     "discovery_enabled",
@@ -43,7 +45,7 @@ CREATE TABLE IF NOT EXISTS runtime_settings (
 _SETTINGS_COLUMNS = (
     "analysis_enabled",
     "discovery_enabled",
-    "model",
+    "model", "explanation_depth",
     "allowed_hosts",
     "plan_consented_at",
     "hosts_approved_at",
@@ -60,6 +62,9 @@ _SETTINGS_COLUMNS = (
 def initialize(connection):
     """Ensure durable runtime settings and status storage exists with safe defaults."""
     connection.execute(_TABLE_SQL)
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(runtime_settings)")}
+    if "explanation_depth" not in columns:
+        connection.execute("ALTER TABLE runtime_settings ADD COLUMN explanation_depth TEXT NOT NULL DEFAULT 'fuller'")
     connection.execute("INSERT OR IGNORE INTO runtime_settings (id) VALUES (1)")
     from . import scheduling
     scheduling.initialize(connection)
@@ -157,6 +162,9 @@ def save(connection, fields, credentials):
         plan_consent = _checkbox(fields, "plan_consent")
         hosts_consent = _checkbox(fields, "hosts_consent")
         model = _validate_model(fields["model"] if "model" in fields else current["model"])
+        depth = fields.get("explanation_depth", current["explanation_depth"])
+        if depth not in explanation_depth.PROFILES:
+            raise ValueError("Choose a valid explanation depth: Modest, Fuller, or Deep.")
         allowed_hosts = _normalize_hosts(
             fields["allowed_hosts"] if "allowed_hosts" in fields else current["allowed_hosts"]
         )
@@ -173,12 +181,13 @@ def save(connection, fields, credentials):
         hosts_approved_at = now if (allowed_hosts and hosts_consent) else current["hosts_approved_at"]
 
         connection.execute(
-            "UPDATE runtime_settings SET analysis_enabled = ?, discovery_enabled = ?, model = ?, "
+            "UPDATE runtime_settings SET analysis_enabled = ?, discovery_enabled = ?, model = ?, explanation_depth = ?, "
             "allowed_hosts = ?, plan_consented_at = ?, hosts_approved_at = ?, updated_at = ? WHERE id = 1",
             (
                 int(analysis_enabled),
                 int(discovery_enabled),
                 model,
+                depth,
                 allowed_hosts,
                 plan_consented_at,
                 hosts_approved_at,
@@ -249,6 +258,10 @@ def render(connection, credentials, supervisor=None, *, error=None):
         else ""
     )
 
+    depth_options = "".join(
+        f'<option value="{key}"{" selected" if key == current["explanation_depth"] else ""}>{label}</option>'
+        for key, (label, _) in explanation_depth.PROFILES.items()
+    )
     return (
         "<style>"
         ".rt-wrap{display:grid;gap:1.25rem;max-width:48rem}"
@@ -289,6 +302,10 @@ def render(connection, credentials, supervisor=None, *, error=None):
         f'<input id="rt-model" name="model" type="text" required maxlength="100" value="{html.escape(current["model"], quote=True)}">'
         "</div>"
         '<div class="rt-field">'
+        '<label for="rt-depth">Explanation depth for new analyses</label>'
+        f'<select id="rt-depth" name="explanation_depth">{depth_options}</select>'
+        '<p class="rt-muted">Modest: 200–300 words and two-sentence takeaways. Fuller (default): 300–500 words and 3–5 takeaways of 2–4 sentences. Deep: 700–1000 words and expanded takeaways. Brief summaries aim for 60–100 words. Soft targets depend on retained source material; thin sources may be shorter. Changes apply to future analyses; existing explanations stay as generated.</p>'
+        '</div><div class="rt-field">'
         '<label for="rt-hosts">Approved publisher hosts (comma-separated public DNS hostnames)</label>'
         f'<input id="rt-hosts" name="allowed_hosts" type="text" maxlength="2048" placeholder="example.com, docs.example.org" value="{html.escape(current["allowed_hosts"], quote=True)}">'
         "</div>"
