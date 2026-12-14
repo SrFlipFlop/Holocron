@@ -13,3 +13,5 @@ Tests run with private loopback sockets enabled because the filesystem sandbox b
 ## Pending human acceptance
 
 HUMAN21 remains incomplete: owner-selected sources, bounded live-call budget and owner quality/usefulness judgment are pending. Fixture checks do not satisfy that gate; PR readiness is unchanged.
+
+The same scope mismatch was independently reproduced for a previously analyzed standalone post refreshed into an ambiguous/truncated observation and then explicitly selected as standalone. The selection caller now compares coverage before reusing a version. `test_source_library.SourceLibraryTest.test_standalone_selection_retains_changed_scope_for_same_post_text` failed with the old full reader, then passed with distinct retained full/truncated versions and matching model payloads (1 test).

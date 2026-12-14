@@ -372,10 +372,10 @@ def select_social_source(database, item_id, *, selected_url="", mode="link", not
                     (item_id, item[1], note, now),
                 )
             latest = connection.execute(
-                "SELECT id, content_fingerprint FROM source_versions WHERE item_id = ? ORDER BY id DESC LIMIT 1",
+                "SELECT id, content_fingerprint, coverage FROM source_versions WHERE item_id = ? ORDER BY id DESC LIMIT 1",
                 (item_id,),
             ).fetchone()
-            if latest and latest[1] == fingerprint:
+            if latest and (latest[1], latest[2]) == (fingerprint, coverage):
                 version_id = latest[0]
             else:
                 revision = hashlib.sha256(f"{fingerprint}:{latest[0]}".encode()).hexdigest() if latest else fingerprint

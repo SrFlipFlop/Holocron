@@ -203,6 +203,36 @@ class SourceLibraryTest(unittest.TestCase):
     def test_changed_coverage_before_first_inference_matches_retained_scope(self):
         self._check_changed_coverage_refresh(analyze_first=False)
 
+    def test_standalone_selection_retains_changed_scope_for_same_post_text(self):
+        from test_processing_usage import ANALYSIS_FIXTURE
+        text = 'Substantive standalone source evidence. ' * 10
+        source = {'title': 'Post', 'publisher': 'Author on X', 'text': text.strip(),
+                  'coverage': 'full', 'resolution': 'standalone_post', 'platform': 'X',
+                  'author': 'Author', 'provenance': 'fetched-social-post'}
+        payloads = []
+
+        def explain(payload):
+            payloads.append(payload)
+            return dict(ANALYSIS_FIXTURE, claims=[])
+
+        self.request('/capture', data={'url': 'https://x.com/author/status/scope'})
+        self.assertEqual(process_next(self.database, lambda _: source, explain), 'proposed')
+        self.request('/items/1/refresh', data={})
+        ambiguous = dict(source, resolution='needs_selection', commentary=text.strip(),
+                         commentary_coverage='truncated', coverage='truncated',
+                         candidates=[{'url': 'https://example.com/a', 'title': 'A'},
+                                     {'url': 'https://example.com/b', 'title': 'B'}])
+        self.assertEqual(process_next(self.database, lambda _: ambiguous, acquire_only=True), 'needs_owner_action')
+        self.stop_server()
+        self.start_server()
+        self.assertEqual(self.request('/items/1/select-source', data={'mode': 'standalone'})[0], 200)
+        self.assertIn('Coverage: truncated', self.request('/items/1')[1])
+        self.assertEqual(process_next(self.database, lambda _: self.fail('Selected text must not refetch'), explain), 'proposed')
+        self.assertEqual([p['coverage'] for p in payloads], ['full', 'truncated'])
+        self.assertEqual([p['source_version'] for p in payloads], [1, 2])
+        self.assertIn('Coverage: full', self.request('/sources/1')[1])
+        self.assertIn('Coverage: truncated', self.request('/sources/2')[1])
+
     def test_browser_states_distinguish_acquisition_from_inference(self):
         import threading
         self.request('/capture', data={'url': 'https://example.com/stages'})
