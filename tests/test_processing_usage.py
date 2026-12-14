@@ -1074,20 +1074,10 @@ class ProcessingUsageAcceptanceTest(unittest.TestCase):
 
         item_page = self.request("/items/1")[1]
         self.assertEqual(item_page.count("Measured usage and local estimates must stay separate."), 1)
-        with connect(self.database) as connection:
-            self.assertEqual(connection.execute("SELECT COUNT(*) FROM analyses").fetchone()[0], 1)
-            self.assertEqual(
-                connection.execute("SELECT COUNT(*) FROM processing_attempts WHERE status = 'running'").fetchone()[0],
-                0,
-            )
-            self.assertEqual(
-                connection.execute("SELECT status FROM jobs WHERE item_id = 1").fetchone()[0],
-                "proposed",
-            )
-            self.assertEqual(
-                connection.execute("SELECT status FROM source_items WHERE id = 1").fetchone()[0],
-                "proposed",
-            )
+        self.assertIn("Status: Analyzed", item_page)
+        self.assertIn("Work: Analyzed", item_page)
+        self.assertEqual(self.request("/analyses/2")[0], 404)
+        self.assertEqual(len(seen_requests), 1)
 
     def test_interrupted_acquisition_keeps_no_inference_while_interrupted_inference_is_unknown(self):
         credentials = self._fixture_credentials()
@@ -1109,8 +1099,8 @@ class ProcessingUsageAcceptanceTest(unittest.TestCase):
         self.start_server()
 
         # Before reclaim (lease expired at +6m): displays interrupted + No inference, NOT unknown model usage.
-        with patch("holocron.activity.datetime") as aclock:
-            aclock.now.return_value = t1
+        with patch("holocron.activity.datetime", wraps=datetime) as aclock, patch("holocron.scheduling.datetime", wraps=datetime) as sclock:
+            aclock.now.return_value = sclock.now.return_value = t1
             status, page_before, _ = self.request("/processing")
             _, detail_before, _ = self.request("/processing/attempts/1")
         self.assertEqual(status, 200)
@@ -1132,12 +1122,14 @@ class ProcessingUsageAcceptanceTest(unittest.TestCase):
         self.stop_server()
         self.start_server()
 
-        with connect(self.database) as connection:
-            acq_row = connection.execute(
-                "SELECT task_type, stage, status, usage_origin, usage_note FROM processing_attempts WHERE id = 1"
-            ).fetchone()
-        self.assertEqual(acq_row[:4], ("source_acquisition", "prepare", "interrupted", "not_applicable"))
-        self.assertNotIn("provider reported usage", acq_row[4].lower())
+        with patch("holocron.activity.datetime", wraps=datetime) as aclock, patch("holocron.scheduling.datetime", wraps=datetime) as sclock:
+            aclock.now.return_value = sclock.now.return_value = t1
+            acq_detail = self.request("/processing/attempts/1")[1]
+        for field in ("<dt>Task type</dt><dd>source_acquisition</dd>",
+                      "<dt>Stage</dt><dd>prepare</dd>", "<dt>Status</dt><dd>interrupted</dd>",
+                      "<dt>Usage provenance</dt><dd>No inference</dd>", "No model inference performed"):
+            self.assertIn(field, acq_detail)
+        self.assertNotIn("provider reported usage", acq_detail.lower())
 
         # Part B: genuine inference interrupted mid-call -> explicitly unknown before & after reclaim.
         def crash_inference(_):
@@ -1158,8 +1150,8 @@ class ProcessingUsageAcceptanceTest(unittest.TestCase):
         self.stop_server()
         self.start_server()
 
-        with patch("holocron.activity.datetime") as aclock:
-            aclock.now.return_value = t2
+        with patch("holocron.activity.datetime", wraps=datetime) as aclock, patch("holocron.scheduling.datetime", wraps=datetime) as sclock:
+            aclock.now.return_value = sclock.now.return_value = t2
             _, page_inf_before, _ = self.request("/processing")
             _, detail_inf_before, _ = self.request("/processing/attempts/3")
         self.assertIn("Unavailable (unknown — interrupted before completion)", page_inf_before)
@@ -1192,21 +1184,20 @@ class ProcessingUsageAcceptanceTest(unittest.TestCase):
         self.stop_server()
         self.start_server()
 
-        with connect(self.database) as connection:
-            rows = connection.execute(
-                "SELECT id, task_type, stage, status, usage_origin FROM processing_attempts ORDER BY id"
-            ).fetchall()
-        self.assertEqual(
-            rows,
-            [
-                (1, "source_acquisition", "prepare", "interrupted", "not_applicable"),
-                (2, "source_acquisition", "prepare", "acquired", "not_applicable"),
-                (3, "source_analysis", "inference", "interrupted", "unavailable"),
-                (4, "source_analysis", "inference", "proposed", "provider_reported"),
-            ],
-        )
-
-        _, page_final, _ = self.request("/processing")
+        with patch("holocron.activity.datetime", wraps=datetime) as aclock, patch("holocron.scheduling.datetime", wraps=datetime) as sclock:
+            aclock.now.return_value = sclock.now.return_value = t2
+            _, page_final, _ = self.request("/processing")
+            details = [self.request(f"/processing/attempts/{n}")[1] for n in range(1, 5)]
+        expected = [
+            ("source_acquisition", "prepare", "interrupted", "No inference"),
+            ("source_acquisition", "prepare", "acquired", "No inference"),
+            ("source_analysis", "inference", "interrupted", "Unavailable (unknown)"),
+            ("source_analysis", "inference", "proposed", "Provider-reported"),
+        ]
+        for detail, (task, stage, status, usage) in zip(details, expected):
+            for field, value in (("Task type", task), ("Stage", stage), ("Status", status), ("Usage provenance", usage)):
+                self.assertIn(f"<dt>{field}</dt><dd>{value}</dd>", detail)
+        self.assertIn("0 running", page_final)
         self.assertIn("<td><strong>source_acquisition</strong></td><td>2</td><td>No inference</td><td>None</td><td>0</td>", page_final)
         self.assertIn(
             "<td><strong>source_analysis</strong></td><td>2</td><td>300 in / 100 out (400 total tokens; 1 measured)</td><td>None</td><td>1</td>",

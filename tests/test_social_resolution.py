@@ -310,14 +310,15 @@ class SocialResolutionTest(unittest.TestCase):
         for forbidden in ("X-COMMENTARY-ALICE", "LI-COMMENTARY-BOB", "NOTE-FROM-X", "NOTE-FROM-LI", "NOTE-DIRECT"):
             self.assertNotIn(forbidden, repr(payloads[0]))
 
-        # Exactly one committed analysis row in SQLite for this source version.
-        with app.connect(self.database) as connection:
-            self.assertEqual(connection.execute("SELECT COUNT(*) FROM analyses").fetchone()[0], 1)
-
         # Restart and verify convergence, attribution, and discoverability.
         self.stop_server()
         self.start_server()
         _, article_doc, _ = self.request(direct_path)
+        self.assertIn('href="/analyses/1"', article_doc)
+        self.assertEqual(self.request("/analyses/2")[0], 404)
+        self.assertIn("0 running", self.request("/processing")[1])
+        self.assertEqual(process_next(self.database, lambda _: self.fail("Completed sources must stay idle"),
+                                      lambda _: self.fail("No duplicate inference after restart")), "idle")
         for expected in (
             "Shared Benchmark Paper",
             "Benchmark Press",
@@ -687,20 +688,21 @@ class SocialResolutionTest(unittest.TestCase):
         # Unapproved host was never even resolved in DNS.
         self.assertNotIn("unapproved.example", [h for h, _ in harness.dns_calls])
 
-        with app.connect(self.database) as connection:
-            self.assertEqual(
-                connection.execute("SELECT COUNT(*) FROM jobs WHERE lease_until IS NOT NULL").fetchone()[0],
-                0,
-            )
+        blocked_paths = [loc.removeprefix(self.base) for loc in (priv_loc, loop_loc, dis_loc, over_loc)]
+        target_path = ok_direct_loc.removeprefix(self.base)
+        self.stop_server()
+        self.start_server()
+        self.assertIn("0 running", self.request("/processing")[1])
+        self.assertEqual(process_next(self.database, lambda _: self.fail("Terminal work must remain idle"),
+                                      lambda _: self.fail("No duplicate inference after restart")), "idle")
 
-        for loc in (priv_loc, loop_loc, dis_loc, over_loc):
-            path = loc.removeprefix(self.base)
+        for path in blocked_paths:
             _, doc, _ = self.request(path)
             self.assertIn("Status: Blocked", doc)
             self.assertIn(f'action="{path}/recover/link"', doc)
             self.assertIn(f'action="{path}/recover/text"', doc)
 
-        _, target_doc, _ = self.request(ok_direct_loc.removeprefix(self.base))
+        _, target_doc, _ = self.request(target_path)
         self.assertIn(short_ok, target_doc)
         self.assertIn("SHORT-NOTE", target_doc)
         self.assertIn("DIRECT-NOTE", target_doc)
@@ -774,13 +776,14 @@ class SocialResolutionTest(unittest.TestCase):
         for forbidden in ("Alice redirect commentary", "Bob redirect commentary", "NOTE-ALICE-TCO", "NOTE-BOB-TCO", "NOTE-GENERAL-ALIAS", "NOTE-DIRECT-CANON"):
             self.assertNotIn(forbidden, repr(payloads[0]))
 
-        with app.connect(self.database) as connection:
-            self.assertEqual(connection.execute("SELECT COUNT(*) FROM analyses").fetchone()[0], 1)
-            self.assertEqual(connection.execute("SELECT COUNT(*) FROM jobs WHERE lease_until IS NOT NULL").fetchone()[0], 0)
-
         self.stop_server()
         self.start_server()
         _, target_doc, _ = self.request(direct_path)
+        self.assertIn('href="/analyses/1"', target_doc)
+        self.assertEqual(self.request("/analyses/2")[0], 404)
+        self.assertIn("0 running", self.request("/processing")[1])
+        self.assertEqual(process_next(self.database, lambda _: self.fail("Completed sources must stay idle"),
+                                      lambda _: self.fail("No duplicate inference after restart")), "idle")
         for expected in (
             "Canonical Redirect Paper",
             "Canonical publisher summary.",
@@ -858,19 +861,20 @@ class SocialResolutionTest(unittest.TestCase):
         self.assertNotIn("LONG-PRIVATE-NOTE", repr(payloads[0]))
         self.assertNotIn("SELECT-LONG-NOTE", repr(payloads[0]))
 
-        with app.connect(self.database) as connection:
-            coverage, retained_len = connection.execute(
-                "SELECT coverage, (SELECT SUM(LENGTH(text)) FROM passages WHERE version_id = v.id) "
-                "FROM source_versions v WHERE v.item_id = 1"
-            ).fetchone()
-        self.assertEqual(coverage, "truncated")
-        self.assertLessEqual(retained_len, 40_000)
-
         self.stop_server()
         self.start_server()
         _, after_doc, _ = self.request(post_path)
         self.assertIn("Coverage: truncated", after_doc)
         self.assertNotIn("Coverage: full", after_doc)
+        # Read the retained evidence through its public reader, including the extraction bound.
+        import html
+        import re
+        retained_doc = self.request("/sources/1")[1]
+        retained = [html.unescape(text) for text in re.findall(r'<p id="passage-\d+">(.*?)</p>', retained_doc, re.S)]
+        self.assertTrue(retained)
+        self.assertLessEqual(sum(map(len, retained)), 40_000)
+        self.assertIn("Substantive post evidence.", retained[0])
+        self.assertIn("Coverage: truncated", retained_doc)
 
         # Verify conservative migration of legacy social_post_contexts lacking commentary_coverage.
         import sqlite3
@@ -903,15 +907,25 @@ class SocialResolutionTest(unittest.TestCase):
                 )
                 conn.execute("UPDATE jobs SET status='needs_owner_action'")
                 conn.commit()
-            # Re-initializing migrates conservatively: 40k -> truncated, shorter unknown -> excerpt (never full).
-            app.initialize(legacy_db)
-            app.select_social_source(legacy_db, id_capped, mode="standalone")
-            app.select_social_source(legacy_db, id_short, mode="standalone")
-            with app.connect(legacy_db) as conn:
-                cov_capped = conn.execute("SELECT coverage FROM source_versions WHERE item_id=?", (id_capped,)).fetchone()[0]
-                cov_short = conn.execute("SELECT coverage FROM source_versions WHERE item_id=?", (id_short,)).fetchone()[0]
-            self.assertEqual(cov_capped, "truncated")
-            self.assertEqual(cov_short, "excerpt")
+            # Restart onto the legacy fixture; observe migration and selection through HTTP.
+            original_db = self.database
+            self.stop_server()
+            self.database = legacy_db
+            self.start_server()
+            try:
+                for item, coverage in ((id_capped, "truncated"), (id_short, "excerpt")):
+                    status, document, _ = self.request(f"/items/{item}/select-source", data={"mode": "standalone"})
+                    self.assertEqual(status, 200)
+                    self.assertIn("Coverage: " + coverage, document)
+                    self.assertNotIn("Coverage: full", document)
+                self.stop_server()
+                self.start_server()
+                for version, coverage in ((1, "truncated"), (2, "excerpt")):
+                    self.assertIn("Coverage: " + coverage, self.request(f"/sources/{version}")[1])
+            finally:
+                self.stop_server()
+                self.database = original_db
+                self.start_server()
 
     def test_long_login_shells_fail_safely_while_real_posts_with_signin_chrome_succeed(self):
         li_shell_url = "https://www.linkedin.com/posts/gated-long-shell"
@@ -1102,7 +1116,8 @@ class SocialResolutionTest(unittest.TestCase):
 
         with self._mock_pages(pages, redirects=redirects), \
              patch.object(worker, "datetime", FixedDateTime), \
-             patch.object(scheduling, "datetime", FixedDateTime):
+             patch.object(scheduling, "datetime", FixedDateTime), \
+             patch("holocron.activity.datetime", FixedDateTime):
             # Outside allowed hours without process-now -> idle.
             self.assertEqual(
                 process_next(self.database, fetcher=fetcher, analyzer=fake_analyzer, app_managed=True),
@@ -1118,32 +1133,28 @@ class SocialResolutionTest(unittest.TestCase):
                 process_next(self.database, fetcher=fetcher, analyzer=fake_analyzer, app_managed=True),
                 "resolved",
             )
-            with app.connect(self.database) as conn:
-                self.assertEqual(conn.execute("SELECT COUNT(*) FROM analysis_admissions").fetchone()[0], 0)
+            self.assertIn("0 analysis admissions in the last rolling 24 hours", self.request("/processing")[1])
 
             # Step 2: post2 hits needs_selection; cap reservation released (0/1), process-now retained.
             self.assertEqual(
                 process_next(self.database, fetcher=fetcher, analyzer=fake_analyzer, app_managed=True),
                 "needs_owner_action",
             )
-            with app.connect(self.database) as conn:
-                self.assertEqual(conn.execute("SELECT COUNT(*) FROM analysis_admissions").fetchone()[0], 0)
+            self.assertIn("0 analysis admissions in the last rolling 24 hours", self.request("/processing")[1])
 
             # Step 3: short1 redirects -> target1; cap reservation released (0/1), process-now propagated.
             self.assertEqual(
                 process_next(self.database, fetcher=fetcher, analyzer=fake_analyzer, app_managed=True),
                 "resolved",
             )
-            with app.connect(self.database) as conn:
-                self.assertEqual(conn.execute("SELECT COUNT(*) FROM analysis_admissions").fetchone()[0], 0)
+            self.assertIn("0 analysis admissions in the last rolling 24 hours", self.request("/processing")[1])
 
             # Step 4: target1 analyzes once outside hours via propagated process-now; consumes 1/1 cap!
             self.assertEqual(
                 process_next(self.database, fetcher=fetcher, analyzer=fake_analyzer, app_managed=True),
                 "proposed",
             )
-            with app.connect(self.database) as conn:
-                self.assertEqual(conn.execute("SELECT COUNT(*) FROM analysis_admissions").fetchone()[0], 1)
+            self.assertIn("1 analysis admissions in the last rolling 24 hours", self.request("/processing")[1])
 
             # Owner selects Choice A on post2 -> propagates process-now, but workload_cap=1 still blocks!
             self.assertEqual(
@@ -1154,6 +1165,24 @@ class SocialResolutionTest(unittest.TestCase):
                 process_next(self.database, fetcher=fetcher, analyzer=fake_analyzer, app_managed=True),
                 "idle",
             )
+            self.stop_server()
+            self.start_server()
+            self.server.credentials = credentials
+            self.assertIn("Workload cap reached", self.request("/processing")[1])
+            self.assertEqual(process_next(self.database, fetcher=fetcher, analyzer=fake_analyzer, app_managed=True), "idle")
+            self.assertIn("0 running", self.request("/processing")[1])
+            # Local attempts remain local after restart; model work has its own inference record.
+            for attempt, status in ((1, "resolved"), (2, "needs_owner_action"), (3, "resolved")):
+                detail = self.request(f"/processing/attempts/{attempt}")[1]
+                for field in ("<dt>Task type</dt><dd>source_acquisition</dd>",
+                              "<dt>Stage</dt><dd>prepare</dd>", f"<dt>Status</dt><dd>{status}</dd>",
+                              "<dt>Billing classification</dt><dd>Local (no inference)</dd>",
+                              "<dt>Usage provenance</dt><dd>No inference</dd>", "No model inference performed"):
+                    self.assertIn(field, detail)
+            detail = self.request("/processing/attempts/4")[1]
+            self.assertIn("<dt>Task type</dt><dd>source_analysis</dd>", detail)
+            self.assertIn("<dt>Stage</dt><dd>inference</dd>", detail)
+            self.assertIn("<dt>Status</dt><dd>proposed</dd>", detail)
 
         self.assertEqual(len(payloads), 1)
         self.assertEqual(payloads[0]["url"], target1)
@@ -1162,20 +1191,6 @@ class SocialResolutionTest(unittest.TestCase):
         self.assertEqual(self.request("/jobs/1/process-now", data={})[0], 400)
         self.assertEqual(self.request("/items/1/refresh", data={})[0], 400)
         self.assertEqual(self.request("/items/1/select-source", data={"url": target1})[0], 400)
-
-        # All local resolution/ambiguity attempts recorded honestly as local_no_inference with zero dangling leases.
-        with app.connect(self.database) as conn:
-            self.assertEqual(conn.execute("SELECT COUNT(*) FROM jobs WHERE lease_until IS NOT NULL").fetchone()[0], 0)
-            local_attempts = conn.execute(
-                "SELECT task_type, billing_mode, usage_origin, status FROM processing_attempts ORDER BY id"
-            ).fetchall()
-        self.assertEqual(local_attempts[:3], [
-            ("source_acquisition", "local_no_inference", "not_applicable", "resolved"),
-            ("source_acquisition", "local_no_inference", "not_applicable", "needs_owner_action"),
-            ("source_acquisition", "local_no_inference", "not_applicable", "resolved"),
-        ])
-        self.assertEqual(local_attempts[3][0], "source_analysis")
-        self.assertEqual(local_attempts[3][3], "proposed")
 
 
 if __name__ == "__main__":
