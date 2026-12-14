@@ -154,6 +154,55 @@ class SourceLibraryTest(unittest.TestCase):
         self.assertIn('Status: Analyzed', document)
         self.assertIn('Work: Analyzed', document)
 
+    def _check_changed_coverage_refresh(self, *, analyze_first):
+        from test_processing_usage import ANALYSIS_FIXTURE, SOURCE_FIXTURE
+        source = dict(SOURCE_FIXTURE, coverage='full')
+        source['text'] += '\n' + 'Retained evidence. ' * 2200
+        source['text'] = source['text'][:40_000]
+        payloads = []
+
+        def explain(payload):
+            payloads.append(payload)
+            return dict(ANALYSIS_FIXTURE, brief_summary='Explanation of ' + payload['coverage'])
+
+        self.request('/capture', data={'url': 'https://example.com/scope'})
+        self.assertEqual(process_next(self.database, lambda _: source, explain,
+                                      acquire_only=not analyze_first),
+                         'proposed' if analyze_first else 'acquired')
+        if analyze_first:
+            self.assertEqual(self.request('/proposals/1/review', data={'decision': 'accept', 'acknowledge': 'yes'})[0], 200)
+            reviewed_page = self.request('/pages/1')[1]
+        self.request('/items/1/refresh', data={})
+        changed = dict(source, coverage='truncated')
+        self.assertEqual(process_next(self.database, lambda _: changed, acquire_only=True), 'acquired')
+        self.stop_server()
+        self.start_server()
+        self.assertIn('Coverage: truncated', self.request('/items/1')[1])
+        self.assertIn('Coverage: full', self.request('/sources/1')[1])
+        self.assertIn('Coverage: truncated', self.request('/sources/2')[1])
+        self.assertEqual(process_next(self.database, lambda _: self.fail('Retained source must not refetch'), explain), 'proposed')
+        self.assertEqual(payloads[-1]['source_version'], 2)
+        self.assertEqual(payloads[-1]['coverage'], 'truncated')
+        self.assertIn('Explanation of truncated', self.request('/items/1')[1])
+        if analyze_first:
+            self.assertIn('Explanation of full', self.request('/analyses/1')[1])
+            self.assertIn('Status: accept', self.request('/proposals/1')[1])
+            self.assertEqual(reviewed_page, self.request('/pages/1')[1])
+        # Equal retained text AND scope continue to reuse the current observation.
+        self.request('/items/1/refresh', data={})
+        self.assertEqual(process_next(self.database, lambda _: changed, explain), 'proposed')
+        self.stop_server()
+        self.start_server()
+        self.assertEqual(process_next(self.database, lambda _: self.fail('Completed job must stay idle'), explain), 'idle')
+        self.assertEqual(len(payloads), 2 if analyze_first else 1)
+        self.assertEqual(self.request('/sources/3')[0], 404)
+
+    def test_changed_coverage_refresh_preserves_old_analysis_and_review(self):
+        self._check_changed_coverage_refresh(analyze_first=True)
+
+    def test_changed_coverage_before_first_inference_matches_retained_scope(self):
+        self._check_changed_coverage_refresh(analyze_first=False)
+
     def test_browser_states_distinguish_acquisition_from_inference(self):
         import threading
         self.request('/capture', data={'url': 'https://example.com/stages'})

@@ -683,10 +683,11 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                         observed_at=now,
                         resolution_state="standalone_post",
                     )
+                coverage = source.get("coverage", "abstract-only" if source.get("extraction_version") == "arxiv-abstract-v1" else "excerpt")
                 latest = connection.execute(
-                    "SELECT id,content_fingerprint FROM source_versions WHERE item_id=? ORDER BY id DESC LIMIT 1",
+                    "SELECT id,content_fingerprint,coverage FROM source_versions WHERE item_id=? ORDER BY id DESC LIMIT 1",
                     (item_id,)).fetchone()
-                if latest and latest[1] == fingerprint:
+                if latest and (latest[1], latest[2]) == (fingerprint, coverage):
                     version_id = latest[0]
                 else:
                     # Content equality deduplicates consecutive observations only. A return
@@ -697,8 +698,7 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                         "VALUES (?,?,?,?,?,?,?,?,?,?)",
                         (item_id, source["title"], source["publisher"], source.get("published_at"), now,
                          revision, source.get("extraction_version", "html-v1"), fingerprint,
-                         source.get("coverage", "abstract-only" if source.get("extraction_version") == "arxiv-abstract-v1" else "excerpt"),
-                         source.get("provenance", "fetched"))).lastrowid
+                         coverage, source.get("provenance", "fetched"))).lastrowid
                 for ordinal, passage in enumerate(passages, 1):
                     connection.execute("INSERT OR IGNORE INTO passages (version_id, ordinal, text) VALUES (?, ?, ?)",
                                        (version_id, ordinal, passage))
