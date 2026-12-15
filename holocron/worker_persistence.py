@@ -1,0 +1,214 @@
+"""Fenced worker state transitions inside explicit caller-owned transactions."""
+
+from dataclasses import dataclass
+
+from . import activity_usage as activity
+from .db import connect
+from .review import propose
+
+
+@dataclass(frozen=True)
+class Attempt:
+    job_id: int
+    item_id: int
+    attempt_id: int
+    claim_token: str
+    provider: str | None
+    model: str
+    billing_mode: str
+
+
+def owns_lease(connection, attempt, now):
+    return connection.execute(
+        "SELECT 1 FROM jobs WHERE id=? AND status='running' AND claim_token=? AND lease_until>?",
+        (attempt.job_id, attempt.claim_token, now.isoformat()),
+    ).fetchone()
+
+
+def commit_analysis(database, attempt, *, version_id, result, passage_count,
+                    requested_depth, created_at, observation, clock):
+    """Commit validated output only while this attempt still owns its lease."""
+    job_id, item_id, attempt_id = attempt.job_id, attempt.item_id, attempt.attempt_id
+    inferred_provider, model, inferred_billing = attempt.provider, attempt.model, attempt.billing_mode
+    now = created_at
+    with connect(database) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        if not owns_lease(connection, attempt, clock()):
+            activity.finish_attempt(
+                connection, attempt_id, status="superseded",
+                outcome="Worker lease expired before commit; stale result discarded.",
+                ended_at=clock(), source_version_id=version_id,
+                provider=inferred_provider, model=model, billing_mode=inferred_billing,
+                observation=observation,
+            )
+            return "superseded"
+        inserted = connection.execute("INSERT OR IGNORE INTO analyses "
+                           "(version_id, brief_summary, detailed_summary, model, prompt_version, created_at, explanation_depth) "
+                           "VALUES (?, ?, ?, ?, 'analysis-v4', ?, ?)",
+                           (version_id, result["brief_summary"], result["detailed_summary"],
+                            model, now, requested_depth)).rowcount
+        analysis_id = connection.execute("SELECT id FROM analyses WHERE version_id = ?", (version_id,)).fetchone()[0]
+        if inserted:
+            for ordinal, takeaway in enumerate(result["takeaways"], 1):
+                connection.execute("INSERT INTO takeaways (analysis_id, ordinal, kind, text) VALUES (?, ?, ?, ?)",
+                                   (analysis_id, ordinal, takeaway["kind"], takeaway["text"]))
+            for claim in result["claims"]:
+                passage_id = claim["passage_id"]
+                connection.execute("INSERT INTO claims (analysis_id, text, passage_ordinal, supported) VALUES (?, ?, ?, ?)",
+                                   (analysis_id, claim["text"], passage_id, 1 <= passage_id <= passage_count))
+        propose(connection, analysis_id, version_id, result)
+        connection.execute("DELETE FROM automatic_failures WHERE job_id=?", (job_id,))
+        connection.execute("UPDATE jobs SET status = 'proposed', refresh_requested = 0, lease_until = NULL, claim_token = NULL, last_error = NULL, retry_at = NULL WHERE id = ?", (job_id,))
+        connection.execute("UPDATE source_items SET status = 'proposed' WHERE id = ?", (item_id,))
+        activity.finish_attempt(
+            connection, attempt_id, status="proposed",
+            outcome="Analysis committed and proposal queued.",
+            ended_at=clock(), source_version_id=version_id,
+            provider=inferred_provider, model=model, billing_mode=inferred_billing,
+            observation=observation,
+        )
+    return "proposed"
+
+
+def record_failure(database, attempt, decision, *, error, stage, version_id,
+                   ended_dt, app_managed, admission_id, clock):
+    """Persist one classified failure without allowing a stale worker to mutate the job."""
+    job_id, item_id, attempt_id = attempt.job_id, attempt.item_id, attempt.attempt_id
+    state, reason, retry_at = decision.state, decision.reason, decision.retry_at
+    source_retry_at = decision.source_retry_at
+    provider_error, pause_reason = decision.provider_error, decision.pause_reason
+    observed_backoff, err_code = decision.observed_backoff, decision.error_code
+    final_task, final_provider = decision.task_type, decision.provider
+    final_model, final_billing, final_obs = decision.model, decision.billing_mode, decision.observation
+    with connect(database) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        if getattr(error, "no_inference", False):
+            if admission_id is not None:
+                connection.execute("DELETE FROM analysis_admissions WHERE id=?", (admission_id,))
+        if not owns_lease(connection, attempt, clock()):
+            activity.finish_attempt(
+                connection, attempt_id, status="superseded", outcome=reason, ended_at=ended_dt,
+                task_type=final_task, stage="authenticate" if getattr(error, "no_inference", False) else stage, source_version_id=version_id,
+                provider=final_provider, model=final_model, billing_mode=final_billing,
+                observation=final_obs, retry_at=retry_at, observed_retry_at=source_retry_at,
+            )
+            return "superseded"
+        if app_managed and stage == "inference" and not provider_error and not getattr(error, "no_inference", False) and state == "retry_at":
+            connection.execute("INSERT INTO automatic_failures(job_id,failures) VALUES (?,1) ON CONFLICT(job_id) DO UPDATE SET failures=failures+1", (job_id,))
+            failures = connection.execute("SELECT failures FROM automatic_failures WHERE job_id=?", (job_id,)).fetchone()[0]
+            if failures >= 3:
+                state, retry_at = "needs_owner_action", None
+                reason = "Automatic retry limit reached (3 failed analysis admissions); capacity unknown. Resolve the provider/source issue, then Retry job."
+            else:
+                reason += f" Automatic retry {failures}/3; next attempt after " + ("observed reset." if observed_backoff else "15 minutes.")
+        if provider_error and (
+            getattr(error, "code", None) in (401, 403)
+            or getattr(error, "authentication_refused", False)
+            or err_code == "subscription_sharing_user_not_eligible"
+        ):
+            connection.execute("INSERT OR REPLACE INTO provider_auth_pause(id,reason) VALUES (1,?)", (pause_reason or reason,))
+        if provider_error or observed_backoff:
+            connection.execute("INSERT OR REPLACE INTO provider_pause (id, reason, retry_at) VALUES (1, ?, ?)",
+                               (pause_reason or reason, observed_backoff or retry_at))
+        connection.execute("UPDATE jobs SET status = ?, lease_until = NULL, claim_token = NULL, "
+                           "last_error = ?, retry_at = ? WHERE id = ?", (state, reason, retry_at, job_id))
+        connection.execute("UPDATE source_items SET status = ? WHERE id = ?", (state, item_id))
+        activity.finish_attempt(
+            connection, attempt_id, status=state, outcome=reason, ended_at=ended_dt,
+            task_type=final_task, stage="authenticate" if getattr(error, "no_inference", False) else stage, source_version_id=version_id,
+            provider=final_provider, model=final_model, billing_mode=final_billing,
+            observation=final_obs, retry_at=retry_at, observed_retry_at=source_retry_at,
+        )
+    return state
+
+
+def finish_acquisition(connection, attempt, vid, *, clock):
+    """Leave retained content readable, preserving any committed analysis."""
+    job_id, item_id, attempt_id = attempt.job_id, attempt.item_id, attempt.attempt_id
+    completed = connection.execute(
+        "SELECT 1 FROM analyses a JOIN proposals p ON p.analysis_id=a.id WHERE a.version_id=?",
+        (vid,),
+    ).fetchone()
+    connection.execute(
+        "UPDATE jobs SET status=?,refresh_requested=0,lease_until=NULL,claim_token=NULL,last_error=NULL WHERE id=?",
+        ("proposed" if completed else "waiting", job_id),
+    )
+    connection.execute(
+        "UPDATE source_items SET status=? WHERE id=?",
+        ("proposed" if completed else "waiting_for_inference", item_id),
+    )
+    if completed:
+        connection.execute("DELETE FROM process_now WHERE job_id = ?", (job_id,))
+    activity.finish_attempt(
+        connection, attempt_id,
+        status="proposed" if completed else "acquired",
+        outcome=(
+            "Unchanged source already analyzed; no inference call made."
+            if completed
+            else "Source acquired; waiting for inference."
+        ),
+        ended_at=clock(), task_type="source_acquisition", stage="prepare",
+        source_version_id=vid, provider=None, model=None, billing_mode="local_no_inference",
+        observation={
+            "usage_origin": "not_applicable",
+            "usage_note": (
+                "Existing committed analysis preserved during acquisition; no inference call made."
+                if completed
+                else "Local source acquisition only; no inference call made."
+            ),
+        },
+    )
+    return "proposed" if completed else "acquired"
+
+
+
+
+def admit_inference(database, attempt, *, version_id, payload, app_managed, clock):
+    """Fence reusable results and reserve an admission immediately before inference."""
+    job_id, item_id, attempt_id = attempt.job_id, attempt.item_id, attempt.attempt_id
+    token = attempt.claim_token
+    inferred_provider, model, inferred_billing = attempt.provider, attempt.model, attempt.billing_mode
+    admission_id = None
+    with connect(database) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        if not owns_lease(connection, attempt, clock()):
+            activity.finish_attempt(
+                connection, attempt_id, status="superseded",
+                outcome="Worker lease expired before inference; work discarded.",
+                ended_at=clock(), task_type="source_acquisition", stage="prepare",
+                source_version_id=version_id, provider=None, model=None, billing_mode="local_no_inference",
+                observation={"usage_origin": "not_applicable", "usage_note": "Superseded before inference."},
+            )
+            return "superseded", None
+        if connection.execute(
+            "SELECT 1 FROM analyses a JOIN proposals p ON p.analysis_id = a.id WHERE a.version_id = ?",
+            (version_id,),
+        ).fetchone():
+            connection.execute(
+                "UPDATE jobs SET status = 'proposed', refresh_requested = 0, lease_until = NULL, "
+                "claim_token = NULL, last_error = NULL, retry_at = NULL WHERE id = ?",
+                (job_id,),
+            )
+            connection.execute("UPDATE source_items SET status = 'proposed' WHERE id = ?", (item_id,))
+            connection.execute("DELETE FROM process_now WHERE job_id = ?", (job_id,))
+            activity.finish_attempt(
+                connection, attempt_id, status="proposed",
+                outcome="Reused existing committed analysis; no inference call made.",
+                ended_at=clock(), task_type="source_acquisition", stage="prepare",
+                source_version_id=version_id, provider=None, model=None, billing_mode="local_no_inference",
+                observation={"usage_origin": "not_applicable", "usage_note": "Existing committed analysis reused; no inference call made."},
+            )
+            return "proposed", None
+        payload['existing_topics'] = [row[0] for row in connection.execute('SELECT topic FROM knowledge_pages ORDER BY topic LIMIT 100')]
+        if app_managed:
+            admission_id = connection.execute(
+                "INSERT INTO analysis_admissions(job_id, admitted_at, claim_token) VALUES (?, ?, ?)",
+                (job_id, clock().isoformat(), token),
+            ).lastrowid
+            connection.execute("DELETE FROM process_now WHERE job_id = ?", (job_id,))
+        connection.execute("UPDATE source_items SET status='analyzing' WHERE id=?", (item_id,))
+        activity.mark_inference_started(
+            connection, attempt_id, source_version_id=version_id,
+            provider=inferred_provider, model=model, billing_mode=inferred_billing,
+        )
+    return None, admission_id
