@@ -70,7 +70,7 @@ class PublicFetchDeadlineTest(unittest.TestCase):
         try:
             with patch.object(pf, 'resolve_public_addresses', return_value=[]), \
                  patch.object(pf, '_connect_pinned', return_value=client), \
-                 (patch.object(ssl, 'create_default_context', return_value=client_context) if tls else contextlib.nullcontext()):
+                 (patch.object(pf, '_SSL_CONTEXT', client_context) if tls else contextlib.nullcontext()):
                 with self.assertRaisesRegex(TimeoutError, 'time budget'):
                     pf.read_public_hop(('https' if tls else 'http') + '://publisher.example/article',
                                        512000, timeout=self.BUDGET)
