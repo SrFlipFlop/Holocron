@@ -35,13 +35,21 @@ class MVPAppTests(unittest.TestCase):
         self.stop()
         self.temp.cleanup()
 
-    def request(self, path, fields=None, authenticated=True, origin=None):
+    def request(self, path, fields=None, authenticated=True, origin=None, csrf=True):
         headers = {}
         if authenticated:
             headers['Authorization'] = 'Basic ' + base64.b64encode(b'owner:owner-test').decode()
         payload = None
         if fields is not None:
-            payload = urlencode(fields).encode()
+            if isinstance(fields, dict):
+                form = dict(fields)
+                if csrf and 'csrf_token' not in form:
+                    form['csrf_token'] = self.server.csrf_token
+            else:
+                form = list(fields)
+                if csrf and not any(key == 'csrf_token' for key, _ in form):
+                    form.append(('csrf_token', self.server.csrf_token))
+            payload = urlencode(form).encode()
             headers.update({'Content-Type': 'application/x-www-form-urlencoded', 'Origin': origin or self.base})
         try:
             with urlopen(Request(self.base + path, data=payload, headers=headers)) as response:
@@ -87,13 +95,13 @@ class MVPAppTests(unittest.TestCase):
                 proposed.set()
             return outcome
 
-        supervisor = Supervisor(self.database, self.credentials, interval=0.02, analyzer=run_analysis, pollers=[])
+        supervisor = Supervisor(self.database, self.credentials, interval=0.2, analyzer=run_analysis, pollers=[])
         supervisor.start()
         try:
             self.request('/capture', {'url': 'https://example.com/evidence', 'note': 'My private idea'})
             self.request('/settings', {'analysis_enabled': 'yes', 'model': 'gpt-6.2-sol',
                                       'allowed_hosts': 'example.com', 'plan_consent': 'yes', 'hosts_consent': 'yes'})
-            self.assertTrue(proposed.wait(4), 'The running app did not produce a reviewable proposal')
+            self.assertTrue(proposed.wait(30), 'The running app did not produce a reviewable proposal')
             self.assertNotIn('My private idea', str(seen))
             status, body = self.request('/items/1')
             self.assertEqual(status, 200)

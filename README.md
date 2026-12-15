@@ -18,7 +18,7 @@ For example, if several sources discuss the same security technique, I want to s
 
 Holocron is a private tool for me. I want to capture something quickly from a browser or phone, then return to an inbox that shows what has been discovered, what is waiting, and what is ready to review. Gathering should continue independently of AI processing: a burst of links can wait in a durable queue and be analysed later when a worker and its model access are available.
 
-The first useful experience is simple: save a source, turn it into a source-backed explanation, review a proposed addition to a knowledge page, and find that page again when it matters. I want to use that experience before adding more sources or interfaces. Browser access comes first; Telegram, Discord, and other ways to capture or receive information may follow if they prove useful.
+The next slice makes ingestion dependable: submit selected sources, return to readable content and explanations, and see exactly what is processing or blocked, with shared usage visibility. Source analysis should be useful without reviewing a knowledge-page proposal. Later slices add richer wiki compilation, MCP consultation, recommendations and learning. See the [agreed direction](docs/grill.md) and [ingestion spec](docs/specs/0002-ingestion-and-source-understanding.md). Browser access comes first; Telegram, Discord, and other ways to capture or receive information may follow if they prove useful.
 
 The longer-term ambition is a second brain that helps me keep up with fast-moving fields and turn what I encounter into things I can remember, check, and act on.
 
@@ -61,7 +61,18 @@ The app listens on loopback. For phone access, use a private HTTPS reverse proxy
 
 Run deterministic checks with `python3 -m unittest discover -s tests -v`. The [verification guide](docs/agents/verification.md) covers browser checks and isolated live trials.
 
-### Discover an approved publisher feed
+### Read and search captured sources
+
+Open a captured item to read its retained content, original link, summaries, typed takeaways and exact supporting passages. Source explanations appear automatically after analysis; reviewing a knowledge-page proposal is a separate publishing action. **Library** searches source titles and retained explanations, including unpublished items, alongside reviewed pages. **Map** and **Topics** provide source membership navigation; membership does not assert a stronger conceptual relationship.
+
+With the app running, approved public HTML hosts are acquired in the background even while model analysis is disabled or paused. Enable analysis in **Settings** after configuring credentials and granting plan usage consent to generate explanations without worker commands. The local host must remain running. Captures, retained content and explanations survive restart.
+
+**Settings → Explanation depth** controls new summaries and takeaways: **Modest** aims for 200–300 detailed-summary words and two-sentence takeaways; **Fuller** (default) aims for 300–500 words and 3–5 takeaways of 2–4 sentences; **Deep** aims for 700–1000 words and expanded takeaways. Brief summaries aim for 60–100 words. These are soft, source-proportionate targets: excerpts, abstracts and thin sources can be shorter, with their scope explicit. Unsupported claims are never added to reach a length. The preference survives restart, applies when a worker claims a job, and does not regenerate existing explanations. Readers show the depth requested for each new analysis; legacy analyses have unknown depth.
+
+
+Coverage is displayed beside content and explanations: full, truncated, abstract-only, excerpt or owner-supplied. HTML transport is bounded to 512,000 bytes (4 MiB for exact arXiv paper HTML routes), and readable extraction to 40,000 characters. Direct arXiv abstract pages retain only their abstract; a partial/abstract explanation is not a complete-paper analysis. Older versions whose full scope was not recorded are conservatively labeled excerpt. Unsupported or oversized material remains saved with recovery instructions.
+
+## Discover an approved publisher feed
 
 Open **Sources** from the private inbox. Register an actual publisher RSS 2.0 or Atom feed URL, its terms URL, a polling interval (15 minutes to seven days), and optional comma-separated relevance keywords. Check the approval box after reviewing the publisher's terms and polling rules. The source retains its owner, public/no-auth access method, validators, last success, cursor and next eligible poll. Only metadata is retained during discovery; feed content is never sent to inference automatically.
 
@@ -87,7 +98,7 @@ On **Sources**, select one official arXiv subject (`cs.AI`, `cs.LG` or `cs.CR`) 
 
 The inbox retains descriptive metadata only. Each explicit arXiv version becomes a separate source item with a stable versioned abstract URL, selected subject provenance, author and announcement/update timestamps. Replayed versions leave the first metadata observation intact; revisions retain earlier items and evidence. Daily feeds cannot recover announcements that disappeared before a missed poll. Unknown or absent version IDs stop the poll without advancing its cursor.
 
-Promote a selected paper to run the existing worker and review its cited knowledge-page proposal. For arXiv, the worker uses the retained abstract as source text and labels it **abstract metadata**; it fetches no PDF and makes no claim to analyse the full paper. This descriptive metadata, including abstracts, is reusable under arXiv's CC0 metadata terms. Claims and summaries must stay within the retained abstract's support. Owner review remains required.
+Promote a selected paper to run the existing worker and review its cited knowledge-page proposal. For arXiv, the worker uses the retained abstract as source text and labels it **abstract metadata**; it fetches no PDF and makes no claim to analyse the full paper. This descriptive metadata, including abstracts, is reusable under arXiv's CC0 metadata terms. Claims and summaries must stay within the retained abstract's support. Owner review remains required to publish a knowledge page; source explanations are readable immediately.
 
 ### Discover Hacker News stories
 

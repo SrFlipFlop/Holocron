@@ -1,6 +1,6 @@
 # Holocron
 
-Holocron turns material encountered across feeds and links into source-backed knowledge that one person can review and reuse.
+Holocron turns selected material into source-backed knowledge that one person can consult, connect, learn and apply.
 
 ## Language
 
@@ -36,3 +36,20 @@ The user's own observation, question, or proposed application, distinct from a p
 
 **Review**:
 A decision by the user to accept, correct, defer, or reject a proposed change to knowledge.
+
+**Source library**:
+The collection of captured source items, their provenance, acquired content and source-specific explanations.
+_Avoid_: Knowledge wiki
+
+**Knowledge wiki**:
+The connected collection of revisable knowledge pages that synthesize subjects across source items.
+_Avoid_: Source library
+
+**Discovery context**:
+The post, feed entry or other encounter through which the owner found a source item, retained separately from the underlying source's claims.
+
+**Relationship**:
+A meaningful connection between subjects or source items, distinguished as topic membership, a source-supported relationship or a suggested connection/application.
+
+**Rating**:
+An assessment of a source item's quality, novelty, interest alignment or practical usefulness, with an overall average and distinguishable generated assessment and owner corrections.

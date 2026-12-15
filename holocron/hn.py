@@ -54,14 +54,15 @@ def item_metadata(connection, item_id):
 
 
 def fetch_json(url):
-    from urllib.request import Request, build_opener
-    from .worker import _NoRedirect
+    from .public_fetch import read_public_bytes
     if not url.startswith(API):
         raise ValueError('Only the official Hacker News API is supported.')
-    with build_opener(_NoRedirect).open(Request(url, headers={'User-Agent': 'Holocron/0.1 (HN metadata discovery)'}), timeout=15) as response:
-        data = response.read(500_001)
-    if len(data) > 500_000:
-        raise ValueError('HN response exceeds metadata limit.')
+    _status, _headers, data = read_public_bytes(
+        url,
+        500_000,
+        user_agent='Holocron/0.1 (HN metadata discovery)',
+        timeout=15,
+    )
     return json.loads(data)
 
 

@@ -4,4 +4,4 @@ This repo has one domain context. Read the root [glossary](../../GLOSSARY.md) be
 
 Before changing a settled architectural decision, read relevant files in `docs/adr/` if that directory exists. Record a new ADR only for a consequential, hard-to-reverse trade-off; `/grill-with-docs` and `/domain-modeling` maintain the glossary and ADRs as decisions crystallize.
 
-For current product scope, read the [vision](../vision.md), [core service design](../system-design.md), and the [first vertical-slice draft](../specs/0001-first-knowledge-slice.md). Research notes under `docs/research/` support specific decisions and are dated.
+For current product scope, read the [vision](../vision.md), [core service design](../system-design.md), and the [current ingestion spec](../specs/0002-ingestion-and-source-understanding.md) (spec #15). The [first vertical slice](../specs/0001-first-knowledge-slice.md) records the earlier implementation. Research notes under `docs/research/` support specific decisions and are dated.

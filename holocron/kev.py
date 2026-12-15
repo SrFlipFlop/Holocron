@@ -103,17 +103,14 @@ def retained_source(connection, item_id):
 
 def fetch_catalog(url, headers):
     # Fixed official endpoint, bounded read, no credentials or redirects.
-    import urllib.request
-    import urllib.error
-    from .worker import _NoRedirect
-    opener = urllib.request.build_opener(_NoRedirect)
-    try:
-        with opener.open(urllib.request.Request(url, headers={'User-Agent': 'Holocron/0.1 (CISA KEV reader)', **headers}), timeout=20) as response:
-            return response.status, response.headers, response.read(10_000_001)
-    except urllib.error.HTTPError as error:
-        if error.code == 304:
-            return 304, error.headers, b''
-        raise
+    from .public_fetch import read_public_bytes
+    return read_public_bytes(
+        url,
+        10_000_000,
+        headers=headers,
+        user_agent='Holocron/0.1 (CISA KEV reader)',
+        allow_not_modified=True,
+    )
 
 
 def poll_next(database, fetcher=fetch_catalog, *, now=None):

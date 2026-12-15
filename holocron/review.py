@@ -22,6 +22,8 @@ CREATE TABLE IF NOT EXISTS review_decisions (
  decision TEXT NOT NULL, topic TEXT NOT NULL, body TEXT NOT NULL,
  findings TEXT NOT NULL, citations TEXT NOT NULL, created_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_page_versions_page_id ON page_versions(page_id, id);
+CREATE INDEX IF NOT EXISTS idx_review_decisions_proposal_id ON review_decisions(proposal_id, id);
 """
 
 
@@ -153,12 +155,14 @@ def render(connection, path):
         return '<h2>Review proposals</h2>' + ''.join(f'<p><a href="/proposals/{pid}">{esc(topic)}</a> · {esc(status)}</p>' for pid, topic, status in rows)
     if len(parts) == 2 and parts[0] == 'sources' and parts[1].isdigit():
         version_id = int(parts[1])
-        row = connection.execute('SELECT v.title,i.original_url,v.item_id FROM source_versions v JOIN source_items i ON i.id=v.item_id WHERE v.id=?', (version_id,)).fetchone()
+        row = connection.execute('SELECT v.title,i.original_url,v.item_id,v.coverage,v.provenance FROM source_versions v JOIN source_items i ON i.id=v.item_id WHERE v.id=?', (version_id,)).fetchone()
         if not row:
             return None
         versions = connection.execute('SELECT id FROM source_versions WHERE item_id=? ORDER BY id', (row[2],)).fetchall()
         passages = connection.execute('SELECT id,text FROM passages WHERE version_id=? ORDER BY ordinal', (version_id,)).fetchall()
-        return (f'<h2>Source version #{version_id}: {esc(row[0])}</h2><p><a href="/items/{row[2]}">Source item, summaries and capture history</a></p><a href="{esc(row[1], quote=True)}">Original source</a><h3>Source versions</h3>' +
+        origin_link = f'<a href="{esc(row[1], quote=True)}">Original source</a>' if row[1].startswith(('http://', 'https://')) else '<p>Origin: Owner-supplied standalone text (no external URL)</p>'
+        origin_prefix = 'Origin: Owner-supplied source text · ' if row[4] == 'owner-supplied' else ''
+        return (f'<h2>Source version #{version_id}: {esc(row[0])}</h2><p><a href="/items/{row[2]}">Source item, summaries and capture history</a></p>{origin_link}<p>{origin_prefix}Coverage: {esc(row[3])}. Evidence and explanations apply only to retained material.</p><h3>Source versions</h3>' +
                 ''.join(f'<a href="/sources/{v[0]}">Version #{v[0]}</a> ' for v in versions) +
                 ''.join(f'<p id="passage-{pid}">{esc(text)}</p>' for pid, text in passages))
     if len(parts) in (2, 4) and parts[0] == 'pages' and parts[1].isdigit():

@@ -190,7 +190,7 @@ class ReviewFlowTest(unittest.TestCase):
         self.assertNotIn('Provider pause', backlog)
         self.assertIn('State: proposed', backlog)
         self.assertIn('Lease: none', backlog)
-        self.assertIn('No pause recorded', backlog)
+        self.assertIn('Pause reason: Completed · Lease: none', backlog)
         item = self.request('/items/1')[1]
         self.assertIn('Versions 1.0–1.4 are affected.', item)
         self.assertNotIn('Worker issue:', item)

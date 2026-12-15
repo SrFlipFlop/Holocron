@@ -51,13 +51,27 @@ def assert_layout_and_controls(page, viewport: dict[str, int], label: str) -> No
         raise AssertionError(
             f"{label}: horizontal overflow ({dims['scrollWidth']} > {dims['innerWidth']})"
         )
-    controls = page.locator("a, button, input, textarea")
+    controls = page.locator("a, button, input, textarea, select")
     count = controls.count()
     for idx in range(count):
         box = controls.nth(idx).bounding_box()
         if box is None or box["width"] <= 0 or box["height"] <= 0:
             continue
         if box["x"] < -1 or box["x"] + box["width"] > viewport["width"] + 1:
+            # Table links may scroll inside a bounded local container. The page
+            # itself and the scroll container must still fit the viewport.
+            contained_scroll = controls.nth(idx).evaluate("""element => {
+                for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+                    const style = getComputedStyle(parent);
+                    if (['auto', 'scroll'].includes(style.overflowX) && parent.scrollWidth > parent.clientWidth) {
+                        const rect = parent.getBoundingClientRect();
+                        return rect.left >= -1 && rect.right <= innerWidth + 1;
+                    }
+                }
+                return false;
+            }""")
+            if contained_scroll:
+                continue
             raise AssertionError(
                 f"{label}: control #{idx} exceeds viewport width ({box} vs {viewport})"
             )
@@ -90,7 +104,7 @@ def run_viewport_flow(browser, viewport_name: str, viewport: dict[str, int], scr
             capture_panel = page.locator('details.capture-panel')
             if capture_panel.count() and capture_panel.get_attribute('open') is None:
                 capture_panel.locator('summary').click()
-            page.fill('input[name="url"]', LONG_URL)
+            page.fill('textarea[name="url"]', LONG_URL)
             page.fill('textarea[name="note"]', "Check after restart")
             page.click('button[type="submit"]')
             page.wait_for_url("**/items/1")
@@ -105,7 +119,7 @@ def run_viewport_flow(browser, viewport_name: str, viewport: dict[str, int], scr
             capture_panel = page.locator('details.capture-panel')
             if capture_panel.count() and capture_panel.get_attribute('open') is None:
                 capture_panel.locator('summary').click()
-            page.fill('input[name="url"]', DUPLICATE_URL)
+            page.fill('textarea[name="url"]', DUPLICATE_URL)
             page.fill('textarea[name="note"]', "Second private context")
             page.click('button[type="submit"]')
             page.wait_for_url("**/items/1")
@@ -189,7 +203,7 @@ def run_viewport_flow(browser, viewport_name: str, viewport: dict[str, int], scr
             capture_panel = page.locator('details.capture-panel')
             if capture_panel.count() and capture_panel.get_attribute('open') is None:
                 capture_panel.locator('summary').click()
-            page.fill('input[name="url"]', SECOND_URL)
+            page.fill('textarea[name="url"]', SECOND_URL)
             page.click('button[type="submit"]')
             page.wait_for_url("**/items/2")
             outcome2 = process_next(

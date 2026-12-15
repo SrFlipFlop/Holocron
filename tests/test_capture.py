@@ -31,7 +31,7 @@ class CaptureFlowTest(unittest.TestCase):
         self.thread.join()
         self.server.server_close()
 
-    def request(self, path, *, data=None, password="test-secret"):
+    def request(self, path, *, data=None, password="test-secret", csrf=True):
         headers = {}
         if password is not None:
             credential = base64.b64encode(f"owner:{password}".encode()).decode()
@@ -39,7 +39,15 @@ class CaptureFlowTest(unittest.TestCase):
         if data is not None:
             headers["Content-Type"] = "application/x-www-form-urlencoded"
             headers["Origin"] = self.base
-            data = urlencode(data).encode()
+            if isinstance(data, dict):
+                payload = dict(data)
+                if csrf and "csrf_token" not in payload:
+                    payload["csrf_token"] = self.server.csrf_token
+            else:
+                payload = list(data)
+                if csrf and not any(key == "csrf_token" for key, _ in payload):
+                    payload.append(("csrf_token", self.server.csrf_token))
+            data = urlencode(payload).encode()
         request = Request(self.base + path, data=data, headers=headers)
         try:
             with urlopen(request) as response:

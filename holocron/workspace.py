@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from . import runtime
+from . import activity, social, source_links
 
 
 def _esc(value):
@@ -14,10 +14,11 @@ def _esc(value):
 def page(title, body, active=''):
     """Wrap server-rendered content in the private Holocron workspace."""
     active = active or {'Knowledge map': '/', 'Source inbox': '/inbox', 'Knowledge library': '/library',
-                        'Work backlog': '/backlog', 'Settings': '/settings'}.get(title, '')
+                        'Work backlog': '/backlog', 'Processing & usage': '/backlog',
+                        'Settings': '/settings'}.get(title, '')
     navigation = [('/', '◇', 'Map'), ('/inbox', '▤', 'Inbox'), ('/review', '⌕', 'Review'),
                   ('/library', '▥', 'Library'), ('/sources', '⌁', 'Sources'),
-                  ('/backlog', '◷', 'Work backlog'), ('/settings', '⚙', 'Settings')]
+                  ('/backlog', '◷', 'Processing & usage'), ('/settings', '⚙', 'Settings')]
     links = ''.join(f'<a href="{path}"{(" aria-current=\"page\"" if active == path else "")}>'
                     f'<span aria-hidden="true">{icon}</span>{label}</a>' for path, icon, label in navigation)
     css = Path(__file__).with_name('workspace.css').read_text(encoding='utf-8')
@@ -36,21 +37,112 @@ def page(title, body, active=''):
 
 
 def _capture(expanded=False):
-    return (f'<details class="capture-panel"{" open" if expanded else ""}><summary>Capture a link</summary>'
-            '<form method="post" action="/capture"><label for="url">Public URL</label>'
-            '<input id="url" name="url" type="url" required maxlength="2048" placeholder="https://publisher.example/article">'
-            '<label for="note">Private note (optional)</label><textarea id="note" name="note" maxlength="4096" rows="2"></textarea>'
-            '<button type="submit">Capture link</button></form></details>')
+    return (f'<details class="capture-panel"{" open" if expanded else ""}><summary>Capture a link or batch</summary>'
+            '<form method="post" action="/capture"><label for="url">Public URL or multiline batch (one URL per line; all valid entries are saved without interest filtering)</label>'
+            '<textarea id="url" name="url" required rows="3" placeholder="https://publisher.example/article&#10;https://arxiv.org/abs/2612.02443v1"></textarea>'
+            '<label for="note">Private note (optional — stored separately and never sent for analysis)</label><textarea id="note" name="note" maxlength="4096" rows="2"></textarea>'
+            '<button type="submit">Capture link(s)</button></form></details>')
+
+
+def _text_capture():
+    return ('<details class="capture-panel text-capture-panel"><summary>Paste source text (standalone post or excerpt)</summary>'
+            '<p class="meta">Pasted source text is retained with owner-supplied provenance and sent to the configured analysis model when analysis runs. '
+            'Private notes stay separate and are never sent for analysis.</p>'
+            '<form method="post" action="/capture/text">'
+            '<label for="text-title">Title or post heading (optional)</label>'
+            '<input id="text-title" name="title" type="text" maxlength="300" placeholder="Standalone post or note title">'
+            '<label for="text-url">Reference URL (optional — leave blank for a standalone post without a link)</label>'
+            '<input id="text-url" name="url" type="url" maxlength="2048" placeholder="https://social.example/post">'
+            '<label for="text-attribution">Author or source attribution (optional — leave blank rather than guessing)</label>'
+            '<input id="text-attribution" name="attribution" type="text" maxlength="200" placeholder="Author name or platform">'
+            '<label for="text-coverage">Coverage of pasted text</label>'
+            '<select id="text-coverage" name="coverage" required>'
+            '<option value="full">full — complete standalone post or source</option>'
+            '<option value="excerpt" selected>excerpt — partial text or selected passages</option>'
+            '<option value="abstract-only">abstract-only — abstract only</option></select>'
+            '<label for="text-source">Source text to retain and analyze (sent to model; separate from private notes)</label>'
+            '<textarea id="text-source" name="source_text" required rows="6" maxlength="40000" placeholder="Paste the source text or standalone post here…"></textarea>'
+            '<label for="text-note">Private note (optional — stored separately and never sent for analysis)</label>'
+            '<textarea id="text-note" name="note" maxlength="4096" rows="2"></textarea>'
+            '<button type="submit">Retain pasted source text for analysis</button></form></details>')
+
+
+def _batch_report(connection, batch_id):
+    row = connection.execute('SELECT id, note, created_at FROM capture_batches WHERE id=?', (batch_id,)).fetchone()
+    if not row:
+        return ''
+    bid, note, created_at = row
+    entries = connection.execute(
+        'SELECT ordinal, submitted_url, outcome, item_id, error FROM capture_batch_entries WHERE batch_id=? ORDER BY ordinal',
+        (bid,),
+    ).fetchall()
+    saved = sum(1 for _, _, o, _, _ in entries if o == 'saved')
+    duplicates = sum(1 for _, _, o, _, _ in entries if o == 'duplicate')
+    invalid = sum(1 for _, _, o, _, _ in entries if o == 'invalid')
+    body = (f'<section class="capture-panel" aria-label="Batch capture summary"><h2>Batch capture summary · Batch #{bid}</h2>'
+            f'<p class="meta">Submitted {_esc(created_at)} · {saved} saved · {duplicates} duplicate · {invalid} invalid</p>')
+    if note:
+        body += f'<p class="personal-note"><span>Batch note</span> {_esc(note)}</p>'
+    body += '<ol>'
+    for _ordinal, submitted_url, outcome, item_id, error in entries:
+        label = {'saved': 'Saved', 'duplicate': 'Duplicate · capture context added', 'invalid': 'Invalid · not saved'}.get(outcome, outcome)
+        if item_id is not None:
+            body += f'<li><strong>{_esc(label)}</strong> · <a href="/items/{item_id}">{_esc(submitted_url)}</a></li>'
+        else:
+            body += (f'<li><strong class="warning">{_esc(label)}</strong> · {_esc(submitted_url)}'
+                     f'<br><span class="warning">{_esc(error)}</span></li>')
+    return body + '</ol></section>'
+
+
+def _recent_batches(connection):
+    rows = connection.execute(
+        'SELECT b.id, b.created_at, '
+        "SUM(CASE WHEN e.outcome='saved' THEN 1 ELSE 0 END), "
+        "SUM(CASE WHEN e.outcome='duplicate' THEN 1 ELSE 0 END), "
+        "SUM(CASE WHEN e.outcome='invalid' THEN 1 ELSE 0 END) "
+        'FROM capture_batches b LEFT JOIN capture_batch_entries e ON e.batch_id=b.id '
+        'GROUP BY b.id ORDER BY b.id DESC LIMIT 5'
+    ).fetchall()
+    if not rows:
+        return ''
+    items = ''.join(
+        f'<li><a href="/inbox?batch={bid}">Batch #{bid}</a> · {_esc(at)} · '
+        f'{saved or 0} saved, {dups or 0} duplicate, {inv or 0} invalid</li>'
+        for bid, at, saved, dups, inv in rows
+    )
+    return f'<details><summary>Recent batch captures ({len(rows)})</summary><ul>{items}</ul></details>'
 
 
 def _items(connection):
     rows = connection.execute(
         'SELECT i.id, COALESCE((SELECT title FROM source_versions WHERE item_id=i.id ORDER BY id DESC LIMIT 1),'
-        '(SELECT title FROM discoveries WHERE item_id=i.id ORDER BY id LIMIT 1),i.original_url),i.status,'
-        'j.status,j.last_error FROM source_items i LEFT JOIN jobs j ON j.item_id=i.id ORDER BY i.id DESC').fetchall()
-    return [dict(id=i, title=t, status=s, job=j, error=e, notes=connection.execute(
-        "SELECT note FROM captures WHERE item_id=? AND note<>'' ORDER BY id", (i,)).fetchall())
-        for i, t, s, j, e in rows]
+        '(SELECT title FROM discoveries WHERE item_id=i.id ORDER BY id LIMIT 1),i.original_url),i.original_url,i.status,'
+        'j.status,j.last_error,j.id FROM source_items i LEFT JOIN jobs j ON j.item_id=i.id ORDER BY i.id DESC').fetchall()
+    result = []
+    for i, t, original_url, s, j, e, jid in rows:
+        resolved = source_links.resolved_target(connection, i)
+        target = resolved[:2] if resolved else None
+        linked_notes = []
+        linked_commentary = []
+        origins = source_links.linked_origins(connection, i)
+        origin_social = social.linked_contexts(connection, [o[0] for o in origins]) if origins else {}
+        for origin_id, _url, _note, _at in origins:
+            linked_notes.extend(connection.execute(
+                "SELECT note FROM captures WHERE item_id=? AND note<>'' ORDER BY id", (origin_id,),
+            ).fetchall())
+            ctx = origin_social.get(origin_id)
+            if ctx and ctx['commentary']:
+                linked_commentary.append(ctx['commentary'])
+        ctx_self = social.get_context(connection, i)
+        result.append(dict(
+            id=i, title=t, original_url=original_url, status=s, job=j, job_id=jid, error=e,
+            resolved_target=target,
+            needs_selection=bool(ctx_self and ctx_self['resolution_state'] == 'needs_selection' and ctx_self['candidates']),
+            notes=connection.execute("SELECT note FROM captures WHERE item_id=? AND note<>'' ORDER BY id", (i,)).fetchall(),
+            linked_notes=linked_notes,
+            linked_commentary=linked_commentary,
+        ))
+    return result
 
 
 def _source_list(items):
@@ -58,15 +150,41 @@ def _source_list(items):
         return '<div class="empty"><h3>No source items yet.</h3><p>Capture a public link or register a source to begin collecting.</p></div>'
     body = '<div class="source-list">'
     for item in items:
+        state = {'preparing': 'Acquiring', 'analyzing': 'Analyzing', 'proposed': 'Analyzed',
+                 'needs_owner_action': 'Blocked', 'retry_at': 'Blocked · waiting to retry',
+                 'resolved': 'Resolved'}.get(
+                     item['status'], item['status'].replace('_', ' ').capitalize())
         work = {'waiting': 'Waiting for analysis', 'waiting_for_inference': 'Waiting for inference',
                 'preparing': 'Preparing retained source', 'running': 'Analysis in progress',
-                'proposed': 'Analysis complete', 'needs_owner_action': 'Owner action needed'}.get(
+                'proposed': 'Analysis complete', 'needs_owner_action': 'Owner action needed',
+                'resolved': 'Linked to direct source'}.get(
                     item['job'], (item['job'] or 'Not queued for analysis').replace('_', ' '))
+        if item['job'] == 'running' and item['status'] in ('preparing', 'analyzing'):
+            work = state
         body += (f'<article class="source-row"><span class="source-glyph" aria-hidden="true">▤</span><div>'
                  f'<h3><a href="/items/{item["id"]}">{_esc(item["title"])}</a></h3>'
-                 f'<p class="meta">{_esc(item["status"].replace('_', ' ').capitalize())} · {_esc(work)}</p>')
+                 f'<p class="meta">{_esc(state)} · {_esc(work)}</p>')
+        if item.get('eligibility'):
+            body += '<p class="meta">' + _esc(item['eligibility']) + '</p>'
         if item['error']:
-            body += f'<p class="warning">Worker issue: {_esc(item["error"])}</p>'
+            issue = activity.redact_text(item['error'])
+            if issue:
+                body += f'<p class="warning">Worker issue: {_esc(issue)}</p>'
+        if item.get('resolved_target'):
+            tid, ttitle = item['resolved_target']
+            body += f'<p class="meta">Resolved to direct source: <a href="/items/{tid}">{_esc(ttitle)}</a></p>'
+        else:
+            blocked = item['status'] in ('needs_owner_action', 'retry_at') or item['job'] in ('needs_owner_action', 'retry_at')
+            unsupported_social = social.is_social_host(item.get('original_url')) and item['status'] != 'proposed'
+            if item.get('needs_selection'):
+                body += (f'<p class="meta">Action needed: '
+                         f'<a href="/items/{item["id"]}#select-source">Choose underlying source link</a> · '
+                         f'<a href="/items/{item["id"]}#recover-link">Add direct source link</a> · '
+                         f'<a href="/items/{item["id"]}#recover-text">Paste source text</a></p>')
+            elif blocked or unsupported_social:
+                body += (f'<p class="meta">Recovery actions: '
+                         f'<a href="/items/{item["id"]}#recover-link">Add direct source link</a> · '
+                         f'<a href="/items/{item["id"]}#recover-text">Paste source text</a></p>')
         body += ''.join(f'<p class="personal-note"><span>Your note</span> {_esc(note)}</p>' for (note,) in item['notes'])
         body += '</div></article>'
     return body + '</div>'
@@ -123,7 +241,7 @@ def _topic_cards(proposals, pages, overview=False):
 
 def _page_cards(pages):
     if not pages:
-        return ('<div class="empty"><h3>Your library starts with a review.</h3>'
+        return ('<div class="empty"><h3>No published knowledge pages yet.</h3>'
                 '<p>Accept or correct a source-backed proposal to create a knowledge page.</p>'
                 '<a href="/review">Review proposals →</a></div>')
     body = '<div class="library-grid">'
@@ -190,39 +308,66 @@ def render(connection, path):
         return 'Topic index', '<p class="eyebrow">CONNECTED BY SUBJECT</p><h1>Topic index</h1>' + _topic_cards(proposals, pages)
     if location.path in ('/library', '/search'):
         query = fields.get('q', [''])[0].strip()
-        selected = []
-        for page_record in pages:
-            # A reviewed owner contribution keeps its source context even when
-            # unsupported claims were cleared. Include every published contribution,
-            # without turning those contextual sources into supporting citations.
-            contributions = connection.execute(
-                'SELECT v.item_id,v.title FROM page_versions pv '
-                'JOIN proposals p ON p.id=pv.proposal_id '
-                'JOIN analyses a ON a.id=p.analysis_id '
-                'JOIN source_versions v ON v.id=a.version_id WHERE pv.page_id=?',
-                (page_record['id'],)).fetchall()
-            evidence_items = {item_id for item_id, _ in contributions}
-            titles = [title for _, title in contributions]
-            for citation in page_record['citations']:
-                source = connection.execute('SELECT item_id,title FROM source_versions WHERE id=?',
-                                            (citation['version'],)).fetchone()
-                if source:
-                    evidence_items.add(source[0])
-                    titles.append(source[1])
-            notes = [note for item in items if item['id'] in evidence_items for (note,) in item['notes']]
-            searchable = [page_record['topic'], page_record['body'], *titles, *notes]
-            if not query or any(query.casefold() in text.casefold() for text in searchable):
-                selected.append(page_record)
+        if not query:
+            selected = list(pages)
+            source_results = list(items)
+        else:
+            query_cf = query.casefold()
+            selected = []
+            for page_record in pages:
+                # A reviewed owner contribution keeps its source context even when
+                # unsupported claims were cleared. Include every published contribution,
+                # without turning those contextual sources into supporting citations.
+                contributions = connection.execute(
+                    'SELECT v.item_id,v.title FROM page_versions pv '
+                    'JOIN proposals p ON p.id=pv.proposal_id '
+                    'JOIN analyses a ON a.id=p.analysis_id '
+                    'JOIN source_versions v ON v.id=a.version_id WHERE pv.page_id=?',
+                    (page_record['id'],)).fetchall()
+                evidence_items = {item_id for item_id, _ in contributions}
+                titles = [title for _, title in contributions]
+                for citation in page_record['citations']:
+                    source = connection.execute('SELECT item_id,title FROM source_versions WHERE id=?',
+                                                (citation['version'],)).fetchone()
+                    if source:
+                        evidence_items.add(source[0])
+                        titles.append(source[1])
+                notes = [note for item in items if item['id'] in evidence_items for (note,) in item['notes']]
+                searchable = [page_record['topic'], page_record['body'], *titles, *notes]
+                if any(query_cf in text.casefold() for text in searchable):
+                    selected.append(page_record)
+            source_results = []
+            for item in items:
+                explanations = connection.execute(
+                    'SELECT v.title,a.brief_summary,a.detailed_summary FROM source_versions v '
+                    'LEFT JOIN analyses a ON a.version_id=v.id WHERE v.item_id=?', (item['id'],)).fetchall()
+                takeaways = connection.execute(
+                    'SELECT t.text FROM takeaways t JOIN analyses a ON a.id=t.analysis_id '
+                    'JOIN source_versions v ON v.id=a.version_id WHERE v.item_id=? '
+                    'UNION ALL SELECT c.text FROM claims c JOIN analyses a ON a.id=c.analysis_id '
+                    'JOIN source_versions v ON v.id=a.version_id WHERE v.item_id=?', (item['id'], item['id'])).fetchall()
+                searchable = ([item['title']] + [text for row in explanations for text in row if text] +
+                              [t[0] for t in takeaways] + [p['topic'] for p in proposals if p['item_id'] == item['id']] +
+                              [note for (note,) in item['notes']] + [note for (note,) in item.get('linked_notes', [])] +
+                              list(item.get('linked_commentary', [])))
+                if any(query_cf in text.casefold() for text in searchable):
+                    source_results.append(item)
         search = ('<form method="get" action="/library" class="library-search">'
-                  '<label for="library-query">Topic, source title, claim, or personal note</label>'
+                  '<label for="library-query">Topic, source title, retained explanation, claim, or personal note</label>'
                   f'<input id="library-query" type="search" name="q" value="{_esc(query)}">'
-                  '<button type="submit">Find pages</button></form>')
+                  '<button type="submit">Search library</button></form>')
         results = (_page_cards(selected) if selected or not query else
                    '<div class="empty"><h3>No matching knowledge pages.</h3>'
                    '<p>No published pages found. Try a topic, source title, or words from a personal note.</p><a href="/library">Show all pages</a></div>')
-        return 'Knowledge library', ('<p class="eyebrow">REVIEWED KNOWLEDGE</p><h1>Your library</h1>'
-                                     '<p class="lead">Knowledge pages you can return to, organized by topic.</p>'
+        results = '<h2>Source library</h2><p>Retained sources and explanations; no page publication required.</p>' + _source_list(source_results) + '<h2>Knowledge pages</h2>' + results
+        return 'Knowledge library', ('<p class="eyebrow">SOURCES AND REVIEWED KNOWLEDGE</p><h1>Your library</h1>'
+                                     '<p class="lead">Sources, retained explanations and reviewed knowledge, organized by topic.</p>'
                                      + search + results)
+    from . import scheduling
+    snapshot = scheduling.load_snapshot(connection)
+    for item in items:
+        if item['job_id'] is not None:
+            item['eligibility'] = scheduling.description(connection, item['job_id'], snapshot=snapshot)
     title = 'Knowledge map' if location.path == '/' else 'Source inbox'
     heading = 'Your knowledge map' if location.path == '/' else 'Your reading queue'
     waiting = connection.execute("SELECT COUNT(*) FROM jobs WHERE status='waiting'").fetchone()[0]
@@ -230,7 +375,13 @@ def render(connection, path):
             '<p class="lead">Capture what matters. Connect it through retained evidence and your review.</p>'
             + _capture(expanded=location.path == '/inbox') + f'<p class="meta">{waiting} waiting {"job" if waiting == 1 else "jobs"} · '
             '<a href="/backlog">View work backlog</a></p>')
-    if not runtime.settings(connection)['analysis_enabled']:
+    if location.path == '/inbox':
+        body += _text_capture()
+        batch_param = fields.get('batch', [''])[0].strip()
+        if batch_param.isdigit():
+            body += _batch_report(connection, int(batch_param))
+        body += _recent_batches(connection)
+    if not snapshot.policy['analysis_enabled']:
         body += ('<p class="warning"><strong>Background analysis is paused.</strong> '
                  'Links and notes are saved. Queued background work will resume when analysis is enabled. '
                  'An active analysis may finish. '

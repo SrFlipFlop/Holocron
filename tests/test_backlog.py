@@ -28,7 +28,8 @@ class BacklogFlowTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn('Worker has not claimed this job', backlog)
         self.assertIn('Attempts: 0', backlog)
-        self.assertIn('Next eligible: now', backlog)
+        self.assertIn('Next eligible: owner action required', backlog)
+        self.assertIn('Background analysis paused in Settings', backlog)
         self.assertIn('action="/jobs/1/priority"', backlog)
         self.request('/jobs/1/priority', data={'priority': '9'})
         self.stop_server()
@@ -41,7 +42,11 @@ class BacklogFlowTest(unittest.TestCase):
         headers = Message()
         headers['Retry-After'] = '60'
         now = datetime(2026, 12, 10, 10, 0, tzinfo=timezone.utc)
-        with patch('holocron.worker.datetime') as clock:
+        class _FixedDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return now
+        with patch('holocron.worker.datetime') as clock, patch('holocron.activity.datetime', _FixedDateTime):
             clock.now.return_value = now
             with self.assertRaises(HTTPError):
                 process_next(self.database, lambda _: SOURCE,
@@ -141,7 +146,10 @@ class BacklogFlowTest(unittest.TestCase):
         self.request('/jobs/1/retry', data={})
         with self.assertRaises(ValueError):
             process_next(self.database, lambda _: (_ for _ in ()).throw(ValueError('Robots disallow source')), lambda _: RESULT)
-        self.assertIn('Needs_Owner_Action', self.request('/items/1')[1])
+        blocked = self.request('/items/1')[1]
+        self.assertIn('Status: Blocked', blocked)
+        self.assertIn('Robots disallow source', blocked)
+        self.assertIn('action="/jobs/1/retry"', blocked)
         self.request('/jobs/1/retry', data={})
         self.assertEqual(process_next(self.database, lambda _: SOURCE, lambda _: RESULT), 'proposed')
 
