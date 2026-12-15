@@ -157,13 +157,21 @@ def _source_list(items):
         else:
             blocked = item['status'] in ('needs_owner_action', 'retry_at') or item['job'] in ('needs_owner_action', 'retry_at')
             unsupported_social = social.is_social_host(item.get('original_url')) and item['status'] != 'proposed'
+            has_draft = bool(item.get('has_recovery_draft'))
+            guide_link = (
+                f'<a href="/items/{item["id"]}/recover">Continue recovery draft</a>'
+                if has_draft
+                else f'<a href="/items/{item["id"]}/recover">Guided recovery</a>'
+            )
             if item.get('needs_selection'):
                 body += (f'<p class="meta">Action needed: '
                          f'<a href="/items/{item["id"]}#select-source">Choose underlying source link</a> · '
+                         f'{guide_link} · '
                          f'<a href="/items/{item["id"]}#recover-link">Add direct source link</a> · '
                          f'<a href="/items/{item["id"]}#recover-text">Paste source text</a></p>')
-            elif blocked or unsupported_social:
+            elif has_draft or blocked or unsupported_social:
                 body += (f'<p class="meta">Recovery actions: '
+                         f'{guide_link} · '
                          f'<a href="/items/{item["id"]}#recover-link">Add direct source link</a> · '
                          f'<a href="/items/{item["id"]}#recover-text">Paste source text</a></p>')
         body += ''.join(f'<p class="personal-note"><span>Your note</span> {_esc(note)}</p>' for (note,) in item['notes'])

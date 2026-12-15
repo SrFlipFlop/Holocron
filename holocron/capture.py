@@ -123,6 +123,7 @@ def recover_direct_link(database, origin_item_id, target_url, note=""):
             "UPDATE social_post_contexts SET resolution_state = 'resolved_link', candidates_json = '[]' WHERE item_id = ?",
             (origin_item_id,),
         )
+        connection.execute("DELETE FROM recovery_drafts WHERE item_id = ?", (origin_item_id,))
     return target_item_id
 
 
@@ -209,6 +210,7 @@ def select_social_source(database, item_id, *, selected_url="", mode="link", not
                 (item_id, new_job_status, now, new_job_status),
             )
             connection.execute("UPDATE source_items SET status = ? WHERE id = ?", (new_item_status, item_id))
+            connection.execute("DELETE FROM recovery_drafts WHERE item_id = ?", (item_id,))
             return item_id
 
         chosen = canonical_url(selected_url)
@@ -233,6 +235,7 @@ def select_social_source(database, item_id, *, selected_url="", mode="link", not
             "WHERE item_id = ?",
             (item_id,),
         )
+        connection.execute("DELETE FROM recovery_drafts WHERE item_id = ?", (item_id,))
         return target_id
 
 
@@ -379,6 +382,7 @@ def supply_source_text(
             "WHERE item_id = ? AND resolution_state = 'needs_selection'",
             (item_id,),
         )
+        connection.execute("DELETE FROM recovery_drafts WHERE item_id = ?", (item_id,))
     return item_id
 
 

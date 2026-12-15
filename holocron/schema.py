@@ -94,6 +94,16 @@ CREATE TABLE IF NOT EXISTS source_associations (
     created_at TEXT NOT NULL,
     UNIQUE(origin_item_id, target_item_id)
 );
+CREATE TABLE IF NOT EXISTS recovery_drafts (
+    item_id INTEGER PRIMARY KEY REFERENCES source_items(id),
+    target_url TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
+    attribution TEXT NOT NULL DEFAULT '',
+    coverage TEXT NOT NULL DEFAULT 'excerpt',
+    source_text TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_captures_item_provenance ON captures(item_id, provenance);
 CREATE INDEX IF NOT EXISTS idx_source_associations_target_relation ON source_associations(target_item_id, relation);
 CREATE INDEX IF NOT EXISTS idx_capture_batch_entries_batch_ordinal ON capture_batch_entries(batch_id, ordinal);

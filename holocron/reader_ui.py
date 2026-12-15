@@ -4,7 +4,7 @@ import html
 import json
 from urllib.parse import urlsplit
 
-from . import activity, explanation_depth, discovery, kev, review, social, source_links, scheduling
+from . import activity, explanation_depth, discovery, kev, recovery, review, social, source_links, scheduling
 from .redaction import redact_text
 
 CSS = '''<style>
@@ -140,6 +140,7 @@ def _reader(connection, item_id, analysis_id=None):
             '<h2>Choose underlying source</h2>'
             '<p>Multiple plausible source links were found in this post. Choose one to acquire and analyze; '
             'Holocron does not automatically crawl every linked page.</p>'
+            f'<p><a href="/items/{item_id}/recover">Open guided recovery (link from comments or paste text) →</a></p>'
             f'<form method="post" action="/items/{item_id}/select-source">'
             f'{options_html}'
             '<label for="select-source-note">Private note (optional — never sent for analysis)</label>'
@@ -155,9 +156,43 @@ def _reader(connection, item_id, analysis_id=None):
         )
     job = connection.execute('SELECT status,last_error,id,retry_at FROM jobs WHERE item_id=?', (item_id,)).fetchone()
     if analysis_id is None and not resolved_target:
+        failure = recovery.explain_acquisition_failure(
+            connection,
+            item_id,
+            item_row=(item[0], item[1]),
+            job_row=(job[0], job[1], job[3]) if job else None,
+        )
+        draft = recovery.get_draft(connection, item_id)
         blocked = item[1] in ('needs_owner_action', 'retry_at') or bool(job and job[0] in ('needs_owner_action', 'retry_at'))
         unsupported = social.is_social_host(item[0])
-        prominent = (blocked or (unsupported and not aid and latest_provenance not in ('owner-supplied', 'fetched-social-post')))
+        prominent = (
+            bool(draft)
+            or bool(failure and failure['is_acquisition_failure'])
+            or blocked
+            or (unsupported and not aid and latest_provenance not in ('owner-supplied', 'fetched-social-post'))
+        )
+        guide_cta_label = 'Continue guided recovery draft →' if draft else 'Open guided recovery →'
+        guide_summary = ''
+        if failure and failure['is_acquisition_failure']:
+            guide_summary = (
+                f'<p><strong>Failed stage:</strong> {esc(failure["stage"])} · '
+                f'<strong>Reason:</strong> {esc(failure["category"])}. {esc(failure["action_summary"])}</p>'
+            )
+        elif draft:
+            guide_summary = (
+                f'<p><strong>Unfinished recovery draft saved locally</strong> ({esc(draft["updated_at"])}). '
+                'Continue editing, review, or discard without queuing work until you confirm.</p>'
+            )
+        else:
+            guide_summary = (
+                '<p>Use guided recovery to open the original page in your browser, save an automatic local draft '
+                'with a chosen URL and/or pasted text, and review everything before queuing analysis.</p>'
+            )
+        guide_box = (
+            f'<section id="guided-recovery"><h3>Guided manual recovery</h3>'
+            f'{guide_summary}'
+            f'<p><a href="/items/{item_id}/recover"><strong>{guide_cta_label}</strong></a></p></section>'
+        )
         link_form = (
             f'<section id="recover-link"><h3>Link a direct source URL</h3>'
             f'<p>Attach the direct public article or paper URL while retaining this original capture and your notes.</p>'
@@ -188,11 +223,11 @@ def _reader(connection, item_id, analysis_id=None):
             '<textarea id="recover-text-note" name="note" maxlength="4096" rows="2"></textarea>'
             '<button type="submit">Retain pasted source text for analysis</button></form></section>'
         )
-        recovery_forms = link_form + text_form
+        recovery_forms = guide_box + link_form + text_form
         if prominent:
             body += f'<section class="hr-notice" aria-label="Recovery actions"><h2>Unblock this capture</h2>{recovery_forms}</section>'
         elif not aid or latest_provenance == 'owner-supplied':
-            body += f'<details class="hr-history"><summary>Recovery actions: link direct source or paste source text</summary>{recovery_forms}</details>'
+            body += f'<details class="hr-history"><summary>Recovery actions: guided recovery, direct source link, or pasted text</summary>{recovery_forms}</details>'
     # Capture notes belong to the item; historical analyses intentionally retain their own source context.
     if analysis_id is None:
         body += '<section class="hr-note"><h2>Personal notes · yours</h2>'
