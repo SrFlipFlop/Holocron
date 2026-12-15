@@ -2,6 +2,7 @@
 
 import codecs
 import contextlib
+from enum import Enum
 import http.client
 import ipaddress
 import json
@@ -33,6 +34,11 @@ _DNS_ENV_KEYS = ("PATH", "SYSTEMROOT", "WINDIR", "RES_OPTIONS", "HOSTALIASES", "
 _REAL_SOCKET_CLASS = socket.socket
 
 _BUDGET_LOCAL = threading.local()
+
+
+class FetchStage(Enum):
+    ROBOTS = "robots"
+    ARTICLE = "document"
 
 
 def _monotonic():
@@ -496,6 +502,16 @@ def default_max_bytes_for_url(url):
     return GENERIC_MAX_BYTES
 
 
+@contextlib.contextmanager
+def _resource_stage(stage):
+    """Keep the failing resource without changing transport exception semantics."""
+    try:
+        yield
+    except Exception as exc:
+        exc.public_fetch_stage = stage
+        raise
+
+
 def fetch_public_document(
     url,
     *,
@@ -552,6 +568,13 @@ def fetch_public_document(
                 next_robots = canonical_url(redir.location)
                 _reject_https_downgrade(robots_parts.scheme.lower(), next_robots)
                 current_robots = next_robots
+            except urllib.error.HTTPError as exc:
+                if exc.code not in (404, 410):
+                    raise
+                # Only a validated missing robots resource means no published rules.
+                # Cache under the original authority, never the redirect destination.
+                body = "User-agent: *\nAllow: /\n"
+                break
         parser = RobotFileParser()
         parser.parse(body.splitlines())
         robots_cache[key] = parser
@@ -569,12 +592,14 @@ def fetch_public_document(
             parts = urlsplit(current)
             _resolve_allowed_port(parts, allowed_ports)
             _require_allowed_host(parts.hostname, allowed, managed)
-            robots = _load_robots(parts.scheme, parts.netloc)
-            if not robots.can_fetch("Holocron", current):
-                raise ValueError("Publisher robots rules disallow this URL.")
+            with _resource_stage(FetchStage.ROBOTS):
+                robots = _load_robots(parts.scheme, parts.netloc)
+                if not robots.can_fetch("Holocron", current):
+                    raise ValueError("Publisher robots rules disallow this URL.")
             limit = max_bytes_for_url(current)
             try:
-                raw = reader(current, limit, html_only=html_only)
+                with _resource_stage(FetchStage.ARTICLE):
+                    raw = reader(current, limit, html_only=html_only)
                 return {
                     "url": url,
                     "final_url": current,
@@ -582,9 +607,10 @@ def fetch_public_document(
                     "hops": hops,
                 }
             except HopRedirect as redir:
-                hops += 1
-                if hops > max_redirects:
-                    raise ValueError("Source exceeded the maximum redirect limit.") from None
-                next_url = canonical_url(redir.location)
-                _reject_https_downgrade(parts.scheme.lower(), next_url)
+                with _resource_stage(FetchStage.ARTICLE):
+                    hops += 1
+                    if hops > max_redirects:
+                        raise ValueError("Source exceeded the maximum redirect limit.") from None
+                    next_url = canonical_url(redir.location)
+                    _reject_https_downgrade(parts.scheme.lower(), next_url)
                 current = next_url

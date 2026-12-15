@@ -6,6 +6,27 @@ import re
 import sqlite3
 
 _REAL_DATETIME = datetime
+_UTC_MAX = _REAL_DATETIME.max.replace(tzinfo=timezone.utc)
+_UTC_MIN = _REAL_DATETIME.min.replace(tzinfo=timezone.utc)
+
+
+def _to_utc(instant):
+    try:
+        return instant.astimezone(timezone.utc)
+    except OverflowError:
+        return _UTC_MAX if instant.year >= 5000 else _UTC_MIN
+
+
+def _parse_utc(value):
+    instant = datetime.fromisoformat(value) if isinstance(value, str) else value
+    return _to_utc(instant)
+
+
+def _safe_add(instant, delta):
+    try:
+        return instant + delta
+    except OverflowError:
+        return _UTC_MAX if delta >= timedelta(0) else _UTC_MIN
 
 COLUMNS = {'timezone': "TEXT NOT NULL DEFAULT 'UTC'", 'hours_start': "TEXT NOT NULL DEFAULT '00:00'",
            'hours_end': "TEXT NOT NULL DEFAULT '00:00'", 'workload_cap': 'INTEGER'}
@@ -97,6 +118,7 @@ def validate(fields, current):
 def active_pauses(connection, now=None):
     """Return {'auth_pause': str | None, 'provider_pause': (reason, retry_at) | None}."""
     now = now or datetime.now(timezone.utc)
+    now_utc = _to_utc(now)
     auth_pause = None
     try:
         row = connection.execute('SELECT reason FROM provider_auth_pause WHERE id=1').fetchone()
@@ -107,7 +129,7 @@ def active_pauses(connection, now=None):
     provider_pause = None
     try:
         row = connection.execute('SELECT reason, retry_at FROM provider_pause WHERE id=1').fetchone()
-        if row and (row[1] is None or datetime.fromisoformat(row[1]) > now):
+        if row and (row[1] is None or _parse_utc(row[1]) > now_utc):
             provider_pause = (row[0], row[1])
     except sqlite3.OperationalError:
         provider_pause = None
@@ -119,14 +141,22 @@ def format_time(value, policy, *, tz=None):
         return 'owner action required'
     instant = datetime.fromisoformat(value) if isinstance(value, str) else value
     tz = tz or ZoneInfo(policy['timezone'])
-    return instant.astimezone(tz).strftime('%Y-%m-%d %H:%M %z') + ' ' + policy['timezone']
+    try:
+        return instant.astimezone(tz).strftime('%Y-%m-%d %H:%M %z') + ' ' + policy['timezone']
+    except OverflowError:
+        return _to_utc(instant).strftime('%Y-%m-%d %H:%M %z') + ' UTC'
 
 
 def allowed(now, policy, *, tz=None):
-    tz = tz or ZoneInfo(policy['timezone'])
-    wall = now.astimezone(tz).strftime('%H:%M')
     start, end = policy['hours_start'], policy['hours_end']
-    return start == end or (start <= wall < end if start < end else wall >= start or wall < end)
+    if start == end:
+        return True
+    tz = tz or ZoneInfo(policy['timezone'])
+    try:
+        wall = now.astimezone(tz).strftime('%H:%M')
+    except OverflowError:
+        wall = _to_utc(now).strftime('%H:%M')
+    return start <= wall < end if start < end else wall >= start or wall < end
 
 
 def _find_transition_minute(lo_utc, hi_utc, tz):
@@ -145,27 +175,48 @@ def _find_transition_minute(lo_utc, hi_utc, tz):
 def next_window(now, policy, *, tz=None):
     # O(1) civil-date arithmetic: skips DST spring-forward gaps and checks both fall-back folds.
     tz = tz or ZoneInfo(policy['timezone'])
-    cursor = now.astimezone(timezone.utc).replace(second=0, microsecond=0) + timedelta(minutes=1)
+    now_utc = _to_utc(now)
+    try:
+        cursor = now_utc.replace(second=0, microsecond=0) + timedelta(minutes=1)
+    except OverflowError:
+        return now_utc
     if policy['hours_start'] == policy['hours_end'] or allowed(cursor, policy, tz=tz):
         return cursor
-    limit = cursor + timedelta(days=3)
+    clamped = False
+    try:
+        limit = cursor + timedelta(days=3)
+    except OverflowError:
+        limit = _UTC_MAX
+        clamped = True
     sh, sm = map(int, policy['hours_start'].split(':'))
     eh, em = map(int, policy['hours_end'].split(':'))
-    base_date = cursor.astimezone(tz).date()
+    try:
+        base_date = cursor.astimezone(tz).date()
+    except OverflowError:
+        base_date = cursor.date()
     candidates = []
     for delta_days in range(-1, 5):
-        day = base_date + timedelta(days=delta_days)
-        u0 = _REAL_DATETIME(day.year, day.month, day.day, sh, sm, tzinfo=tz, fold=0).astimezone(timezone.utc)
-        u1 = _REAL_DATETIME(day.year, day.month, day.day, sh, sm, tzinfo=tz, fold=1).astimezone(timezone.utc)
-        candidates.append(u0)
-        if u1 != u0:
-            candidates.append(u1)
-            if u0 > u1:
-                candidates.append(_find_transition_minute(u1, u0, tz))
-        e0 = _REAL_DATETIME(day.year, day.month, day.day, eh, em, tzinfo=tz, fold=0).astimezone(timezone.utc)
-        e1 = _REAL_DATETIME(day.year, day.month, day.day, eh, em, tzinfo=tz, fold=1).astimezone(timezone.utc)
-        if e0 < e1:
-            candidates.append(_find_transition_minute(e0, e1, tz))
+        try:
+            day = base_date + timedelta(days=delta_days)
+        except OverflowError:
+            continue
+        try:
+            u0 = _REAL_DATETIME(day.year, day.month, day.day, sh, sm, tzinfo=tz, fold=0).astimezone(timezone.utc)
+            u1 = _REAL_DATETIME(day.year, day.month, day.day, sh, sm, tzinfo=tz, fold=1).astimezone(timezone.utc)
+            candidates.append(u0)
+            if u1 != u0:
+                candidates.append(u1)
+                if u0 > u1:
+                    candidates.append(_find_transition_minute(u1, u0, tz))
+        except OverflowError:
+            pass
+        try:
+            e0 = _REAL_DATETIME(day.year, day.month, day.day, eh, em, tzinfo=tz, fold=0).astimezone(timezone.utc)
+            e1 = _REAL_DATETIME(day.year, day.month, day.day, eh, em, tzinfo=tz, fold=1).astimezone(timezone.utc)
+            if e0 < e1:
+                candidates.append(_find_transition_minute(e0, e1, tz))
+        except OverflowError:
+            pass
     best = None
     for cand in candidates:
         if cursor <= cand < limit and allowed(cand, policy, tz=tz):
@@ -173,6 +224,8 @@ def next_window(now, policy, *, tz=None):
                 best = cand
     if best is not None:
         return best
+    if clamped:
+        return cursor
     raise ValueError('No allowed processing time within three days.')
 
 
@@ -200,6 +253,7 @@ def load_snapshot(connection, now=None):
     """Load shared scheduling state once for batch eligibility checks."""
     from .runtime import settings
     now = now or datetime.now(timezone.utc)
+    now_utc = _to_utc(now)
     now_iso = now.isoformat()
     policy = settings(connection)
     tz = ZoneInfo(policy['timezone'])
@@ -211,13 +265,14 @@ def load_snapshot(connection, now=None):
     cap = policy['workload_cap']
     cap_reset = None
     if cap:
+        window_start = _safe_add(now_utc, -timedelta(hours=24)).isoformat()
         boundary = connection.execute(
             'SELECT admitted_at FROM analysis_admissions WHERE admitted_at > ? '
             'ORDER BY admitted_at DESC LIMIT 1 OFFSET ?',
-            ((now - timedelta(hours=24)).isoformat(), cap - 1),
+            (window_start, cap - 1),
         ).fetchone()
         if boundary:
-            cap_reset = datetime.fromisoformat(boundary[0]) + timedelta(hours=24)
+            cap_reset = _safe_add(_parse_utc(boundary[0]), timedelta(hours=24))
     process_now_ids = frozenset(
         row[0] for row in connection.execute('SELECT job_id FROM process_now').fetchall()
     )
@@ -242,6 +297,7 @@ def eligibility(connection, job_id, now=None, *, snapshot=None, job_row=None, re
     if snapshot is None:
         snapshot = load_snapshot(connection, now)
     now = snapshot.now
+    now_utc = _to_utc(now)
     policy = snapshot.policy
     tz = snapshot.tz
     if job_row is None:
@@ -256,7 +312,7 @@ def eligibility(connection, job_id, now=None, *, snapshot=None, job_row=None, re
         return False, 'Completed', None
     if status == 'resolved' or (source_links.is_resolved(connection, item_id) if resolved is None else resolved):
         return False, 'Linked to direct source; no further work on this capture', None
-    if status == 'running' and lease and datetime.fromisoformat(lease) > now:
+    if status == 'running' and lease and _parse_utc(lease) > now_utc:
         return False, 'Running; an active call may finish after pause', lease
     if not policy['analysis_enabled']:
         reason = 'Background analysis paused in Settings; enable analysis to resume'
@@ -268,17 +324,17 @@ def eligibility(connection, job_id, now=None, *, snapshot=None, job_row=None, re
     def next_eligible(at):
         if not at:
             return None
-        instant = datetime.fromisoformat(at) if isinstance(at, str) else at
-        candidates = [now, instant]
+        instant = _parse_utc(at)
+        candidates = [now_utc, instant]
         if cap_reset:
-            candidates.append(cap_reset)
+            candidates.append(_to_utc(cap_reset))
         if retry:
-            candidates.append(datetime.fromisoformat(retry))
+            candidates.append(_parse_utc(retry))
         if pause and pause[1]:
-            candidates.append(datetime.fromisoformat(pause[1]))
+            candidates.append(_parse_utc(pause[1]))
         instant = max(candidates)
         if not selected:
-            if instant == now:
+            if instant == now_utc:
                 if not snapshot.allowed_now:
                     instant = snapshot.next_window_from_now()
             elif not allowed(instant, policy, tz=tz):
@@ -293,10 +349,10 @@ def eligibility(connection, job_id, now=None, *, snapshot=None, job_row=None, re
         return False, 'Owner action required: ' + diagnostic + ' Then Retry job; any observed provider reset still applies.', None
     if pause:
         return False, 'Provider pause: ' + pause[0], next_eligible(pause[1])
-    if retry and datetime.fromisoformat(retry) > now:
+    if retry and _parse_utc(retry) > now_utc:
         return False, 'Retry backoff; capacity unknown unless reported by provider', next_eligible(retry)
     if snapshot.active_lease:
-        return False, 'Another job has an active lease; sequential processing', next_eligible(datetime.fromisoformat(snapshot.active_lease))
+        return False, 'Another job has an active lease; sequential processing', next_eligible(_parse_utc(snapshot.active_lease))
     if cap_reset:
         return False, 'Workload cap reached (analysis admissions per rolling 24 hours)', next_eligible(cap_reset)
     if not selected and not snapshot.allowed_now:
