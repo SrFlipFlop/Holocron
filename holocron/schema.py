@@ -1,0 +1,383 @@
+"""SQLite schema and upgrade composition; no dependency on workers or HTTP views."""
+import sqlite3
+
+CORE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS provider_pause (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    reason TEXT NOT NULL,
+    retry_at TEXT
+);
+CREATE TABLE IF NOT EXISTS source_items (
+    id INTEGER PRIMARY KEY,
+    canonical_url TEXT NOT NULL UNIQUE,
+    original_url TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'captured',
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS captures (
+    id INTEGER PRIMARY KEY,
+    item_id INTEGER NOT NULL REFERENCES source_items(id),
+    original_url TEXT NOT NULL,
+    note TEXT NOT NULL,
+    provenance TEXT NOT NULL DEFAULT 'manual capture',
+    captured_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS jobs (
+    id INTEGER PRIMARY KEY,
+    item_id INTEGER NOT NULL UNIQUE REFERENCES source_items(id),
+    status TEXT NOT NULL DEFAULT 'waiting',
+    created_at TEXT NOT NULL,
+    lease_until TEXT,
+    last_error TEXT
+);
+CREATE TABLE IF NOT EXISTS source_versions (
+    id INTEGER PRIMARY KEY,
+    item_id INTEGER NOT NULL REFERENCES source_items(id),
+    title TEXT NOT NULL,
+    publisher TEXT NOT NULL,
+    published_at TEXT,
+    observed_at TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    extraction_version TEXT NOT NULL,
+    UNIQUE(item_id, fingerprint)
+);
+CREATE TABLE IF NOT EXISTS passages (
+    id INTEGER PRIMARY KEY,
+    version_id INTEGER NOT NULL REFERENCES source_versions(id),
+    ordinal INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    UNIQUE(version_id, ordinal)
+);
+CREATE TABLE IF NOT EXISTS analyses (
+    id INTEGER PRIMARY KEY,
+    version_id INTEGER NOT NULL UNIQUE REFERENCES source_versions(id),
+    brief_summary TEXT NOT NULL,
+    detailed_summary TEXT NOT NULL,
+    model TEXT NOT NULL,
+    prompt_version TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS takeaways (
+    id INTEGER PRIMARY KEY,
+    analysis_id INTEGER NOT NULL REFERENCES analyses(id),
+    ordinal INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    text TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS claims (
+    id INTEGER PRIMARY KEY,
+    analysis_id INTEGER NOT NULL REFERENCES analyses(id),
+    text TEXT NOT NULL,
+    passage_ordinal INTEGER NOT NULL,
+    supported INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS capture_batches (
+    id INTEGER PRIMARY KEY,
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS capture_batch_entries (
+    id INTEGER PRIMARY KEY,
+    batch_id INTEGER NOT NULL REFERENCES capture_batches(id),
+    ordinal INTEGER NOT NULL,
+    submitted_url TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    item_id INTEGER REFERENCES source_items(id),
+    error TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS source_associations (
+    id INTEGER PRIMARY KEY,
+    origin_item_id INTEGER NOT NULL REFERENCES source_items(id),
+    target_item_id INTEGER NOT NULL REFERENCES source_items(id),
+    relation TEXT NOT NULL DEFAULT 'direct_source_recovery',
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    UNIQUE(origin_item_id, target_item_id)
+);
+CREATE INDEX IF NOT EXISTS idx_captures_item_provenance ON captures(item_id, provenance);
+CREATE INDEX IF NOT EXISTS idx_source_associations_target_relation ON source_associations(target_item_id, relation);
+CREATE INDEX IF NOT EXISTS idx_capture_batch_entries_batch_ordinal ON capture_batch_entries(batch_id, ordinal);
+CREATE INDEX IF NOT EXISTS idx_takeaways_analysis_ordinal ON takeaways(analysis_id, ordinal);
+CREATE INDEX IF NOT EXISTS idx_claims_analysis_id ON claims(analysis_id);
+"""
+
+RUNTIME_TABLE = """
+CREATE TABLE IF NOT EXISTS runtime_settings (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    analysis_enabled INTEGER NOT NULL DEFAULT 0,
+    discovery_enabled INTEGER NOT NULL DEFAULT 0,
+    model TEXT NOT NULL DEFAULT 'gpt-6.2-sol',
+    allowed_hosts TEXT NOT NULL DEFAULT '',
+    plan_consented_at TEXT,
+    hosts_approved_at TEXT,
+    updated_at TEXT,
+    last_analysis_at TEXT,
+    last_analysis_status TEXT,
+    last_analysis_error TEXT,
+    last_discovery_at TEXT,
+    last_discovery_status TEXT,
+    last_discovery_error TEXT
+)
+"""
+
+ACTIVITY_SCHEMA = """
+CREATE TABLE IF NOT EXISTS processing_attempts (
+    id INTEGER PRIMARY KEY,
+    job_id INTEGER REFERENCES jobs(id),
+    item_id INTEGER REFERENCES source_items(id),
+    source_version_id INTEGER REFERENCES source_versions(id),
+    task_type TEXT NOT NULL,
+    stage TEXT NOT NULL DEFAULT 'inference',
+    status TEXT NOT NULL,
+    outcome TEXT,
+    provider TEXT,
+    model TEXT,
+    billing_mode TEXT NOT NULL DEFAULT 'unknown',
+    started_at TEXT NOT NULL,
+    ended_at TEXT,
+    claim_token TEXT,
+    provider_event_id TEXT,
+    usage_origin TEXT NOT NULL DEFAULT 'unavailable',
+    usage_unit TEXT,
+    input_quantity INTEGER,
+    output_quantity INTEGER,
+    total_quantity INTEGER,
+    cached_input_quantity INTEGER,
+    reasoning_output_quantity INTEGER,
+    estimate_input_quantity INTEGER,
+    estimate_output_quantity INTEGER,
+    estimate_unit TEXT,
+    cost_usd REAL,
+    cost_origin TEXT NOT NULL DEFAULT 'unavailable',
+    usage_note TEXT,
+    rate_limit_note TEXT,
+    retry_at TEXT,
+    observed_retry_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_processing_attempts_provider_event
+    ON processing_attempts(provider, provider_event_id)
+    WHERE provider IS NOT NULL AND provider_event_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_processing_attempts_started_at
+    ON processing_attempts(started_at);
+CREATE INDEX IF NOT EXISTS idx_processing_attempts_task_type
+    ON processing_attempts(task_type);
+CREATE INDEX IF NOT EXISTS idx_processing_attempts_job_id
+    ON processing_attempts(job_id);
+CREATE INDEX IF NOT EXISTS idx_processing_attempts_job_status
+    ON processing_attempts(job_id, status);
+CREATE INDEX IF NOT EXISTS idx_processing_attempts_stage_claim
+    ON processing_attempts(stage, claim_token);
+"""
+
+SOCIAL_SCHEMA = """
+CREATE TABLE IF NOT EXISTS social_post_contexts (
+    item_id INTEGER PRIMARY KEY REFERENCES source_items(id),
+    platform TEXT NOT NULL,
+    author TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
+    commentary TEXT NOT NULL DEFAULT '',
+    commentary_coverage TEXT NOT NULL DEFAULT 'excerpt',
+    observed_at TEXT NOT NULL,
+    resolution_state TEXT NOT NULL,
+    candidates_json TEXT NOT NULL DEFAULT '[]'
+);
+"""
+
+REVIEW_SCHEMA = """
+CREATE TABLE IF NOT EXISTS proposals (
+ id INTEGER PRIMARY KEY, analysis_id INTEGER NOT NULL UNIQUE REFERENCES analyses(id),
+ topic TEXT NOT NULL, body TEXT NOT NULL, base_version INTEGER,
+ claims TEXT NOT NULL, findings TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending'
+);
+CREATE TABLE IF NOT EXISTS knowledge_pages (id INTEGER PRIMARY KEY, topic TEXT NOT NULL UNIQUE);
+CREATE TABLE IF NOT EXISTS page_versions (
+ id INTEGER PRIMARY KEY, page_id INTEGER NOT NULL REFERENCES knowledge_pages(id),
+ body TEXT NOT NULL, citations TEXT NOT NULL, human_edited INTEGER NOT NULL,
+ proposal_id INTEGER NOT NULL UNIQUE REFERENCES proposals(id), created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS review_decisions (
+ id INTEGER PRIMARY KEY, proposal_id INTEGER NOT NULL REFERENCES proposals(id),
+ decision TEXT NOT NULL, topic TEXT NOT NULL, body TEXT NOT NULL,
+ findings TEXT NOT NULL, citations TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_page_versions_page_id ON page_versions(page_id, id);
+CREATE INDEX IF NOT EXISTS idx_review_decisions_proposal_id ON review_decisions(proposal_id, id);
+"""
+
+DISCOVERY_SCHEMA = """
+CREATE TABLE IF NOT EXISTS discovery_sources (
+ id INTEGER PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL UNIQUE,
+ terms_url TEXT NOT NULL, owner TEXT NOT NULL DEFAULT 'owner',
+ kind TEXT NOT NULL DEFAULT 'feed', auth_method TEXT NOT NULL DEFAULT 'none',
+ interval INTEGER NOT NULL, keywords TEXT NOT NULL, approved_at TEXT NOT NULL,
+ next_poll TEXT NOT NULL, last_success TEXT, etag TEXT, last_modified TEXT,
+ cursor TEXT, last_error TEXT, failures INTEGER NOT NULL DEFAULT 0,
+ lease_until TEXT, claim_token TEXT
+);
+CREATE TABLE IF NOT EXISTS discoveries (
+ id INTEGER PRIMARY KEY, source_id INTEGER NOT NULL REFERENCES discovery_sources(id),
+ native_id TEXT NOT NULL, item_id INTEGER NOT NULL REFERENCES source_items(id),
+ title TEXT NOT NULL, excerpt TEXT NOT NULL, author TEXT NOT NULL,
+ published_at TEXT, updated_at TEXT, observed_at TEXT NOT NULL,
+ relevance TEXT NOT NULL, novelty TEXT NOT NULL,
+ UNIQUE(source_id, native_id)
+);
+CREATE INDEX IF NOT EXISTS idx_discoveries_item_id ON discoveries(item_id, id);
+"""
+
+KEV_SCHEMA = '''
+CREATE TABLE IF NOT EXISTS kev_revisions (
+ id INTEGER PRIMARY KEY, source_id INTEGER NOT NULL REFERENCES discovery_sources(id),
+ cve TEXT NOT NULL, fingerprint TEXT NOT NULL, version_id INTEGER NOT NULL REFERENCES source_versions(id),
+ catalog_version TEXT NOT NULL, released_at TEXT NOT NULL, observed_at TEXT NOT NULL,
+ record TEXT NOT NULL, UNIQUE(source_id,cve,observed_at)
+);
+'''
+
+SCHEDULE_COLUMNS = {'timezone': "TEXT NOT NULL DEFAULT 'UTC'", 'hours_start': "TEXT NOT NULL DEFAULT '00:00'",
+           'hours_end': "TEXT NOT NULL DEFAULT '00:00'", 'workload_cap': 'INTEGER'}
+
+def initialize_scheduling(connection):
+    nested = connection.in_transaction
+    if nested:
+        connection.execute('SAVEPOINT scheduling_initialize')
+    else:
+        connection.execute('BEGIN IMMEDIATE')
+    try:
+        present = {row[1] for row in connection.execute('PRAGMA table_info(runtime_settings)')}
+        for name, definition in SCHEDULE_COLUMNS.items():
+            if name not in present:
+                connection.execute(f'ALTER TABLE runtime_settings ADD COLUMN {name} {definition}')
+        new_auth_pause = not connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='provider_auth_pause'"
+        ).fetchone()
+        connection.execute(
+            'CREATE TABLE IF NOT EXISTS provider_auth_pause (id INTEGER PRIMARY KEY CHECK(id=1), reason TEXT NOT NULL)'
+        )
+        if new_auth_pause and connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='provider_pause'"
+        ).fetchone():
+            connection.execute(
+                "INSERT OR IGNORE INTO provider_auth_pause(id,reason) "
+                "SELECT id,reason FROM provider_pause "
+                "WHERE reason LIKE 'Provider HTTP 401%' OR reason LIKE 'Provider HTTP 403%'"
+            )
+        connection.execute('CREATE TABLE IF NOT EXISTS process_now (job_id INTEGER PRIMARY KEY REFERENCES jobs(id))')
+        connection.execute(
+            'CREATE TABLE IF NOT EXISTS analysis_admissions '
+            '(id INTEGER PRIMARY KEY, job_id INTEGER NOT NULL REFERENCES jobs(id), admitted_at TEXT NOT NULL)'
+        )
+        if 'claim_token' not in {row[1] for row in connection.execute('PRAGMA table_info(analysis_admissions)')}:
+            connection.execute('ALTER TABLE analysis_admissions ADD COLUMN claim_token TEXT')
+        connection.execute('CREATE INDEX IF NOT EXISTS admission_time ON analysis_admissions(admitted_at)')
+        connection.execute(
+            'CREATE INDEX IF NOT EXISTS idx_analysis_admissions_claim_token '
+            'ON analysis_admissions(claim_token) WHERE claim_token IS NOT NULL'
+        )
+        connection.execute(
+            'CREATE TABLE IF NOT EXISTS automatic_failures '
+            '(job_id INTEGER PRIMARY KEY REFERENCES jobs(id), failures INTEGER NOT NULL)'
+        )
+        if nested:
+            connection.execute('RELEASE SAVEPOINT scheduling_initialize')
+        else:
+            connection.commit()
+    except Exception:
+        if nested:
+            connection.execute('ROLLBACK TO SAVEPOINT scheduling_initialize')
+            connection.execute('RELEASE SAVEPOINT scheduling_initialize')
+        elif connection.in_transaction:
+            connection.rollback()
+        raise
+
+def initialize_runtime(connection):
+    """Ensure durable runtime settings and status storage exists with safe defaults."""
+    connection.execute(RUNTIME_TABLE)
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(runtime_settings)")}
+    if "explanation_depth" not in columns:
+        connection.execute("ALTER TABLE runtime_settings ADD COLUMN explanation_depth TEXT NOT NULL DEFAULT 'fuller'")
+    connection.execute("INSERT OR IGNORE INTO runtime_settings (id) VALUES (1)")
+    initialize_scheduling(connection)
+
+def initialize_activity(connection):
+    """Ensure durable processing attempt and usage tables exist."""
+    connection.executescript(ACTIVITY_SCHEMA)
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(processing_attempts)")}
+    if "observed_retry_at" not in columns:
+        connection.execute("ALTER TABLE processing_attempts ADD COLUMN observed_retry_at TEXT")
+
+def initialize_social(connection):
+    """Ensure social_post_contexts exists and conservatively migrate legacy rows."""
+    connection.executescript(SOCIAL_SCHEMA)
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(social_post_contexts)")}
+    if "commentary_coverage" not in columns:
+        started = not connection.in_transaction
+        if started:
+            connection.execute("BEGIN IMMEDIATE")
+        else:
+            connection.execute("SAVEPOINT social_commentary_coverage_migration")
+        try:
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(social_post_contexts)")}
+            if "commentary_coverage" not in columns:
+                connection.execute(
+                    "ALTER TABLE social_post_contexts ADD COLUMN commentary_coverage TEXT NOT NULL DEFAULT 'excerpt'"
+                )
+                connection.execute(
+                    "UPDATE social_post_contexts SET commentary_coverage = 'truncated' WHERE length(commentary) >= 40000"
+                )
+        except Exception:
+            if started:
+                connection.rollback()
+            else:
+                connection.execute("ROLLBACK TO SAVEPOINT social_commentary_coverage_migration")
+                connection.execute("RELEASE SAVEPOINT social_commentary_coverage_migration")
+            raise
+        else:
+            if started:
+                connection.commit()
+            else:
+                connection.execute("RELEASE SAVEPOINT social_commentary_coverage_migration")
+
+def initialize_connection(connection):
+    connection.execute("PRAGMA journal_mode = WAL")
+    connection.executescript(CORE_SCHEMA + REVIEW_SCHEMA + DISCOVERY_SCHEMA + KEV_SCHEMA)
+    initialize_runtime(connection)
+    initialize_activity(connection)
+    initialize_social(connection)
+    if connection.in_transaction:
+        connection.commit()
+    connection.execute("BEGIN IMMEDIATE")
+    try:
+        version_columns = {row[1] for row in connection.execute("PRAGMA table_info(source_versions)")}
+        if "coverage" not in version_columns:
+            connection.execute("ALTER TABLE source_versions ADD COLUMN coverage TEXT NOT NULL DEFAULT 'excerpt'")
+            connection.execute("UPDATE source_versions SET coverage='abstract-only' WHERE extraction_version='arxiv-abstract-v1'")
+        if "content_fingerprint" not in version_columns:
+            connection.execute("ALTER TABLE source_versions ADD COLUMN content_fingerprint TEXT")
+            connection.execute("UPDATE source_versions SET content_fingerprint=fingerprint")
+        if "provenance" not in version_columns:
+            connection.execute("ALTER TABLE source_versions ADD COLUMN provenance TEXT NOT NULL DEFAULT 'fetched'")
+        analysis_columns = {row[1] for row in connection.execute("PRAGMA table_info(analyses)")}
+        if "explanation_depth" not in analysis_columns:
+            connection.execute("ALTER TABLE analyses ADD COLUMN explanation_depth TEXT")
+        review_columns = {row[1] for row in connection.execute("PRAGMA table_info(review_decisions)")}
+        if "citations" not in review_columns:
+            connection.execute("ALTER TABLE review_decisions ADD COLUMN citations TEXT NOT NULL DEFAULT '[]'")
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(jobs)")}
+        for name, declaration in {"priority": "INTEGER NOT NULL DEFAULT 0", "attempts": "INTEGER NOT NULL DEFAULT 0",
+                                  "retry_at": "TEXT", "claim_token": "TEXT", "refresh_requested": "INTEGER NOT NULL DEFAULT 0"}.items():
+            if name not in columns:
+                connection.execute(f"ALTER TABLE jobs ADD COLUMN {name} {declaration}")
+        if "lease_until" not in columns:
+            connection.execute("ALTER TABLE jobs ADD COLUMN lease_until TEXT")
+        if "last_error" not in columns:
+            connection.execute("ALTER TABLE jobs ADD COLUMN last_error TEXT")
+        connection.execute("CREATE INDEX IF NOT EXISTS idx_jobs_status_lease ON jobs(status, lease_until)")
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_jobs_claim_token ON jobs(claim_token) WHERE claim_token IS NOT NULL"
+        )
+        connection.commit()
+    except Exception:
+        if connection.in_transaction:
+            connection.rollback()
+        raise
