@@ -40,19 +40,45 @@ def resolved_target(connection, item_id):
 
 
 def linked_origins(connection, item_id):
-    # UNION bounds traversal even if an old database contains a malformed cycle.
+    # Traverse only each origin's latest link edge; UNION bounds malformed cycles.
     return connection.execute(
-        "WITH RECURSIVE ancestors(id) AS (SELECT ? UNION "
-        "SELECT sa.origin_item_id FROM source_associations sa JOIN ancestors a ON sa.target_item_id=a.id "
-        f"WHERE sa.relation IN {_REL_SQL}) "
-        "SELECT sa.origin_item_id, i.original_url, sa.note, sa.created_at FROM source_associations sa "
-        "JOIN source_items i ON i.id=sa.origin_item_id "
-        "WHERE sa.origin_item_id IN (SELECT id FROM ancestors WHERE id<>?) "
-        f"AND sa.relation IN {_REL_SQL} "
+        "WITH RECURSIVE latest_edges AS ("
+        "SELECT sa.id, sa.origin_item_id, sa.target_item_id, sa.note, sa.created_at "
+        "FROM source_associations sa "
+        f"WHERE sa.relation IN {_REL_SQL} "
         "AND sa.id=(SELECT MAX(latest.id) FROM source_associations latest "
-        f"WHERE latest.origin_item_id=sa.origin_item_id AND latest.relation IN {_REL_SQL}) "
-        "ORDER BY sa.id", (item_id, item_id),
+        f"WHERE latest.origin_item_id=sa.origin_item_id AND latest.relation IN {_REL_SQL})"
+        "), ancestors(id) AS ("
+        "SELECT ? UNION "
+        "SELECT le.origin_item_id FROM latest_edges le JOIN ancestors a ON le.target_item_id=a.id"
+        ") "
+        "SELECT le.origin_item_id, i.original_url, le.note, le.created_at FROM latest_edges le "
+        "JOIN source_items i ON i.id=le.origin_item_id "
+        "WHERE le.origin_item_id IN (SELECT id FROM ancestors WHERE id<>?) "
+        "ORDER BY le.id", (item_id, item_id),
     ).fetchall()
+
+
+def record_resolution_link(connection, origin_item_id, target_item_id, *, relation, note, now):
+    """Record or validate an origin->target resolution link, preventing silent relinking to a different target."""
+    if relation not in LINK_RELATIONS:
+        raise ValueError("Unsupported source association relation.")
+    target_item_id = terminal_item(connection, target_item_id, forbidden=(origin_item_id,))
+    existing_link = connection.execute(
+        "SELECT target_item_id FROM source_associations WHERE origin_item_id = ? "
+        f"AND relation IN {_REL_SQL} ORDER BY id DESC LIMIT 1",
+        (origin_item_id,),
+    ).fetchone()
+    if existing_link:
+        if terminal_item(connection, existing_link[0]) != target_item_id:
+            raise ValueError("This capture is already linked to a different direct source item.")
+    else:
+        connection.execute(
+            "INSERT INTO source_associations (origin_item_id, target_item_id, relation, note, created_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (origin_item_id, target_item_id, relation, note, now),
+        )
+    return target_item_id
 
 
 def finalize_resolved_origin(connection, origin_item_id, *, now):

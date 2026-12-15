@@ -42,7 +42,11 @@ class BacklogFlowTest(unittest.TestCase):
         headers = Message()
         headers['Retry-After'] = '60'
         now = datetime(2026, 12, 10, 10, 0, tzinfo=timezone.utc)
-        with patch('holocron.worker.datetime') as clock:
+        class _FixedDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return now
+        with patch('holocron.worker.datetime') as clock, patch('holocron.activity.datetime', _FixedDateTime):
             clock.now.return_value = now
             with self.assertRaises(HTTPError):
                 process_next(self.database, lambda _: SOURCE,

@@ -59,6 +59,15 @@ _SETTINGS_COLUMNS = (
 )
 
 
+_ALL_SETTINGS_COLUMNS = _SETTINGS_COLUMNS + (
+    "timezone",
+    "hours_start",
+    "hours_end",
+    "workload_cap",
+)
+_SELECT_SETTINGS_SQL = f"SELECT {', '.join(_ALL_SETTINGS_COLUMNS)} FROM runtime_settings WHERE id = 1"
+
+
 def initialize(connection):
     """Ensure durable runtime settings and status storage exists with safe defaults."""
     connection.execute(_TABLE_SQL)
@@ -72,12 +81,8 @@ def initialize(connection):
 
 def settings(connection):
     """Return durable runtime configuration and observed status as a dictionary."""
-    initialize(connection)
-    row = connection.execute(
-        f"SELECT {', '.join(_SETTINGS_COLUMNS)} FROM runtime_settings WHERE id = 1"
-    ).fetchone()
-    record = dict(zip(_SETTINGS_COLUMNS, row))
-    record.update(dict(zip(("timezone", "hours_start", "hours_end", "workload_cap"), connection.execute("SELECT timezone,hours_start,hours_end,workload_cap FROM runtime_settings WHERE id=1").fetchone())))
+    row = connection.execute(_SELECT_SETTINGS_SQL).fetchone()
+    record = dict(zip(_ALL_SETTINGS_COLUMNS, row))
     record["analysis_enabled"] = bool(record["analysis_enabled"])
     record["discovery_enabled"] = bool(record["discovery_enabled"])
     return record
@@ -204,18 +209,15 @@ def save(connection, fields, credentials):
     return settings(connection)
 
 
-def _provider_pause(connection):
-    try:
-        return connection.execute("SELECT reason, retry_at FROM provider_pause WHERE id = 1").fetchone()
-    except Exception:
-        return None
-
-
 def render(connection, credentials, supervisor=None, *, error=None):
     """Render the /settings HTML body fragment for the parent shell."""
+    from . import scheduling
+
     current = settings(connection)
     connected = _credentials_present(credentials)
-    pause = _provider_pause(connection)
+    pauses = scheduling.active_pauses(connection)
+    auth_pause = pauses["auth_pause"]
+    pause = pauses["provider_pause"]
 
     analysis_state = "Enabled" if current["analysis_enabled"] else "Disabled"
     discovery_state = "Enabled" if current["discovery_enabled"] else "Disabled"
@@ -235,13 +237,19 @@ def render(connection, credentials, supervisor=None, *, error=None):
         if error
         else ""
     )
-    pause_row = ""
+    pause_rows = []
+    if auth_pause:
+        pause_rows.append(
+            f'<p class="rt-alert">Provider authentication pause: {html.escape(auth_pause)} '
+            "· Owner action required (reconnect or resolve eligibility, then Retry job).</p>"
+        )
     if pause:
         pause_reason = html.escape(pause[0])
         pause_until = html.escape(pause[1] or "not supplied; owner retry required")
-        pause_row = (
+        pause_rows.append(
             f'<p class="rt-alert">Provider pause: {pause_reason} · Observed provider reset (UTC): {pause_until}</p>'
         )
+    pause_row = "".join(pause_rows)
 
     last_analysis_at = html.escape(current["last_analysis_at"] or "Never")
     last_analysis_status = html.escape(current["last_analysis_status"] or "Idle")
@@ -338,17 +346,10 @@ def render(connection, credentials, supervisor=None, *, error=None):
     )
 
 
-_SECRET_RE = re.compile(
-    r"(?:Bearer\s+\S+|eyJ[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){1,2}|sk-[A-Za-z0-9_-]{8,})"
-)
-
-
 def _safe_error(error):
-    text = " ".join(str(error).split())
-    text = _SECRET_RE.sub("[redacted]", text).strip()
-    if not text:
-        return type(error).__name__
-    return text[:200]
+    from .activity import redact_text
+
+    return redact_text(str(error), max_len=200) or type(error).__name__
 
 
 def _default_analyzer(database, *, model, credentials, allowed_hosts):
@@ -454,7 +455,6 @@ class Supervisor:
         now = datetime.now(timezone.utc).isoformat()
         try:
             with connect(self.database) as connection:
-                initialize(connection)
                 connection.execute(
                     f"UPDATE runtime_settings SET last_{column_prefix}_at = ?, "
                     f"last_{column_prefix}_status = ?, last_{column_prefix}_error = ? WHERE id = 1",
@@ -466,18 +466,27 @@ class Supervisor:
     def tick_analysis(self):
         """Run at most one sequential analysis job if analysis is enabled."""
         from .app import connect
+        from . import scheduling
 
         if not self._analysis_lock.acquire(blocking=False):
             return "busy"
         try:
             with connect(self.database) as connection:
-                current = settings(connection)
-                pause = _provider_pause(connection)
-                auth_paused = bool(connection.execute("SELECT 1 FROM provider_auth_pause WHERE id=1").fetchone())
-                from . import scheduling
-                policy_wait = any(scheduling.eligibility(connection, jid)[1].startswith(('Scheduled wait', 'Workload cap'))
-                                  for (jid,) in connection.execute("SELECT id FROM jobs WHERE status IN ('waiting','retry_at')").fetchall())
-            provider_paused = auth_paused or bool(pause and (pause[1] is None or pause[1] > datetime.now(timezone.utc).isoformat()))
+                snapshot = scheduling.load_snapshot(connection)
+                current = snapshot.policy
+                provider_paused = bool(snapshot.auth_pause or snapshot.provider_pause)
+                policy_wait = False
+                if current["analysis_enabled"] and not provider_paused and (snapshot.cap_reset or not snapshot.allowed_now):
+                    waiting_rows = connection.execute(
+                        "SELECT id, item_id, status, retry_at, lease_until, attempts, last_error "
+                        "FROM jobs WHERE status IN ('waiting','retry_at')"
+                    ).fetchall()
+                    policy_wait = any(
+                        scheduling.eligibility(
+                            connection, row[0], snapshot.now, snapshot=snapshot, job_row=row[1:]
+                        )[1].startswith(('Scheduled wait', 'Workload cap'))
+                        for row in waiting_rows
+                    )
             allowed_hosts = frozenset(
                 host for host in current["allowed_hosts"].split(",") if host
             )

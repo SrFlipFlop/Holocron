@@ -166,6 +166,11 @@ def _extract_http_error_code(error):
         raw = error.read(8192)
     except Exception:
         return None
+    finally:
+        try:
+            error.close()
+        except Exception:
+            pass
     if not raw:
         return None
     try:
@@ -392,7 +397,7 @@ def _validate(result, passage_count):
             raise ValueError("Repeated takeaway.")
         seen.add(normalized)
     for claim in claims:
-        if not isinstance(claim, dict) or not isinstance(claim.get("text"), str) or not claim["text"].strip() or not isinstance(claim.get("passage_id"), int):
+        if not isinstance(claim, dict) or not isinstance(claim.get("text"), str) or not claim["text"].strip() or type(claim.get("passage_id")) is not int:
             raise ValueError("Invalid claim.")
 
 
@@ -447,50 +452,62 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
     token = uuid.uuid4().hex
     admission_id = None
     with connect(database) as connection:
+        from . import scheduling
         connection.execute("BEGIN IMMEDIATE")
-        # A durable prepare-stage attempt proves inference was never entered.
-        # Expired workers are fenced before inference, so its reservation can be released.
+        # Clean up any legacy prepare-stage admissions whose worker lease expired.
         connection.execute("DELETE FROM analysis_admissions WHERE claim_token IN ("
                            "SELECT a.claim_token FROM processing_attempts a WHERE a.stage='prepare' "
                            "AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.claim_token=a.claim_token "
-                           "AND j.status='running' AND j.lease_until>=?))", (now,))
-        auth_pause = connection.execute("SELECT 1 FROM provider_auth_pause WHERE id=1").fetchone()
-        if not acquire_only and auth_pause:
-            return "idle"
-        pause = connection.execute("SELECT retry_at FROM provider_pause WHERE id = 1").fetchone()
-        if not acquire_only and pause and (pause[0] is None or pause[0] > now):
+                           "AND j.status='running' AND j.lease_until>?))", (now,))
+        if not acquire_only:
+            connection.execute("DELETE FROM provider_pause WHERE retry_at IS NOT NULL AND retry_at <= ?", (now,))
+        snapshot = scheduling.load_snapshot(connection, started)
+        if snapshot.active_lease:
             return "idle"
         if not acquire_only:
-            connection.execute("DELETE FROM provider_pause")
-        if connection.execute("SELECT 1 FROM jobs WHERE status = 'running' AND lease_until >= ?", (now,)).fetchone():
-            return "idle"
+            if snapshot.auth_pause or snapshot.provider_pause:
+                return "idle"
+            if app_managed:
+                if not snapshot.policy["analysis_enabled"] or snapshot.cap_reset is not None:
+                    return "idle"
+                if not snapshot.allowed_now and not snapshot.process_now_ids:
+                    return "idle"
         rows = connection.execute(
-            "SELECT j.id, j.item_id, i.canonical_url, j.refresh_requested FROM jobs j JOIN source_items i ON i.id = j.item_id "
+            "SELECT j.id, j.item_id, i.canonical_url, j.refresh_requested, "
+            "j.status, j.retry_at, j.lease_until, j.attempts, j.last_error "
+            "FROM jobs j JOIN source_items i ON i.id = j.item_id "
             "WHERE ((j.status IN ('waiting', 'retry_at') AND (j.retry_at IS NULL OR j.retry_at <= ?)) "
-            "OR (j.status = 'running' AND j.lease_until < ?)) "
+            "OR (j.status = 'running' AND j.lease_until <= ?)) "
             "AND i.status <> 'resolved' AND NOT EXISTS (SELECT 1 FROM source_associations sa "
             f"WHERE sa.origin_item_id=i.id AND sa.relation IN {source_links.RELATIONS_SQL}) "
             + ("AND (j.refresh_requested=1 OR j.status='running' OR NOT EXISTS (SELECT 1 FROM source_versions WHERE item_id=j.item_id)) " if acquire_only else "") +
             "ORDER BY j.priority DESC, EXISTS(SELECT 1 FROM captures c WHERE c.item_id = j.item_id "
-            "AND c.provenance IN ('manual capture', 'owner-supplied source text', 'direct-source recovery', 'social post resolution', 'owner-selected social link', 'redirect resolution')) DESC, j.id",
+            f"AND c.provenance IN {scheduling.MANUAL_PROVENANCES_SQL}) DESC, j.id",
             (now, now),
         ).fetchall()
-        from . import scheduling
-        row = next((candidate for candidate in rows if not app_managed or acquire_only or scheduling.eligibility(connection, candidate[0], started)[0]), None)
+        row = next(
+            (
+                candidate for candidate in rows
+                if not app_managed or acquire_only or scheduling.eligibility(
+                    connection,
+                    candidate[0],
+                    started,
+                    snapshot=snapshot,
+                    job_row=(candidate[1], candidate[4], candidate[5], candidate[6], candidate[7], candidate[8]),
+                    resolved=False,
+                )[0]
+            ),
+            None,
+        )
         if not row:
             return "idle"
-        job_id, item_id, url, refresh_requested = row
-        from .runtime import settings
-        current = settings(connection)
+        job_id, item_id, url, refresh_requested = row[:4]
+        current = snapshot.policy
         requested_depth = current["explanation_depth"]
         if runtime_credentials is not None:
             model = current["model"]
             fetcher = partial(fetch_public_source, allowed_hosts=frozenset(filter(None, current["allowed_hosts"].split(","))))
             analyzer = partial(chatgpt_analysis, credentials=runtime_credentials, model=model)
-        process_now_requested = False
-        if app_managed and not acquire_only:
-            admission_id = connection.execute("INSERT INTO analysis_admissions(job_id,admitted_at,claim_token) VALUES (?,?,?)", (job_id, now, token)).lastrowid
-            process_now_requested = bool(connection.execute("DELETE FROM process_now WHERE job_id=?", (job_id,)).rowcount)
         connection.execute("UPDATE jobs SET status = 'running', lease_until = ?, claim_token = ?, "
                            "attempts = attempts + 1, retry_at = NULL WHERE id = ?", (lease_until, token, job_id))
         connection.execute("UPDATE source_items SET status = 'preparing' WHERE id = ?", (item_id,))
@@ -528,7 +545,6 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
         if resolution == "resolved_link":
             with connect(database) as connection:
                 connection.execute("BEGIN IMMEDIATE")
-                release_reservation(connection)
                 if not owns(connection):
                     activity.finish_attempt(
                         connection, attempt_id, status="superseded",
@@ -555,7 +571,6 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                     source["target_url"],
                     now=now,
                     provenance="social post resolution",
-                    propagate_process_now=process_now_requested,
                 )
                 activity.finish_attempt(
                     connection, attempt_id, status="resolved",
@@ -575,7 +590,6 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
             )
             with connect(database) as connection:
                 connection.execute("BEGIN IMMEDIATE")
-                release_reservation(connection)
                 if not owns(connection):
                     activity.finish_attempt(
                         connection, attempt_id, status="superseded",
@@ -597,8 +611,6 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                     resolution_state="needs_selection",
                     candidates=source.get("candidates") or (),
                 )
-                if process_now_requested:
-                    connection.execute("INSERT OR IGNORE INTO process_now(job_id) VALUES (?)", (job_id,))
                 connection.execute(
                     "UPDATE jobs SET status = 'needs_owner_action', lease_until = NULL, claim_token = NULL, "
                     "last_error = ?, retry_at = NULL, refresh_requested = 0 WHERE id = ?",
@@ -621,7 +633,6 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
             if final_identity != url:
                 with connect(database) as connection:
                     connection.execute("BEGIN IMMEDIATE")
-                    release_reservation(connection)
                     if not owns(connection):
                         activity.finish_attempt(
                             connection, attempt_id, status="superseded",
@@ -638,7 +649,6 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                         now=now,
                         relation="redirect_resolution",
                         provenance="redirect resolution",
-                        propagate_process_now=process_now_requested,
                     )
                     activity.finish_attempt(
                         connection, attempt_id, status="resolved",
@@ -651,6 +661,42 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                         },
                     )
                 return "resolved"
+        def finish_acquire_only(connection, vid):
+            completed = connection.execute(
+                "SELECT 1 FROM analyses a JOIN proposals p ON p.analysis_id=a.id WHERE a.version_id=?",
+                (vid,),
+            ).fetchone()
+            connection.execute(
+                "UPDATE jobs SET status=?,refresh_requested=0,lease_until=NULL,claim_token=NULL,last_error=NULL WHERE id=?",
+                ("proposed" if completed else "waiting", job_id),
+            )
+            connection.execute(
+                "UPDATE source_items SET status=? WHERE id=?",
+                ("proposed" if completed else "waiting_for_inference", item_id),
+            )
+            if completed:
+                connection.execute("DELETE FROM process_now WHERE job_id = ?", (job_id,))
+            activity.finish_attempt(
+                connection, attempt_id,
+                status="proposed" if completed else "acquired",
+                outcome=(
+                    "Unchanged source already analyzed; no inference call made."
+                    if completed
+                    else "Source acquired; waiting for inference."
+                ),
+                ended_at=datetime.now(timezone.utc), task_type="source_acquisition", stage="prepare",
+                source_version_id=vid, provider=None, model=None, billing_mode="local_no_inference",
+                observation={
+                    "usage_origin": "not_applicable",
+                    "usage_note": (
+                        "Existing committed analysis preserved during acquisition; no inference call made."
+                        if completed
+                        else "Local source acquisition only; no inference call made."
+                    ),
+                },
+            )
+            return "proposed" if completed else "acquired"
+
         version_id = source.get("version_id")
         if version_id:
             passages = source["passages"]
@@ -665,7 +711,6 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
             with connect(database) as connection:
                 connection.execute("BEGIN IMMEDIATE")
                 if not owns(connection):
-                    release_reservation(connection)
                     activity.finish_attempt(
                         connection, attempt_id, status="superseded",
                         outcome="Worker lease expired during preparation; work discarded.",
@@ -700,13 +745,14 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                         extraction_version=source.get("extraction_version", "html-v1"), coverage=coverage,
                         provenance=source.get("provenance", "fetched"), passages=passages,
                     )
+                if acquire_only:
+                    return finish_acquire_only(connection, version_id)
                 connection.execute("UPDATE jobs SET refresh_requested = 0 WHERE id = ?", (job_id,))
                 connection.execute("UPDATE source_items SET status = 'waiting_for_inference' WHERE id = ?", (item_id,))
         if acquire_only:
             with connect(database) as connection:
                 connection.execute("BEGIN IMMEDIATE")
                 if not owns(connection):
-                    release_reservation(connection)
                     activity.finish_attempt(
                         connection, attempt_id, status="superseded",
                         outcome="Worker lease expired during acquisition; work discarded.",
@@ -715,29 +761,7 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                         observation={"usage_origin": "not_applicable", "usage_note": "Superseded during source acquisition."},
                     )
                     return "superseded"
-                completed = connection.execute("SELECT 1 FROM analyses a JOIN proposals p ON p.analysis_id=a.id WHERE a.version_id=?", (version_id,)).fetchone()
-                connection.execute("UPDATE jobs SET status=?,refresh_requested=0,lease_until=NULL,claim_token=NULL,last_error=NULL WHERE id=?", ("proposed" if completed else "waiting", job_id))
-                connection.execute("UPDATE source_items SET status=? WHERE id=?", ("proposed" if completed else "waiting_for_inference", item_id))
-                activity.finish_attempt(
-                    connection, attempt_id,
-                    status="proposed" if completed else "acquired",
-                    outcome=(
-                        "Unchanged source already analyzed; no inference call made."
-                        if completed
-                        else "Source acquired; waiting for inference."
-                    ),
-                    ended_at=datetime.now(timezone.utc), task_type="source_acquisition", stage="prepare",
-                    source_version_id=version_id, provider=None, model=None, billing_mode="local_no_inference",
-                    observation={
-                        "usage_origin": "not_applicable",
-                        "usage_note": (
-                            "Existing committed analysis preserved during acquisition; no inference call made."
-                            if completed
-                            else "Local source acquisition only; no inference call made."
-                        ),
-                    },
-                )
-            return "proposed" if completed else "acquired"
+                return finish_acquire_only(connection, version_id)
         payload = {"explanation_depth": requested_depth, "url": url, "title": source["title"], "publisher": source["publisher"],
                    "source_version": version_id,
                    "coverage": source.get("coverage", "abstract-only" if source.get("extraction_version") == "arxiv-abstract-v1" else "excerpt"),
@@ -746,7 +770,6 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
         with connect(database) as connection:
             connection.execute("BEGIN IMMEDIATE")
             if not owns(connection):
-                release_reservation(connection)
                 activity.finish_attempt(
                     connection, attempt_id, status="superseded",
                     outcome="Worker lease expired before inference; work discarded.",
@@ -765,7 +788,7 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                     (job_id,),
                 )
                 connection.execute("UPDATE source_items SET status = 'proposed' WHERE id = ?", (item_id,))
-                release_reservation(connection)
+                connection.execute("DELETE FROM process_now WHERE job_id = ?", (job_id,))
                 activity.finish_attempt(
                     connection, attempt_id, status="proposed",
                     outcome="Reused existing committed analysis; no inference call made.",
@@ -775,6 +798,12 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                 )
                 return "proposed"
             payload['existing_topics'] = [row[0] for row in connection.execute('SELECT topic FROM knowledge_pages ORDER BY topic LIMIT 100')]
+            if app_managed and not acquire_only:
+                admission_id = connection.execute(
+                    "INSERT INTO analysis_admissions(job_id, admitted_at, claim_token) VALUES (?, ?, ?)",
+                    (job_id, datetime.now(timezone.utc).isoformat(), token),
+                ).lastrowid
+                connection.execute("DELETE FROM process_now WHERE job_id = ?", (job_id,))
             connection.execute("UPDATE source_items SET status='analyzing' WHERE id=?", (item_id,))
             activity.mark_inference_started(
                 connection, attempt_id, source_version_id=version_id,
@@ -831,6 +860,8 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
         state = "retry_at"
         reason = activity.redact_text(str(error), max_len=500) or type(error).__name__
         error_obs = getattr(error, "provider_observation", None)
+        err_code = (error_obs or {}).get("error_code")
+        pause_reason = None
         provider_error = stage == "inference" and (isinstance(error, ProviderPause) or
                          isinstance(error, urllib.error.HTTPError) and error.code in (401, 403, 429))
         if stage == "prepare":
@@ -842,7 +873,6 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
         if provider_error:
             state = "needs_owner_action"
             retry_at = None
-            err_code = (error_obs or {}).get("error_code")
             if isinstance(error, ProviderPause):
                 reason = activity.redact_text(str(error), max_len=500) or "Provider pause; owner retry required."
             elif err_code == "subscription_sharing_usage_limit_exceeded":
@@ -856,13 +886,28 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                 reason = f"Provider HTTP {error.code}; capacity unknown. Check ChatGPT Settings -> Usage; owner retry required unless reset supplied."
             retry_at = _observed_retry_at(getattr(error, "headers", None), ended_dt)
             if retry_at:
-                state = "retry_at"
-                reason = f"Provider HTTP {error.code}; waiting for observed reset."
                 if error.code in (401, 403):
                     state = "needs_owner_action"
                     reason = f"Provider HTTP {error.code}; authentication/access failure. Reconnect or resolve eligibility, then Retry job; the observed reset is also enforced."
+                elif err_code == "subscription_sharing_user_not_eligible":
+                    state = "needs_owner_action"
+                    reason = (f"Provider HTTP {error.code} ({err_code}); ChatGPT plan usage is not eligible for this account; "
+                              "the observed reset is also enforced.")
+                else:
+                    state = "retry_at"
+                    if err_code == "subscription_sharing_usage_limit_exceeded":
+                        reason = f"Provider HTTP {error.code} ({err_code}); waiting for observed reset."
+                    else:
+                        reason = f"Provider HTTP {error.code}; waiting for observed reset."
+            pause_reason = reason
+        elif stage == "inference" and isinstance(error, urllib.error.HTTPError) and 400 <= error.code < 500 and error.code not in (408, 429):
+            state = "needs_owner_action"
+            retry_at = None
+            if err_code:
+                reason = f"Provider HTTP {error.code} ({err_code}); resolve the model/request issue, then Retry job."
+            else:
+                reason = f"Provider HTTP {error.code}; resolve the model/request issue, then Retry job."
         elif stage == "inference" and isinstance(error, urllib.error.HTTPError) and error.code == 503:
-            err_code = (error_obs or {}).get("error_code")
             if err_code:
                 reason = f"Provider HTTP 503 ({err_code}); scheduled bounded retry."
         observed_backoff = None
@@ -871,6 +916,7 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
             if observed_backoff:
                 state, retry_at = "retry_at", observed_backoff
                 reason = "Provider HTTP 503; capacity unavailable; waiting for observed reset."
+                pause_reason = reason
         if stage == "prepare":
             final_task = "source_acquisition"
             final_provider = None
@@ -893,7 +939,7 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
             }
         with connect(database) as connection:
             connection.execute("BEGIN IMMEDIATE")
-            if stage == "prepare" or getattr(error, "no_inference", False):
+            if getattr(error, "no_inference", False):
                 release_reservation(connection)
             if not owns(connection):
                 activity.finish_attempt(
@@ -903,7 +949,7 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                     observation=final_obs, retry_at=retry_at,
                 )
                 return "superseded"
-            if app_managed and stage == "inference" and not provider_error:
+            if app_managed and stage == "inference" and not provider_error and not getattr(error, "no_inference", False) and state == "retry_at":
                 connection.execute("INSERT INTO automatic_failures(job_id,failures) VALUES (?,1) ON CONFLICT(job_id) DO UPDATE SET failures=failures+1", (job_id,))
                 failures = connection.execute("SELECT failures FROM automatic_failures WHERE job_id=?", (job_id,)).fetchone()[0]
                 if failures >= 3:
@@ -911,11 +957,15 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                     reason = "Automatic retry limit reached (3 failed analysis admissions); capacity unknown. Resolve the provider/source issue, then Retry job."
                 else:
                     reason += f" Automatic retry {failures}/3; next attempt after " + ("observed reset." if observed_backoff else "15 minutes.")
-            if provider_error and (getattr(error, "code", None) in (401, 403) or getattr(error, "authentication_refused", False)):
-                connection.execute("INSERT OR REPLACE INTO provider_auth_pause(id,reason) VALUES (1,?)", (reason,))
+            if provider_error and (
+                getattr(error, "code", None) in (401, 403)
+                or getattr(error, "authentication_refused", False)
+                or err_code == "subscription_sharing_user_not_eligible"
+            ):
+                connection.execute("INSERT OR REPLACE INTO provider_auth_pause(id,reason) VALUES (1,?)", (pause_reason or reason,))
             if provider_error or observed_backoff:
                 connection.execute("INSERT OR REPLACE INTO provider_pause (id, reason, retry_at) VALUES (1, ?, ?)",
-                                   (reason, observed_backoff or retry_at))
+                                   (pause_reason or reason, observed_backoff or retry_at))
             connection.execute("UPDATE jobs SET status = ?, lease_until = NULL, claim_token = NULL, "
                                "last_error = ?, retry_at = ? WHERE id = ?", (state, reason, retry_at, job_id))
             connection.execute("UPDATE source_items SET status = ? WHERE id = ?", (state, item_id))

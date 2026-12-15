@@ -4,7 +4,7 @@ import html
 import json
 from urllib.parse import urlsplit
 
-from . import explanation_depth, discovery, kev, review, runtime, social, source_links
+from . import activity, explanation_depth, discovery, kev, review, social, source_links
 
 CSS = '''<style>
 .hr-reader{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:22px;align-items:start;max-width:1320px;margin:auto}.hr-reader *{box-sizing:border-box}.hr-paper{grid-column:1;grid-row:1;background:#f0eee6;color:#263733;padding:clamp(24px,4vw,55px);border-radius:6px;min-width:0}.hr-paper a{color:#355e47}.hr-paper h1{font:400 clamp(29px,3vw,43px)/1.18 Georgia,serif;letter-spacing:-1px;margin:20px 0}.hr-kicker{font-size:11px;letter-spacing:1.6px;text-transform:uppercase;color:#637368}.hr-byline{color:#68756d;font-size:13px}.hr-paper h2,.hr-paper h3{margin-top:30px;font-weight:550}.hr-paper p,.hr-paper li{line-height:1.8}.hr-paper .hr-brief{font-size:18px;white-space:pre-line}.hr-reader pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;line-height:1.8}.hr-reader blockquote{margin:18px 0;padding:16px 20px;border-left:2px solid #9aab8f;background:#e6e8dd;white-space:pre-line;line-height:1.8}.hr-side{grid-column:2;grid-row:1;min-width:0;background:var(--panel,#192823);border:1px solid var(--line,#344b40);border-radius:5px;padding:22px;color:var(--ink,#e2e8e1)}.hr-side p{font-size:13px;line-height:1.7}.hr-side h2{font-size:20px;margin-top:8px}.hr-side h3{font-size:15px}.hr-side a{color:var(--accent,#a4d6b7)}.hr-side label{display:block;margin:14px 0;font-size:13px;line-height:1.6}.hr-side input:not([type=checkbox]),.hr-side textarea{display:block;width:100%;max-width:100%;box-sizing:border-box;background:#101d18;color:#e3e8df;border:1px solid #52685b;border-radius:3px;padding:10px;font:inherit}.hr-side textarea{min-height:100px}.hr-side input[type=checkbox]{width:auto;margin-right:8px}.hr-decisions{display:grid;grid-template-columns:1fr 1fr;gap:8px}.hr-decisions button,.hr-side button{min-height:44px;background:#24372f;color:#d4e4d7;border:1px solid #52715e;border-radius:3px;padding:8px 12px;cursor:pointer}.hr-decisions button[value=accept]{background:#a4d6b7;color:#193426}.hr-reader summary{cursor:pointer;min-height:44px;padding:12px 0}.hr-reader a,.hr-reader summary,.hr-reader button{touch-action:manipulation}.hr-reader :focus-visible{outline:2px solid #569273;outline-offset:3px}.hr-reader a{overflow-wrap:anywhere}.hr-note{border-left:2px solid #bba97e;padding-left:20px}.hr-notice{border:1px solid #bcad80;padding:14px;line-height:1.6}.hr-history{border-top:1px solid #ccd3c4;margin-top:30px;padding-top:12px}.hr-takeaways{padding-left:22px}.hr-takeaways li{padding:14px 0;border-bottom:1px solid #d5d9cd}.hr-type{display:block;text-transform:uppercase;font-size:11px;letter-spacing:1px;color:#687b68}.hr-ancillary{max-width:1000px}.hr-ancillary pre{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7}.hr-ancillary blockquote{border-left:2px solid var(--accent,#a4d6b7);padding-left:18px}.hr-ancillary p[id]{scroll-margin-top:24px;padding:18px;border:1px solid var(--line,#344b40);line-height:1.8}.hr-ancillary :target{outline:2px solid var(--gold,#c3b38b)}
@@ -254,7 +254,10 @@ def _reader(connection, item_id, analysis_id=None):
         for url, note, provenance, at in captures:
             body += f'<li><strong>{esc(provenance[:1].upper() + provenance[1:])}</strong> · {esc(at)}'
             if url:
-                body += f'<br><a href="{esc(url)}">{esc(url)}</a>'
+                if url.startswith(('http://', 'https://')):
+                    body += f'<br><a href="{esc(url)}">{esc(url)}</a>'
+                else:
+                    body += f'<br>{esc(url)}'
             body += f'<p>Note: {esc(note)}</p></li>' if note else '</li>'
         body += '</ol></details>'
         body += discovery.item_metadata(connection, item_id) + kev.item_metadata(connection, item_id)
@@ -267,10 +270,11 @@ def _reader(connection, item_id, analysis_id=None):
         side += f'<p>Direct source: <a href="/items/{tid}">{esc(ttitle)}</a></p>'
     if job:
         from . import scheduling
-        side += '<p class="hr-notice">' + esc(scheduling.description(connection, job[2])) + '</p>'
+        snapshot = scheduling.load_snapshot(connection)
+        side += '<p class="hr-notice">' + esc(scheduling.description(connection, job[2], snapshot=snapshot)) + '</p>'
         if job[0] not in ('running', 'proposed', 'resolved') and not resolved_target:
             side += f'<form method="post" action="/jobs/{job[2]}/process-now"><button>Process now</button></form>'
-        paused = job[0] in ('waiting', 'running') and not runtime.settings(connection)['analysis_enabled']
+        paused = job[0] in ('waiting', 'running') and not snapshot.policy['analysis_enabled']
         work = ('Waiting for analysis' if job[0] == 'waiting' else 'Analyzed' if job[0] == 'proposed' else
                 'Resolved' if job[0] == 'resolved' else
                 esc(state) if item[1] in ('preparing', 'waiting_for_inference', 'analyzing', 'needs_owner_action', 'retry_at') else esc(job[0].capitalize()))
@@ -282,13 +286,24 @@ def _reader(connection, item_id, analysis_id=None):
                      'An active analysis may finish. '
                      '<a href="/settings">Enable analysis in Settings</a>.</p>')
         if job[1]:
-            side += f'<p>Worker issue: {esc(job[1])}</p>'
+            issue = activity.redact_text(job[1])
+            if issue:
+                side += f'<p>Worker issue: {esc(issue)}</p>'
         if job[0] in ('retry_at', 'needs_owner_action') and not resolved_target:
             side += ('<p>Check <a href="/settings">Settings</a> and <a href="/backlog">Work backlog</a> to resolve access or provider issues.</p>'
                      f'<form method="post" action="/jobs/{job[2]}/retry"><button>Retry job</button></form>')
-        pause = connection.execute('SELECT reason,retry_at FROM provider_pause WHERE id=1').fetchone()
-        if pause and not aid and not resolved_target:
-            side += f'<p class="hr-notice">Provider pause: {esc(pause[0])}. Observed provider reset: {esc(pause[1] or "not supplied; owner retry required")}.</p>'
+        if not aid and not resolved_target:
+            if snapshot.auth_pause:
+                side += (
+                    f'<p class="hr-notice">Provider authentication pause: {esc(snapshot.auth_pause)}. '
+                    'Owner action required (reconnect or resolve eligibility, then Retry job).</p>'
+                )
+            if snapshot.provider_pause:
+                pause_reason, pause_retry_at = snapshot.provider_pause
+                side += (
+                    f'<p class="hr-notice">Provider pause: {esc(pause_reason)}. '
+                    f'Observed provider reset: {esc(pause_retry_at or "not supplied; owner retry required")}.</p>'
+                )
     proposals = connection.execute('SELECT p.id,p.status FROM proposals p JOIN analyses a ON a.id=p.analysis_id JOIN source_versions v ON v.id=a.version_id WHERE v.item_id=? ' + ('AND a.id=? ' if analysis_id else '') + 'ORDER BY p.id DESC', (item_id, aid) if analysis_id else (item_id,)).fetchall()
     side += '<h3>Page proposals</h3>' + (''.join(f'<p><a href="/proposals/{pid}">Review proposal #{pid}</a> · {esc(state)}</p>' for pid, state in proposals) or '<p>No proposal is ready for review.</p>')
     side += '<details><summary>Source and analysis history</summary>'

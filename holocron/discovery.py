@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS discoveries (
  relevance TEXT NOT NULL, novelty TEXT NOT NULL,
  UNIQUE(source_id, native_id)
 );
+CREATE INDEX IF NOT EXISTS idx_discoveries_item_id ON discoveries(item_id, id);
 """
 SCHEMA += hn.SCHEMA
 
@@ -153,26 +154,14 @@ def parse_feed(data, base_url):
 
 def fetch_feed(url, headers):
     """Read an explicitly approved public feed without redirects or credentials."""
-    import ipaddress
-    import socket
-    import urllib.error
-    import urllib.request
-    from urllib.parse import urlsplit
-    from .app import canonical_url
-    from .worker import _NoRedirect
-    canonical_url(url)
-    for family, _, _, _, address in socket.getaddrinfo(urlsplit(url).hostname, None):
-        if family in (socket.AF_INET, socket.AF_INET6) and not ipaddress.ip_address(address[0]).is_global:
-            raise ValueError('Feed hostname resolves to a private address.')
-    opener = urllib.request.build_opener(_NoRedirect)
-    request = urllib.request.Request(url, headers={'User-Agent': 'Holocron/0.1 (owner-approved feed reader)', **headers})
-    try:
-        with opener.open(request, timeout=20) as response:
-            return response.status, response.headers, response.read(2_000_001)
-    except urllib.error.HTTPError as error:
-        if error.code == 304:
-            return 304, error.headers, b''
-        raise
+    from .public_fetch import read_public_bytes
+    return read_public_bytes(
+        url,
+        2_000_000,
+        headers=headers,
+        user_agent='Holocron/0.1 (owner-approved feed reader)',
+        allow_not_modified=True,
+    )
 
 
 def poll_next(database, fetcher=fetch_feed, *, now=None, kind="feed", parser=parse_feed, ingester=ingest):

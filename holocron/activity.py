@@ -2,11 +2,10 @@
 
 import html
 import json
+import math
 import re
 from datetime import datetime, timedelta, timezone
-from urllib.parse import parse_qs, urlencode, urlsplit
-
-from . import runtime
+from urllib.parse import parse_qs, urlsplit
 
 _REAL_DATETIME = datetime
 
@@ -51,6 +50,10 @@ CREATE INDEX IF NOT EXISTS idx_processing_attempts_started_at
     ON processing_attempts(started_at);
 CREATE INDEX IF NOT EXISTS idx_processing_attempts_task_type
     ON processing_attempts(task_type);
+CREATE INDEX IF NOT EXISTS idx_processing_attempts_job_status
+    ON processing_attempts(job_id, status);
+CREATE INDEX IF NOT EXISTS idx_processing_attempts_stage_claim
+    ON processing_attempts(stage, claim_token);
 """
 
 _SECRET_PATTERNS = (
@@ -137,7 +140,7 @@ def _safe_int(value):
 def _safe_float(value):
     if isinstance(value, bool):
         return None
-    if isinstance(value, (int, float)) and value >= 0:
+    if isinstance(value, (int, float)) and math.isfinite(value) and value >= 0:
         return float(value)
     return None
 
@@ -649,8 +652,14 @@ def _effective_status(attempt, job_map, now_iso):
     status = attempt["status"]
     if status == "running" and attempt["job_id"] is not None:
         job = job_map.get(attempt["job_id"])
-        if not job or job["status"] != "running" or (job["lease_until"] and job["lease_until"] < now_iso):
+        if not job or job["status"] != "running":
             return "interrupted"
+        if job["lease_until"]:
+            lease_dt = _parse_iso(job["lease_until"])
+            now_dt = _parse_iso(now_iso)
+            lease_active = (lease_dt > now_dt) if (lease_dt and now_dt) else (job["lease_until"] > now_iso)
+            if not lease_active:
+                return "interrupted"
         if attempt["claim_token"] and job["claim_token"] and attempt["claim_token"] != job["claim_token"]:
             return "interrupted"
     return status
@@ -860,78 +869,90 @@ _CSS = """<style>
 </style>"""
 
 
+_ATTEMPT_SELECT_COLS = (
+    "a.id, a.job_id, a.item_id, a.source_version_id, a.task_type, a.stage, a.status, "
+    "a.outcome, a.provider, a.model, a.billing_mode, a.started_at, a.ended_at, a.claim_token, "
+    "a.provider_event_id, a.usage_origin, a.usage_unit, a.input_quantity, a.output_quantity, "
+    "a.total_quantity, a.cached_input_quantity, a.reasoning_output_quantity, "
+    "a.estimate_input_quantity, a.estimate_output_quantity, a.estimate_unit, "
+    "a.cost_usd, a.cost_origin, a.usage_note, a.rate_limit_note, a.retry_at, "
+    "COALESCE((SELECT title FROM source_versions WHERE id = a.source_version_id), "
+    "(SELECT title FROM source_versions WHERE item_id = a.item_id ORDER BY id DESC LIMIT 1), "
+    "(SELECT original_url FROM source_items WHERE id = a.item_id))"
+)
+
+
+def _attempt_from_row(row, job_map, now_iso):
+    item = {
+        "id": row[0],
+        "job_id": row[1],
+        "item_id": row[2],
+        "source_version_id": row[3],
+        "task_type": row[4],
+        "stage": row[5],
+        "status": row[6],
+        "outcome": row[7],
+        "provider": row[8],
+        "model": row[9],
+        "billing_mode": row[10],
+        "started_at": row[11],
+        "ended_at": row[12],
+        "claim_token": row[13],
+        "provider_event_id": row[14],
+        "usage_origin": row[15],
+        "usage_unit": row[16],
+        "input_quantity": row[17],
+        "output_quantity": row[18],
+        "total_quantity": row[19],
+        "cached_input_quantity": row[20],
+        "reasoning_output_quantity": row[21],
+        "estimate_input_quantity": row[22],
+        "estimate_output_quantity": row[23],
+        "estimate_unit": row[24],
+        "cost_usd": row[25],
+        "cost_origin": row[26],
+        "usage_note": row[27],
+        "rate_limit_note": row[28],
+        "retry_at": row[29],
+        "source_label": row[30],
+    }
+    item["effective_status"] = _effective_status(item, job_map, now_iso)
+    if item["usage_origin"] == "provider_reported":
+        item["effective_usage_origin"] = "provider_reported"
+    elif _is_local_no_inference(item):
+        item["effective_usage_origin"] = "not_applicable"
+    elif item["effective_status"] == "interrupted":
+        item["effective_usage_origin"] = "unavailable"
+    else:
+        item["effective_usage_origin"] = item["usage_origin"]
+    return item
+
+
 def _load_attempts(connection, job_map, now_iso):
     rows = connection.execute(
-        "SELECT a.id, a.job_id, a.item_id, a.source_version_id, a.task_type, a.stage, a.status, "
-        "a.outcome, a.provider, a.model, a.billing_mode, a.started_at, a.ended_at, a.claim_token, "
-        "a.provider_event_id, a.usage_origin, a.usage_unit, a.input_quantity, a.output_quantity, "
-        "a.total_quantity, a.cached_input_quantity, a.reasoning_output_quantity, "
-        "a.estimate_input_quantity, a.estimate_output_quantity, a.estimate_unit, "
-        "a.cost_usd, a.cost_origin, a.usage_note, a.rate_limit_note, a.retry_at, "
-        "COALESCE((SELECT title FROM source_versions WHERE id = a.source_version_id), "
-        "(SELECT title FROM source_versions WHERE item_id = a.item_id ORDER BY id DESC LIMIT 1), "
-        "(SELECT original_url FROM source_items WHERE id = a.item_id)) "
+        f"SELECT {_ATTEMPT_SELECT_COLS} "
         "FROM processing_attempts a ORDER BY a.started_at DESC, a.id DESC"
     ).fetchall()
-    attempts = []
-    for row in rows:
-        item = {
-            "id": row[0],
-            "job_id": row[1],
-            "item_id": row[2],
-            "source_version_id": row[3],
-            "task_type": row[4],
-            "stage": row[5],
-            "status": row[6],
-            "outcome": row[7],
-            "provider": row[8],
-            "model": row[9],
-            "billing_mode": row[10],
-            "started_at": row[11],
-            "ended_at": row[12],
-            "claim_token": row[13],
-            "provider_event_id": row[14],
-            "usage_origin": row[15],
-            "usage_unit": row[16],
-            "input_quantity": row[17],
-            "output_quantity": row[18],
-            "total_quantity": row[19],
-            "cached_input_quantity": row[20],
-            "reasoning_output_quantity": row[21],
-            "estimate_input_quantity": row[22],
-            "estimate_output_quantity": row[23],
-            "estimate_unit": row[24],
-            "cost_usd": row[25],
-            "cost_origin": row[26],
-            "usage_note": row[27],
-            "rate_limit_note": row[28],
-            "retry_at": row[29],
-            "source_label": row[30],
-        }
-        item["effective_status"] = _effective_status(item, job_map, now_iso)
-        if item["usage_origin"] == "provider_reported":
-            item["effective_usage_origin"] = "provider_reported"
-        elif _is_local_no_inference(item):
-            item["effective_usage_origin"] = "not_applicable"
-        elif item["effective_status"] == "interrupted":
-            item["effective_usage_origin"] = "unavailable"
-        else:
-            item["effective_usage_origin"] = item["usage_origin"]
-        attempts.append(item)
-    return attempts
+    return [_attempt_from_row(row, job_map, now_iso) for row in rows]
 
 
 def _render_attempt_detail(connection, attempt_id, *, now=None):
     now_dt = now or datetime.now(timezone.utc)
     now_iso = now_dt.isoformat()
-    jobs = {
-        row[0]: {"status": row[1], "lease_until": row[2], "claim_token": row[3]}
-        for row in connection.execute("SELECT id, status, lease_until, claim_token FROM jobs").fetchall()
-    }
-    attempts = [a for a in _load_attempts(connection, jobs, now_iso) if a["id"] == attempt_id]
-    if not attempts:
+    row = connection.execute(
+        f"SELECT {_ATTEMPT_SELECT_COLS}, j.status, j.lease_until, j.claim_token "
+        "FROM processing_attempts a LEFT JOIN jobs j ON j.id = a.job_id "
+        "WHERE a.id = ?",
+        (attempt_id,),
+    ).fetchone()
+    if not row:
         return None
-    attempt = attempts[0]
+    job_map = (
+        {row[1]: {"status": row[31], "lease_until": row[32], "claim_token": row[33]}}
+        if row[1] is not None and row[31] is not None
+        else {}
+    )
+    attempt = _attempt_from_row(row, job_map, now_iso)
     eff_status = attempt["effective_status"]
     source_html = (
         f'<a href="/items/{attempt["item_id"]}">{_esc(attempt["source_label"] or f"Source item #{attempt["item_id"]}")}</a>'
@@ -1013,15 +1034,18 @@ def render(connection, path, *, now=None):
         period = "all"
     task_filter = params.get("task_type", [""])[0].strip()
 
-    pause = connection.execute("SELECT reason, retry_at FROM provider_pause WHERE id = 1").fetchone()
-    rt = runtime.settings(connection)
+    from . import scheduling, source_links
+    snapshot = scheduling.load_snapshot(connection, now_dt)
+    rt = snapshot.policy
+    auth_pause = snapshot.auth_pause
+    pause = snapshot.provider_pause
     jobs_rows = connection.execute(
         "SELECT j.id, j.item_id, i.original_url, j.status, j.created_at, j.attempts, "
         "j.retry_at, j.last_error, j.priority, j.lease_until, j.claim_token, i.status, "
         "COALESCE((SELECT title FROM source_versions WHERE item_id = j.item_id ORDER BY id DESC LIMIT 1), "
         "(SELECT title FROM discoveries WHERE item_id = j.item_id ORDER BY id LIMIT 1), i.original_url) "
         "FROM jobs j JOIN source_items i ON i.id = j.item_id ORDER BY j.priority DESC, "
-        "EXISTS(SELECT 1 FROM captures c WHERE c.item_id = j.item_id AND c.provenance IN ('manual capture', 'owner-supplied source text', 'direct-source recovery')) DESC, j.id"
+        f"EXISTS(SELECT 1 FROM captures c WHERE c.item_id = j.item_id AND c.provenance IN {scheduling.MANUAL_PROVENANCES_SQL}) DESC, j.id"
     ).fetchall()
     job_map = {
         row[0]: {"status": row[3], "lease_until": row[9], "claim_token": row[10]}
@@ -1061,6 +1085,11 @@ def render(connection, path, *, now=None):
              ' (equal times: all day). Workload cap: ' + _esc(str(rt['workload_cap']) if rt['workload_cap'] else 'uncapped') +
              ' · ' + str(admitted) + ' analysis admissions in the last rolling 24 hours, including retries. Acquisition and eligibility waits are not inference attempts. '
              'Process now bypasses hours once; other waits still apply.</div>')
+    if auth_pause:
+        body += (
+            f'<div class="pu-banner"><strong>Provider authentication pause:</strong> {_esc(auth_pause)} · '
+            "Owner action required (reconnect or resolve eligibility, then Retry job).</div>"
+        )
     if pause:
         body += (
             f'<div class="pu-banner"><strong>Provider pause:</strong> {_esc(pause[0])} · '
@@ -1083,7 +1112,7 @@ def render(connection, path, *, now=None):
     if active_attempts:
         for active in active_attempts:
             src = (
-                f'<a href="/items/{active["item_id"]}">{_esc(active["source_label"])}</a>'
+                f'<a href="/items/{active["item_id"]}">{_esc(active["source_label"] or f"Source item #{active["item_id"]}")}</a>'
                 if active["item_id"] is not None
                 else "Not source-specific"
             )
@@ -1124,12 +1153,11 @@ def render(connection, path, *, now=None):
     )
 
     by_task = _aggregate_rows(filtered, lambda a: a["task_type"])
-    by_source = _aggregate_rows(
-        filtered,
-        lambda a: (a["item_id"], a["source_label"] or f"Source item #{a['item_id']}")
-        if a["item_id"] is not None
-        else (None, "Not source-specific"),
-    )
+    by_source = _aggregate_rows(filtered, lambda a: a["item_id"])
+    source_labels = {row[1]: row[12] for row in jobs_rows if row[12]}
+    for a in filtered:
+        if a["item_id"] is not None and a["item_id"] not in source_labels and a["source_label"]:
+            source_labels[a["item_id"]] = a["source_label"]
     by_provider_model = _aggregate_rows(
         filtered,
         lambda a: (a["provider"] or "local", a["model"] or "none", a["billing_mode"]),
@@ -1158,9 +1186,16 @@ def render(connection, path, *, now=None):
             "<th>Local estimate (unmeasured)</th><th>Unknown attempts</th><th>Cost</th>"
             "</tr></thead><tbody>"
         )
-        for (src_id, src_label), bucket in sorted(
-            by_source.items(), key=lambda pair: (pair[0][0] is None, pair[0][1].casefold())
+        def _source_label(src_id):
+            if src_id is None:
+                return "Not source-specific"
+            return source_labels.get(src_id) or f"Source item #{src_id}"
+
+        for src_id, bucket in sorted(
+            by_source.items(),
+            key=lambda pair: (pair[0] is None, _source_label(pair[0]).casefold(), pair[0] or 0),
         ):
+            src_label = _source_label(src_id)
             src_cell = (
                 f'<a href="/items/{src_id}">{_esc(src_label)}</a>'
                 if src_id is not None
@@ -1262,16 +1297,22 @@ def render(connection, path, *, now=None):
         if attempt["job_id"] is not None:
             attempts_by_job.setdefault(attempt["job_id"], []).append(attempt)
 
-    from . import scheduling, source_links
     for jid, iid, url, status, created, attempts_count, retry, error, priority, lease, _, item_status, title in jobs_rows:
         resolved = status == "resolved" or source_links.is_resolved(connection, iid)
-        decision = scheduling.eligibility(connection, jid, now_dt)
+        decision = scheduling.eligibility(
+            connection,
+            jid,
+            now_dt,
+            snapshot=snapshot,
+            job_row=(iid, status, retry, lease, attempts_count, error),
+            resolved=resolved,
+        )
         reason = decision[1]
         eligible = (
             "completed" if status == "proposed"
             else "resolved" if resolved
-            else "running; lease until " + scheduling.format_time(decision[2], rt)
-            if decision[1].startswith("Running;") else scheduling.format_time(decision[2], rt)
+            else "running; lease until " + scheduling.format_time(decision[2], rt, tz=snapshot.tz)
+            if decision[1].startswith("Running;") else scheduling.format_time(decision[2], rt, tz=snapshot.tz)
         )
         age = _format_duration(created, now_iso, now_dt)
         latest_link = ""

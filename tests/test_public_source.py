@@ -103,6 +103,9 @@ class _FakeSocket:
     def close(self):
         self.closed = True
 
+    def do_handshake(self):
+        pass
+
 
 class _FakeSSLContext:
     def __init__(self, harness):
@@ -110,7 +113,7 @@ class _FakeSSLContext:
         self.verify_mode = ssl.CERT_REQUIRED
         self.check_hostname = True
 
-    def wrap_socket(self, sock, *, server_hostname=None):
+    def wrap_socket(self, sock, *, server_hostname=None, do_handshake_on_connect=True):
         sock.tls_wrapped = True
         sock.server_hostname = server_hostname
         self.harness.tls_handshakes.append((sock.connected_to, server_hostname, self.verify_mode, self.check_hostname))
@@ -232,20 +235,23 @@ class PublicSourceTransportTest(unittest.TestCase):
             "HTTPS_PROXY": "http://127.0.0.1:9999",
             "ALL_PROXY": "http://127.0.0.1:9999",
         }, clear=False):
-            source, harness = self.fetch("https://publisher.example:8443/article", article)
+            source, harness = self.fetch("https://publisher.example/article", article)
         self.assertEqual(source["title"], "Pinned")
         # Connected strictly to resolved public IP, never proxy 127.0.0.1:9999.
-        self.assertEqual([c.connected_to for c in harness.connections], [("93.184.216.34", 8443), ("93.184.216.34", 8443)])
+        self.assertEqual([c.connected_to for c in harness.connections], [("93.184.216.34", 443), ("93.184.216.34", 443)])
         # TLS verified with SNI = original hostname and CERT_REQUIRED + check_hostname.
         self.assertEqual(harness.tls_handshakes, [
-            (("93.184.216.34", 8443), "publisher.example", ssl.CERT_REQUIRED, True),
-            (("93.184.216.34", 8443), "publisher.example", ssl.CERT_REQUIRED, True),
+            (("93.184.216.34", 443), "publisher.example", ssl.CERT_REQUIRED, True),
+            (("93.184.216.34", 443), "publisher.example", ssl.CERT_REQUIRED, True),
         ])
-        # Host header preserved with non-default port and origin-form target (not proxy URI).
+        # Host header preserved with origin-form target (not proxy URI).
         article_req = harness.requests[1][1].decode("iso-8859-1")
         self.assertTrue(article_req.startswith("GET /article HTTP/1.1\r\n"))
-        self.assertIn("Host: publisher.example:8443\r\n", article_req)
+        self.assertIn("Host: publisher.example\r\n", article_req)
         self.assertIn("Accept-Encoding: identity\r\n", article_req)
+        # Non-standard ports are rejected by default.
+        with self.assertRaisesRegex(ValueError, "port is not allowed"):
+            self.fetch("https://publisher.example:8443/article", article)
 
     def test_dns_rebinding_cannot_redirect_connection_to_private_ip(self):
         # First resolution (robots) is public; article resolution returns public on its

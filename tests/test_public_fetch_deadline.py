@@ -101,6 +101,10 @@ class PublicFetchDeadlineTest(unittest.TestCase):
         self.wire_timeout([b'HTTP/1.1 200 OK\r\nX-Slow: '] + [b'x'] * 60 +
                           [b'\r\nContent-Length: 0\r\n\r\n'])
 
+    def test_eof_delimited_body_trickle_is_not_misread_as_clean_eof(self):
+        head = b'HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n'
+        self.wire_timeout([head] + [b'x'] * 60)
+
     def test_stalled_tls_handshake_releases_worker_and_closes_transport(self):
         client, server = socket.socketpair()
         started = time.monotonic()
@@ -117,6 +121,50 @@ class PublicFetchDeadlineTest(unittest.TestCase):
         finally:
             client.close()
             server.close()
+
+    def test_trickled_tls_handshake_releases_worker_and_closes_transport(self):
+        client, server = socket.socketpair()
+        stop = threading.Event()
+        peer_closed = threading.Event()
+
+        def trickle_tls():
+            try:
+                server.settimeout(1.0)
+                client_hello = server.recv(4096)
+                if not client_hello:
+                    return
+                # TLS 1.2 handshake record header claiming 80 bytes, then trickle 1 byte/25ms (2.0s total).
+                server.sendall(b'\x16\x03\x03\x00\x50')
+                for _ in range(80):
+                    if stop.wait(0.025):
+                        break
+                    server.sendall(b'\x02')
+                server.settimeout(1.0)
+                while server.recv(4096):
+                    pass
+                peer_closed.set()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                peer_closed.set()
+            finally:
+                server.close()
+
+        feeder = threading.Thread(target=trickle_tls)
+        feeder.start()
+        started = time.monotonic()
+        try:
+            with patch.object(pf, 'resolve_public_addresses', return_value=[]), \
+                 patch.object(pf, '_connect_pinned', return_value=client):
+                with self.assertRaisesRegex(TimeoutError, 'time budget'):
+                    pf.read_public_hop('https://publisher.example/article', 512000, timeout=self.BUDGET)
+            elapsed = time.monotonic() - started
+            self.assertLess(elapsed, 0.65, f'trickled TLS handshake blocked for {elapsed:.3f}s')
+            self.assertEqual(client.fileno(), -1, 'client socket leaked')
+        finally:
+            stop.set()
+            client.close()
+            feeder.join(2)
+        self.assertFalse(feeder.is_alive(), 'wire feeder leaked')
+        self.assertTrue(peer_closed.is_set(), 'peer did not observe transport cleanup')
 
     def test_stalled_request_send_releases_worker_and_closes_transport(self):
         client, server = socket.socketpair()

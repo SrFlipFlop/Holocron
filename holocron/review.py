@@ -22,6 +22,8 @@ CREATE TABLE IF NOT EXISTS review_decisions (
  decision TEXT NOT NULL, topic TEXT NOT NULL, body TEXT NOT NULL,
  findings TEXT NOT NULL, citations TEXT NOT NULL, created_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_page_versions_page_id ON page_versions(page_id, id);
+CREATE INDEX IF NOT EXISTS idx_review_decisions_proposal_id ON review_decisions(proposal_id, id);
 """
 
 

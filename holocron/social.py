@@ -184,12 +184,32 @@ def initialize(connection):
     connection.executescript(SCHEMA)
     columns = {row[1] for row in connection.execute("PRAGMA table_info(social_post_contexts)")}
     if "commentary_coverage" not in columns:
-        connection.execute(
-            "ALTER TABLE social_post_contexts ADD COLUMN commentary_coverage TEXT NOT NULL DEFAULT 'excerpt'"
-        )
-        connection.execute(
-            "UPDATE social_post_contexts SET commentary_coverage = 'truncated' WHERE length(commentary) >= 40000"
-        )
+        started = not connection.in_transaction
+        if started:
+            connection.execute("BEGIN IMMEDIATE")
+        else:
+            connection.execute("SAVEPOINT social_commentary_coverage_migration")
+        try:
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(social_post_contexts)")}
+            if "commentary_coverage" not in columns:
+                connection.execute(
+                    "ALTER TABLE social_post_contexts ADD COLUMN commentary_coverage TEXT NOT NULL DEFAULT 'excerpt'"
+                )
+                connection.execute(
+                    "UPDATE social_post_contexts SET commentary_coverage = 'truncated' WHERE length(commentary) >= 40000"
+                )
+        except Exception:
+            if started:
+                connection.rollback()
+            else:
+                connection.execute("ROLLBACK TO SAVEPOINT social_commentary_coverage_migration")
+                connection.execute("RELEASE SAVEPOINT social_commentary_coverage_migration")
+            raise
+        else:
+            if started:
+                connection.commit()
+            else:
+                connection.execute("RELEASE SAVEPOINT social_commentary_coverage_migration")
 
 
 def _extract_host(url_or_host):
@@ -219,6 +239,34 @@ _VOID_TAGS = frozenset({
     "link", "meta", "param", "source", "track", "wbr",
 })
 
+_P_CLOSING_TAGS = frozenset({
+    "address", "article", "aside", "blockquote", "div", "dl", "fieldset",
+    "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr",
+    "main", "nav", "ol", "p", "pre", "section", "table", "ul",
+})
+
+_P_SCOPE_BOUNDARIES = frozenset({
+    "article", "aside", "blockquote", "body", "button", "caption", "dd",
+    "details", "dialog", "div", "dl", "dt", "fieldset", "figcaption",
+    "figure", "footer", "form", "header", "html", "li", "main", "nav",
+    "ol", "section", "table", "tbody", "td", "tfoot", "th", "thead",
+    "tr", "ul",
+})
+
+_LI_SCOPE_BOUNDARIES = frozenset({
+    "ul", "ol", "menu", "article", "section", "table", "tbody", "td",
+    "tfoot", "th", "thead", "tr", "blockquote", "body", "html",
+})
+
+_DL_SCOPE_BOUNDARIES = frozenset({
+    "dl", "ul", "ol", "menu", "article", "section", "table", "tbody",
+    "td", "tfoot", "th", "thead", "tr", "blockquote", "body", "html",
+})
+
+_A_SCOPE_BOUNDARIES = frozenset({
+    "article", "body", "html", "table", "td", "th",
+}) | _CHROME_TAGS
+
 
 class _SocialParser(html.parser.HTMLParser):
     def __init__(self):
@@ -227,23 +275,77 @@ class _SocialParser(html.parser.HTMLParser):
         self.og_title = ""
         self.author = ""
         self.published_at = None
-        self.description = ""
         self.parts = []
         self.links = []
         self.article_parts = []
         self.article_links = []
+        self._tag_stack = []
+        self._article_stack = []
         self._hidden = 0
-        self._depth = 0
-        self._article_depths = []
         self._in_title = False
         self._active_href = None
         self._active_link_parts = []
         self._active_link_in_article = False
 
+    @property
+    def _in_article(self):
+        return "article" in self._tag_stack or any(self._article_stack)
+
+    def _flush_active_link(self):
+        if self._active_href is not None:
+            label = " ".join("".join(self._active_link_parts).split())
+            self.links.append((self._active_href, label))
+            if self._active_link_in_article:
+                self.article_links.append((self._active_href, label))
+            self._active_href = None
+            self._active_link_parts = []
+            self._active_link_in_article = False
+
+    def _pop_tag(self):
+        popped = self._tag_stack.pop()
+        self._article_stack.pop()
+        if popped in _CHROME_TAGS and self._hidden:
+            self._hidden -= 1
+        if popped == "title":
+            self._in_title = False
+        if popped == "a" and not self._hidden:
+            self._flush_active_link()
+        return popped
+
+    def _unwind_to(self, index):
+        while len(self._tag_stack) > index:
+            self._pop_tag()
+
+    def _auto_close(self, target_tags, boundaries):
+        for idx in range(len(self._tag_stack) - 1, -1, -1):
+            open_tag = self._tag_stack[idx]
+            if open_tag in target_tags:
+                self._unwind_to(idx)
+                return
+            if open_tag in boundaries:
+                return
+
     def handle_starttag(self, tag, attrs):
         fields = dict(attrs)
+        if tag in _P_CLOSING_TAGS:
+            self._auto_close({"p"}, _P_SCOPE_BOUNDARIES)
+        if tag == "li":
+            self._auto_close({"li"}, _LI_SCOPE_BOUNDARIES)
+        elif tag in ("dt", "dd"):
+            self._auto_close({"dt", "dd"}, _DL_SCOPE_BOUNDARIES)
+        elif tag == "a":
+            self._auto_close({"a"}, _A_SCOPE_BOUNDARIES)
+            if not self._hidden:
+                self._flush_active_link()
         if tag not in _VOID_TAGS:
-            self._depth += 1
+            self._tag_stack.append(tag)
+            self._article_stack.append(
+                tag == "article" or (fields.get("role") or "").strip().lower() == "article"
+            )
+            if tag in _CHROME_TAGS:
+                self._hidden += 1
+            if tag == "title":
+                self._in_title = True
         if tag == "meta":
             name = (fields.get("property") or fields.get("name") or "").strip().lower()
             content = (fields.get("content") or "").strip()
@@ -254,56 +356,40 @@ class _SocialParser(html.parser.HTMLParser):
                     self.og_title = content
                 elif name in ("article:published_time", "datepublished", "pubdate") and not self.published_at:
                     self.published_at = content
-                elif name in ("og:description", "twitter:description", "description") and not self.description:
-                    self.description = content
-        if tag in _CHROME_TAGS:
-            self._hidden += 1
-        if tag == "article" or (fields.get("role") or "").strip().lower() == "article":
-            self._article_depths.append(self._depth)
-        if tag == "title":
-            self._in_title = True
         if tag in ("p", "h1", "h2", "h3", "li", "blockquote", "br") and not self._hidden:
             self.parts.append("\n")
-            if self._article_depths:
+            if self._in_article:
                 self.article_parts.append("\n")
         if tag == "a" and not self._hidden:
             href = (fields.get("href") or "").strip()
             if href:
                 self._active_href = href
                 self._active_link_parts = []
-                self._active_link_in_article = bool(self._article_depths)
+                self._active_link_in_article = self._in_article
 
     def handle_endtag(self, tag):
         # HTMLParser emits an end event for self-closing void elements, but
         # those elements never opened a structural scope in handle_starttag.
         if tag in _VOID_TAGS:
             return
-        if tag in _CHROME_TAGS and self._hidden:
-            self._hidden -= 1
-        if self._article_depths and self._depth <= self._article_depths[-1]:
-            self._article_depths.pop()
-        if tag not in _VOID_TAGS and self._depth > 0:
-            self._depth -= 1
-        if tag == "title":
-            self._in_title = False
-        if tag == "a" and self._active_href is not None:
-            label = " ".join("".join(self._active_link_parts).split())
-            self.links.append((self._active_href, label))
-            if self._active_link_in_article:
-                self.article_links.append((self._active_href, label))
-            self._active_href = None
-            self._active_link_parts = []
-            self._active_link_in_article = False
+        for idx in range(len(self._tag_stack) - 1, -1, -1):
+            if self._tag_stack[idx] == tag:
+                self._unwind_to(idx)
+                return
 
     def handle_data(self, data):
         if self._in_title:
             self.title += data
         elif not self._hidden:
             self.parts.append(data)
-            if self._article_depths:
+            if self._in_article:
                 self.article_parts.append(data)
             if self._active_href is not None:
                 self._active_link_parts.append(data)
+
+    def close(self):
+        super().close()
+        self._flush_active_link()
 
 
 def _is_platform_internal_link(url):
@@ -359,6 +445,8 @@ def _looks_like_blocked_shell(text, title, *, has_article, has_candidates):
 def inspect_social_document(original_url, final_url, raw_html):
     """Classify an accessible public X/LinkedIn response into linked, ambiguous, standalone, or blocked."""
     platform = platform_name(original_url)
+    if platform == "Social":
+        platform = platform_name(final_url)
     final_canon = canonical_url(final_url)
     orig_canon = canonical_url(original_url)
 
@@ -383,6 +471,7 @@ def inspect_social_document(original_url, final_url, raw_html):
 
     parser = _SocialParser()
     parser.feed(raw_html)
+    parser.close()
     title = " ".join((parser.og_title or parser.title).split())[:300]
     author = " ".join(parser.author.split())[:200]
     article_text = "\n".join(
@@ -619,11 +708,13 @@ def link_social_resolution(
         "SELECT id FROM source_items WHERE canonical_url = ?",
         (target_identity,),
     ).fetchone()[0]
-    target_item_id = source_links.terminal_item(connection, target_item_id, forbidden=(origin_item_id,))
-    connection.execute(
-        "INSERT OR IGNORE INTO source_associations (origin_item_id, target_item_id, relation, note, created_at) "
-        "VALUES (?, ?, ?, ?, ?)",
-        (origin_item_id, target_item_id, relation, note, now),
+    target_item_id = source_links.record_resolution_link(
+        connection,
+        origin_item_id,
+        target_item_id,
+        relation=relation,
+        note=note,
+        now=now,
     )
     connection.execute(
         "INSERT INTO captures (item_id, original_url, note, provenance, captured_at) VALUES (?, ?, ?, ?, ?)",

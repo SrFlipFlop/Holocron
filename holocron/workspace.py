@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from . import runtime, social, source_links
+from . import activity, social, source_links
 
 
 def _esc(value):
@@ -113,16 +113,13 @@ def _recent_batches(connection):
     return f'<details><summary>Recent batch captures ({len(rows)})</summary><ul>{items}</ul></details>'
 
 
-_SOCIAL_HOSTS = social.SOCIAL_HOSTS
-
-
 def _items(connection):
     rows = connection.execute(
         'SELECT i.id, COALESCE((SELECT title FROM source_versions WHERE item_id=i.id ORDER BY id DESC LIMIT 1),'
         '(SELECT title FROM discoveries WHERE item_id=i.id ORDER BY id LIMIT 1),i.original_url),i.original_url,i.status,'
-        'j.status,j.last_error FROM source_items i LEFT JOIN jobs j ON j.item_id=i.id ORDER BY i.id DESC').fetchall()
+        'j.status,j.last_error,j.id FROM source_items i LEFT JOIN jobs j ON j.item_id=i.id ORDER BY i.id DESC').fetchall()
     result = []
-    for i, t, original_url, s, j, e in rows:
+    for i, t, original_url, s, j, e, jid in rows:
         resolved = source_links.resolved_target(connection, i)
         target = resolved[:2] if resolved else None
         linked_notes = []
@@ -138,7 +135,7 @@ def _items(connection):
                 linked_commentary.append(ctx['commentary'])
         ctx_self = social.get_context(connection, i)
         result.append(dict(
-            id=i, title=t, original_url=original_url, status=s, job=j, error=e,
+            id=i, title=t, original_url=original_url, status=s, job=j, job_id=jid, error=e,
             resolved_target=target,
             needs_selection=bool(ctx_self and ctx_self['resolution_state'] == 'needs_selection' and ctx_self['candidates']),
             notes=connection.execute("SELECT note FROM captures WHERE item_id=? AND note<>'' ORDER BY id", (i,)).fetchall(),
@@ -170,14 +167,15 @@ def _source_list(items):
         if item.get('eligibility'):
             body += '<p class="meta">' + _esc(item['eligibility']) + '</p>'
         if item['error']:
-            body += f'<p class="warning">Worker issue: {_esc(item["error"])}</p>'
+            issue = activity.redact_text(item['error'])
+            if issue:
+                body += f'<p class="warning">Worker issue: {_esc(issue)}</p>'
         if item.get('resolved_target'):
             tid, ttitle = item['resolved_target']
             body += f'<p class="meta">Resolved to direct source: <a href="/items/{tid}">{_esc(ttitle)}</a></p>'
         else:
-            host = urlsplit(item.get('original_url') or '').hostname
             blocked = item['status'] in ('needs_owner_action', 'retry_at') or item['job'] in ('needs_owner_action', 'retry_at')
-            unsupported_social = host in _SOCIAL_HOSTS and item['status'] != 'proposed'
+            unsupported_social = social.is_social_host(item.get('original_url')) and item['status'] != 'proposed'
             if item.get('needs_selection'):
                 body += (f'<p class="meta">Action needed: '
                          f'<a href="/items/{item["id"]}#select-source">Choose underlying source link</a> · '
@@ -310,29 +308,50 @@ def render(connection, path):
         return 'Topic index', '<p class="eyebrow">CONNECTED BY SUBJECT</p><h1>Topic index</h1>' + _topic_cards(proposals, pages)
     if location.path in ('/library', '/search'):
         query = fields.get('q', [''])[0].strip()
-        selected = []
-        for page_record in pages:
-            # A reviewed owner contribution keeps its source context even when
-            # unsupported claims were cleared. Include every published contribution,
-            # without turning those contextual sources into supporting citations.
-            contributions = connection.execute(
-                'SELECT v.item_id,v.title FROM page_versions pv '
-                'JOIN proposals p ON p.id=pv.proposal_id '
-                'JOIN analyses a ON a.id=p.analysis_id '
-                'JOIN source_versions v ON v.id=a.version_id WHERE pv.page_id=?',
-                (page_record['id'],)).fetchall()
-            evidence_items = {item_id for item_id, _ in contributions}
-            titles = [title for _, title in contributions]
-            for citation in page_record['citations']:
-                source = connection.execute('SELECT item_id,title FROM source_versions WHERE id=?',
-                                            (citation['version'],)).fetchone()
-                if source:
-                    evidence_items.add(source[0])
-                    titles.append(source[1])
-            notes = [note for item in items if item['id'] in evidence_items for (note,) in item['notes']]
-            searchable = [page_record['topic'], page_record['body'], *titles, *notes]
-            if not query or any(query.casefold() in text.casefold() for text in searchable):
-                selected.append(page_record)
+        if not query:
+            selected = list(pages)
+            source_results = list(items)
+        else:
+            query_cf = query.casefold()
+            selected = []
+            for page_record in pages:
+                # A reviewed owner contribution keeps its source context even when
+                # unsupported claims were cleared. Include every published contribution,
+                # without turning those contextual sources into supporting citations.
+                contributions = connection.execute(
+                    'SELECT v.item_id,v.title FROM page_versions pv '
+                    'JOIN proposals p ON p.id=pv.proposal_id '
+                    'JOIN analyses a ON a.id=p.analysis_id '
+                    'JOIN source_versions v ON v.id=a.version_id WHERE pv.page_id=?',
+                    (page_record['id'],)).fetchall()
+                evidence_items = {item_id for item_id, _ in contributions}
+                titles = [title for _, title in contributions]
+                for citation in page_record['citations']:
+                    source = connection.execute('SELECT item_id,title FROM source_versions WHERE id=?',
+                                                (citation['version'],)).fetchone()
+                    if source:
+                        evidence_items.add(source[0])
+                        titles.append(source[1])
+                notes = [note for item in items if item['id'] in evidence_items for (note,) in item['notes']]
+                searchable = [page_record['topic'], page_record['body'], *titles, *notes]
+                if any(query_cf in text.casefold() for text in searchable):
+                    selected.append(page_record)
+            source_results = []
+            for item in items:
+                explanations = connection.execute(
+                    'SELECT v.title,a.brief_summary,a.detailed_summary FROM source_versions v '
+                    'LEFT JOIN analyses a ON a.version_id=v.id WHERE v.item_id=?', (item['id'],)).fetchall()
+                takeaways = connection.execute(
+                    'SELECT t.text FROM takeaways t JOIN analyses a ON a.id=t.analysis_id '
+                    'JOIN source_versions v ON v.id=a.version_id WHERE v.item_id=? '
+                    'UNION ALL SELECT c.text FROM claims c JOIN analyses a ON a.id=c.analysis_id '
+                    'JOIN source_versions v ON v.id=a.version_id WHERE v.item_id=?', (item['id'], item['id'])).fetchall()
+                searchable = ([item['title']] + [text for row in explanations for text in row if text] +
+                              [t[0] for t in takeaways] + [p['topic'] for p in proposals if p['item_id'] == item['id']] +
+                              [note for (note,) in item['notes']] + [note for (note,) in item.get('linked_notes', [])] +
+                              list(item.get('linked_commentary', [])))
+                if any(query_cf in text.casefold() for text in searchable):
+                    source_results.append(item)
         search = ('<form method="get" action="/library" class="library-search">'
                   '<label for="library-query">Topic, source title, retained explanation, claim, or personal note</label>'
                   f'<input id="library-query" type="search" name="q" value="{_esc(query)}">'
@@ -340,31 +359,15 @@ def render(connection, path):
         results = (_page_cards(selected) if selected or not query else
                    '<div class="empty"><h3>No matching knowledge pages.</h3>'
                    '<p>No published pages found. Try a topic, source title, or words from a personal note.</p><a href="/library">Show all pages</a></div>')
-        source_results = []
-        for item in items:
-            explanations = connection.execute(
-                'SELECT v.title,a.brief_summary,a.detailed_summary FROM source_versions v '
-                'LEFT JOIN analyses a ON a.version_id=v.id WHERE v.item_id=?', (item['id'],)).fetchall()
-            takeaways = connection.execute(
-                'SELECT t.text FROM takeaways t JOIN analyses a ON a.id=t.analysis_id '
-                'JOIN source_versions v ON v.id=a.version_id WHERE v.item_id=? '
-                'UNION ALL SELECT c.text FROM claims c JOIN analyses a ON a.id=c.analysis_id '
-                'JOIN source_versions v ON v.id=a.version_id WHERE v.item_id=?', (item['id'], item['id'])).fetchall()
-            searchable = ([item['title']] + [text for row in explanations for text in row if text] +
-                          [t[0] for t in takeaways] + [p['topic'] for p in proposals if p['item_id'] == item['id']] +
-                          [note for (note,) in item['notes']] + [note for (note,) in item.get('linked_notes', [])] +
-                          list(item.get('linked_commentary', [])))
-            if not query or any(query.casefold() in text.casefold() for text in searchable):
-                source_results.append(item)
         results = '<h2>Source library</h2><p>Retained sources and explanations; no page publication required.</p>' + _source_list(source_results) + '<h2>Knowledge pages</h2>' + results
         return 'Knowledge library', ('<p class="eyebrow">SOURCES AND REVIEWED KNOWLEDGE</p><h1>Your library</h1>'
                                      '<p class="lead">Sources, retained explanations and reviewed knowledge, organized by topic.</p>'
                                      + search + results)
     from . import scheduling
+    snapshot = scheduling.load_snapshot(connection)
     for item in items:
-        job = connection.execute('SELECT id FROM jobs WHERE item_id=?', (item['id'],)).fetchone()
-        if job:
-            item['eligibility'] = scheduling.description(connection, job[0])
+        if item['job_id'] is not None:
+            item['eligibility'] = scheduling.description(connection, item['job_id'], snapshot=snapshot)
     title = 'Knowledge map' if location.path == '/' else 'Source inbox'
     heading = 'Your knowledge map' if location.path == '/' else 'Your reading queue'
     waiting = connection.execute("SELECT COUNT(*) FROM jobs WHERE status='waiting'").fetchone()[0]
@@ -378,7 +381,7 @@ def render(connection, path):
         if batch_param.isdigit():
             body += _batch_report(connection, int(batch_param))
         body += _recent_batches(connection)
-    if not runtime.settings(connection)['analysis_enabled']:
+    if not snapshot.policy['analysis_enabled']:
         body += ('<p class="warning"><strong>Background analysis is paused.</strong> '
                  'Links and notes are saved. Queued background work will resume when analysis is enabled. '
                  'An active analysis may finish. '

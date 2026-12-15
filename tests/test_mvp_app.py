@@ -35,13 +35,21 @@ class MVPAppTests(unittest.TestCase):
         self.stop()
         self.temp.cleanup()
 
-    def request(self, path, fields=None, authenticated=True, origin=None):
+    def request(self, path, fields=None, authenticated=True, origin=None, csrf=True):
         headers = {}
         if authenticated:
             headers['Authorization'] = 'Basic ' + base64.b64encode(b'owner:owner-test').decode()
         payload = None
         if fields is not None:
-            payload = urlencode(fields).encode()
+            if isinstance(fields, dict):
+                form = dict(fields)
+                if csrf and 'csrf_token' not in form:
+                    form['csrf_token'] = self.server.csrf_token
+            else:
+                form = list(fields)
+                if csrf and not any(key == 'csrf_token' for key, _ in form):
+                    form.append(('csrf_token', self.server.csrf_token))
+            payload = urlencode(form).encode()
             headers.update({'Content-Type': 'application/x-www-form-urlencoded', 'Origin': origin or self.base})
         try:
             with urlopen(Request(self.base + path, data=payload, headers=headers)) as response:

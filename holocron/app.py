@@ -9,6 +9,7 @@ import ipaddress
 import os
 import re
 import sqlite3
+import ssl
 import uuid
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -111,11 +112,50 @@ CREATE TABLE IF NOT EXISTS source_associations (
     created_at TEXT NOT NULL,
     UNIQUE(origin_item_id, target_item_id)
 );
+CREATE INDEX IF NOT EXISTS idx_captures_item_provenance ON captures(item_id, provenance);
+CREATE INDEX IF NOT EXISTS idx_source_associations_target_relation ON source_associations(target_item_id, relation);
+CREATE INDEX IF NOT EXISTS idx_capture_batch_entries_batch_ordinal ON capture_batch_entries(batch_id, ordinal);
+CREATE INDEX IF NOT EXISTS idx_takeaways_analysis_ordinal ON takeaways(analysis_id, ordinal);
+CREATE INDEX IF NOT EXISTS idx_claims_analysis_id ON claims(analysis_id);
 """
 
 
+_POST_FORM_RE = re.compile(
+    r'(<form\b[^>]*\bmethod=["\']?post["\']?[^>]*>)(.*?)(</form>)',
+    re.IGNORECASE | re.DOTALL,
+)
+_CSRF_INPUT_RE = re.compile(r'\bname=["\']?csrf_token["\']?', re.IGNORECASE)
+
+
+def _inject_csrf_tokens(body, token):
+    hidden = f'<input type="hidden" name="csrf_token" value="{html.escape(token, quote=True)}">'
+
+    def _replace(match):
+        opening, inner, closing = match.groups()
+        if _CSRF_INPUT_RE.search(inner):
+            return match.group(0)
+        return opening + hidden + inner + closing
+
+    return _POST_FORM_RE.sub(_replace, body)
+
+
+def _waiting_item_status(connection, item_id):
+    has_unanalyzed_version = connection.execute(
+        "SELECT 1 FROM source_versions v "
+        "WHERE v.item_id = ? "
+        "AND v.id = (SELECT MAX(id) FROM source_versions WHERE item_id = v.item_id) "
+        "AND NOT EXISTS (SELECT 1 FROM analyses a WHERE a.version_id = v.id)",
+        (item_id,),
+    ).fetchone() is not None
+    return "waiting_for_inference" if has_unanalyzed_version else "captured"
+
+
 def canonical_url(value):
-    if not value or len(value) > 2048 or any(char.isspace() for char in value):
+    if (
+        not value
+        or len(value) > 2048
+        or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in value)
+    ):
         raise ValueError("Enter a public HTTP or HTTPS URL (up to 2048 characters).")
     try:
         parts = urlsplit(value)
@@ -123,18 +163,22 @@ def canonical_url(value):
         port = parts.port
     except ValueError as error:
         raise ValueError("Enter a valid public URL.") from error
+    if port == 0:
+        raise ValueError("Enter a valid public URL.")
     if parts.scheme.lower() not in ("http", "https") or not host or parts.username or parts.password:
         raise ValueError("Enter a public HTTP or HTTPS URL without credentials.")
     host = host.lower().rstrip(".")
     if host == "localhost" or host.endswith(".localhost") or host.endswith(".local"):
         raise ValueError("Enter a public URL.")
     try:
-        address = ipaddress.ip_address(host)
+        ipaddress.ip_address(host)
     except ValueError:
         if "." not in host or any(not part for part in host.split(".")):
             raise ValueError("Enter a public URL.") from None
     else:
-        if not address.is_global:
+        from .public_fetch import is_public_ip
+
+        if not is_public_ip(host):
             raise ValueError("Enter a public URL.")
     default_port = 80 if parts.scheme.lower() == "http" else 443
     authority = host if port in (None, default_port) else f"{host}:{port}"
@@ -158,30 +202,43 @@ def initialize(database):
         runtime.initialize(connection)
         activity.initialize(connection)
         social.initialize(connection)
-        version_columns = {row[1] for row in connection.execute("PRAGMA table_info(source_versions)")}
-        if "coverage" not in version_columns:
-            connection.execute("ALTER TABLE source_versions ADD COLUMN coverage TEXT NOT NULL DEFAULT 'excerpt'")
-            connection.execute("UPDATE source_versions SET coverage='abstract-only' WHERE extraction_version='arxiv-abstract-v1'")
-        if "content_fingerprint" not in version_columns:
-            connection.execute("ALTER TABLE source_versions ADD COLUMN content_fingerprint TEXT")
-            connection.execute("UPDATE source_versions SET content_fingerprint=fingerprint")
-        if "provenance" not in version_columns:
-            connection.execute("ALTER TABLE source_versions ADD COLUMN provenance TEXT NOT NULL DEFAULT 'fetched'")
-        analysis_columns = {row[1] for row in connection.execute("PRAGMA table_info(analyses)")}
-        if "explanation_depth" not in analysis_columns:
-            connection.execute("ALTER TABLE analyses ADD COLUMN explanation_depth TEXT")
-        review_columns = {row[1] for row in connection.execute("PRAGMA table_info(review_decisions)")}
-        if "citations" not in review_columns:
-            connection.execute("ALTER TABLE review_decisions ADD COLUMN citations TEXT NOT NULL DEFAULT '[]'")
-        columns = {row[1] for row in connection.execute("PRAGMA table_info(jobs)")}
-        for name, declaration in {"priority": "INTEGER NOT NULL DEFAULT 0", "attempts": "INTEGER NOT NULL DEFAULT 0",
-                                  "retry_at": "TEXT", "claim_token": "TEXT", "refresh_requested": "INTEGER NOT NULL DEFAULT 0"}.items():
-            if name not in columns:
-                connection.execute(f"ALTER TABLE jobs ADD COLUMN {name} {declaration}")
-        if "lease_until" not in columns:
-            connection.execute("ALTER TABLE jobs ADD COLUMN lease_until TEXT")
-        if "last_error" not in columns:
-            connection.execute("ALTER TABLE jobs ADD COLUMN last_error TEXT")
+        if connection.in_transaction:
+            connection.commit()
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            version_columns = {row[1] for row in connection.execute("PRAGMA table_info(source_versions)")}
+            if "coverage" not in version_columns:
+                connection.execute("ALTER TABLE source_versions ADD COLUMN coverage TEXT NOT NULL DEFAULT 'excerpt'")
+                connection.execute("UPDATE source_versions SET coverage='abstract-only' WHERE extraction_version='arxiv-abstract-v1'")
+            if "content_fingerprint" not in version_columns:
+                connection.execute("ALTER TABLE source_versions ADD COLUMN content_fingerprint TEXT")
+                connection.execute("UPDATE source_versions SET content_fingerprint=fingerprint")
+            if "provenance" not in version_columns:
+                connection.execute("ALTER TABLE source_versions ADD COLUMN provenance TEXT NOT NULL DEFAULT 'fetched'")
+            analysis_columns = {row[1] for row in connection.execute("PRAGMA table_info(analyses)")}
+            if "explanation_depth" not in analysis_columns:
+                connection.execute("ALTER TABLE analyses ADD COLUMN explanation_depth TEXT")
+            review_columns = {row[1] for row in connection.execute("PRAGMA table_info(review_decisions)")}
+            if "citations" not in review_columns:
+                connection.execute("ALTER TABLE review_decisions ADD COLUMN citations TEXT NOT NULL DEFAULT '[]'")
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(jobs)")}
+            for name, declaration in {"priority": "INTEGER NOT NULL DEFAULT 0", "attempts": "INTEGER NOT NULL DEFAULT 0",
+                                      "retry_at": "TEXT", "claim_token": "TEXT", "refresh_requested": "INTEGER NOT NULL DEFAULT 0"}.items():
+                if name not in columns:
+                    connection.execute(f"ALTER TABLE jobs ADD COLUMN {name} {declaration}")
+            if "lease_until" not in columns:
+                connection.execute("ALTER TABLE jobs ADD COLUMN lease_until TEXT")
+            if "last_error" not in columns:
+                connection.execute("ALTER TABLE jobs ADD COLUMN last_error TEXT")
+            connection.execute("CREATE INDEX IF NOT EXISTS idx_jobs_status_lease ON jobs(status, lease_until)")
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_jobs_claim_token ON jobs(claim_token) WHERE claim_token IS NOT NULL"
+            )
+            connection.commit()
+        except Exception:
+            if connection.in_transaction:
+                connection.rollback()
+            raise
 
 
 def _capture_one(connection, url, note, now):
@@ -267,11 +324,6 @@ def recover_direct_link(database, origin_item_id, target_url, note=""):
             raise ValueError("Source is currently processing; wait for the active worker attempt to finish.")
         if target_identity == origin[1]:
             raise ValueError("Direct source URL matches this capture's URL. Retry the job or supply source text instead.")
-        existing_link = connection.execute(
-            "SELECT target_item_id FROM source_associations WHERE origin_item_id = ? "
-            f"AND relation IN {source_links.RELATIONS_SQL} ORDER BY id DESC LIMIT 1",
-            (origin_item_id,),
-        ).fetchone()
         connection.execute(
             "INSERT OR IGNORE INTO source_items (canonical_url, original_url, created_at) VALUES (?, ?, ?)",
             (target_identity, target_url, now),
@@ -280,16 +332,14 @@ def recover_direct_link(database, origin_item_id, target_url, note=""):
             "SELECT id FROM source_items WHERE canonical_url = ?", (target_identity,)
         ).fetchone()[0]
         # Resolve both sides consistently while retaining the original association history.
-        target_item_id = source_links.terminal_item(connection, target_item_id, forbidden=(origin_item_id,))
-        if existing_link:
-            if source_links.terminal_item(connection, existing_link[0]) != target_item_id:
-                raise ValueError("This capture is already linked to a different direct source item.")
-        else:
-            connection.execute(
-                "INSERT INTO source_associations (origin_item_id, target_item_id, relation, note, created_at) "
-                "VALUES (?, ?, 'direct_source_recovery', ?, ?)",
-                (origin_item_id, target_item_id, note, now),
-            )
+        target_item_id = source_links.record_resolution_link(
+            connection,
+            origin_item_id,
+            target_item_id,
+            relation="direct_source_recovery",
+            note=note,
+            now=now,
+        )
         connection.execute(
             "INSERT INTO captures (item_id, original_url, note, provenance, captured_at) VALUES (?, ?, ?, 'direct-source recovery', ?)",
             (target_item_id, target_url, note, now),
@@ -605,12 +655,19 @@ class CaptureHandler(BaseHTTPRequestHandler):
             password = ""
             scheme = ""
             username = ""
-        if scheme.lower() == "basic" and username == "owner" and hmac.compare_digest(password, self.server.password):
+        if (
+            scheme.lower() == "basic"
+            and username == "owner"
+            and hmac.compare_digest(password.encode("utf-8"), self.server.password.encode("utf-8"))
+        ):
             return True
         self.respond(401, page("Sign in", "<p>Sign in as owner to view your private inbox.</p>"), {"WWW-Authenticate": 'Basic realm="Holocron"'})
         return False
 
     def respond(self, status, body, extra=None):
+        csrf_token = getattr(self.server, "csrf_token", None)
+        if body and csrf_token:
+            body = _inject_csrf_tokens(body, csrf_token)
         content = body.encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -686,11 +743,40 @@ class CaptureHandler(BaseHTTPRequestHandler):
         if self.path != "/capture" and not review_post and not refresh_post and not control and self.path not in ("/sources/register", "/sources/arxiv", "/sources/kev/register", "/settings") and not promote_post and not recover_link_post and not recover_text_post and not select_source_post and not capture_text_post:
             self.respond(404, page("Not found", "<p>Page not found.</p>"))
             return
-        origin = self.headers.get("Origin")
-        host = self.headers.get("Host")
-        if (origin and origin not in (f"http://{host}", f"https://{host}")) or self.headers.get("Sec-Fetch-Site") == "cross-site":
+        forwarded_proto = self.headers.get("X-Forwarded-Proto", "").split(",", 1)[0].strip().lower()
+        expected_scheme = "https" if isinstance(self.connection, ssl.SSLSocket) or forwarded_proto == "https" else "http"
+        host = (self.headers.get("Host") or "").strip()
+        if not host or any(char in host for char in " \t\r\n/@"):
             self.respond(403, page("Forbidden", "<p>Cross-site capture rejected.</p>"))
             return
+        expected_origin = f"{expected_scheme}://{host.lower()}"
+        sec_fetch_site = self.headers.get("Sec-Fetch-Site")
+        if sec_fetch_site is not None and sec_fetch_site.strip().lower() != "same-origin":
+            self.respond(403, page("Forbidden", "<p>Cross-site capture rejected.</p>"))
+            return
+        origin = self.headers.get("Origin")
+        if origin is not None:
+            if origin.strip().lower() != expected_origin:
+                self.respond(403, page("Forbidden", "<p>Cross-site capture rejected.</p>"))
+                return
+        else:
+            referer = self.headers.get("Referer")
+            if not referer:
+                self.respond(403, page("Forbidden", "<p>Cross-site capture rejected.</p>"))
+                return
+            try:
+                ref_parts = urlsplit(referer.strip())
+            except ValueError:
+                self.respond(403, page("Forbidden", "<p>Cross-site capture rejected.</p>"))
+                return
+            if (
+                ref_parts.scheme.lower() != expected_scheme
+                or ref_parts.netloc.lower() != host.lower()
+                or ref_parts.username is not None
+                or ref_parts.password is not None
+            ):
+                self.respond(403, page("Forbidden", "<p>Cross-site capture rejected.</p>"))
+                return
         if self.headers.get("Content-Type", "").split(";", 1)[0] != "application/x-www-form-urlencoded":
             self.respond(415, page("Unsupported form", "<p>Submit the capture form.</p>"))
             return
@@ -702,7 +788,18 @@ class CaptureHandler(BaseHTTPRequestHandler):
             max_size = text_form_max if (capture_text_post or recover_text_post) else 65536
             if size < 0 or size > max_size:
                 raise ValueError("Form is too large.")
-            fields = parse_qs(self.rfile.read(size).decode("utf-8"), keep_blank_values=True, strict_parsing=True)
+            raw_body = self.rfile.read(size).decode("utf-8")
+            fields = parse_qs(raw_body, keep_blank_values=True, strict_parsing=True) if raw_body else {}
+            expected_csrf = getattr(self.server, "csrf_token", None)
+            csrf_values = fields.pop("csrf_token", None)
+            if (
+                not expected_csrf
+                or not csrf_values
+                or len(csrf_values) != 1
+                or not hmac.compare_digest(csrf_values[0].encode("utf-8"), expected_csrf.encode("utf-8"))
+            ):
+                self.respond(403, page("Forbidden", "<p>Cross-site or missing CSRF token rejected.</p>"))
+                return
             if self.path == "/settings":
                 from . import runtime
                 if any(len(values) != 1 for values in fields.values()):
@@ -774,7 +871,10 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     now = datetime.now(timezone.utc).isoformat()
                     connection.execute("INSERT OR IGNORE INTO jobs (item_id,created_at) VALUES (?,?)", (item_id,now))
                     connection.execute("UPDATE jobs SET status='waiting' WHERE item_id=? AND status='proposed' AND EXISTS (SELECT 1 FROM source_versions v WHERE v.item_id=? AND v.id=(SELECT MAX(id) FROM source_versions WHERE item_id=v.item_id) AND NOT EXISTS (SELECT 1 FROM analyses a WHERE a.version_id=v.id))", (item_id,item_id))
-                    connection.execute("UPDATE source_items SET status='waiting' WHERE id=? AND EXISTS (SELECT 1 FROM jobs WHERE item_id=? AND status='waiting')", (item_id,item_id))
+                    connection.execute(
+                        "UPDATE source_items SET status=? WHERE id=? AND EXISTS (SELECT 1 FROM jobs WHERE item_id=? AND status='waiting')",
+                        (_waiting_item_status(connection, item_id), item_id, item_id),
+                    )
                 self.respond(303, "", {"Location": f"/items/{item_id}"})
                 return
             if control:
@@ -810,8 +910,11 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         connection.execute("DELETE FROM provider_auth_pause")
                         connection.execute("DELETE FROM provider_pause WHERE retry_at IS NULL")
                         connection.execute("DELETE FROM automatic_failures WHERE job_id=?", (job_id,))
-                        connection.execute("UPDATE jobs SET status = 'waiting', retry_at = NULL WHERE id = ?", (job_id,))
-                        connection.execute("UPDATE source_items SET status = 'waiting' WHERE id = ?", (job[0],))
+                        connection.execute("UPDATE jobs SET status = 'waiting', retry_at = NULL, last_error = NULL WHERE id = ?", (job_id,))
+                        connection.execute(
+                            "UPDATE source_items SET status = ? WHERE id = ?",
+                            (_waiting_item_status(connection, job[0]), job[0]),
+                        )
                 self.respond(303, "", {"Location": "/backlog"})
                 return
             if review_post or refresh_post:
@@ -836,11 +939,9 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         if (latest_prov and latest_prov[0] == "owner-supplied") or not (orig and orig[0].startswith(("http://", "https://"))):
                             raise ValueError("Owner-supplied source text cannot be refreshed from an external URL; submit updated pasted text or link a direct source URL instead.")
                         connection.execute("UPDATE jobs SET status='waiting', last_error=NULL, retry_at=NULL, refresh_requested=1 WHERE item_id=?", (item_id,))
+                        connection.execute("UPDATE source_items SET status='captured' WHERE id=?", (item_id,))
                         location = f"/items/{item_id}"
-                self.send_response(303)
-                self.send_header("Location", location)
-                self.send_header("Content-Length", "0")
-                self.end_headers()
+                self.respond(303, "", {"Location": location})
                 return
             if set(fields) - {"url", "note"} or len(fields.get("url", [])) != 1 or len(fields.get("note", [""])) != 1:
                 raise ValueError("Enter one URL or batch of URLs and one optional note.")
@@ -863,11 +964,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 return
             self.respond(400, page("Invalid capture", f'<p>{html.escape(str(error))}</p><p><a href="/">Back to inbox</a></p>'))
             return
-        self.send_response(303)
-        self.send_header("Location", location)
-        self.send_header("Content-Length", "0")
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
+        self.respond(303, "", {"Location": location})
 
 
 def create_server(host, port, database, password, *, credentials=Path("data/chatgpt-auth.json")):
@@ -879,6 +976,8 @@ def create_server(host, port, database, password, *, credentials=Path("data/chat
     server.database = database
     server.password = password
     server.credentials = Path(credentials)
+    server.csrf_secret = os.urandom(32)
+    server.csrf_token = hmac.new(server.csrf_secret, b"holocron-csrf-v1", hashlib.sha256).hexdigest()
     return server
 
 

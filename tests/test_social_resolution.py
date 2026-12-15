@@ -1193,5 +1193,93 @@ class SocialResolutionTest(unittest.TestCase):
         self.assertEqual(self.request("/items/1/select-source", data={"url": target1})[0], 400)
 
 
+class SocialParserTest(unittest.TestCase):
+    def test_unclosed_p_and_li_inside_article_do_not_leak_following_links(self):
+        from holocron import social
+
+        post_url = "https://x.com/alice/status/unclosed-html5"
+        article_url = "https://publisher.example/main-paper"
+        sidebar_url = "https://unrelated.example/sidebar-ad"
+        html_doc = (
+            "<html><head><title>Alice on X</title>"
+            "<meta name='author' content='Alice'></head><body>"
+            "<article>"
+            "<p>First paragraph with no closing tag"
+            "<p>Second paragraph"
+            "<ul><li>First bullet<a href='https://publisher.example/main-paper'>Main paper</a>"
+            "<li>Second bullet with no closing tag"
+            "<dl><dt>Term<dd>Definition without closing tags</dl>"
+            "</article>"
+            f"<div class='sidebar'><a href='{sidebar_url}'>Sidebar Promo</a></div>"
+            "<a href='https://unrelated.example/footer'>Footer Link</a>"
+            "</body></html>"
+        )
+        result = social.inspect_social_document(post_url, post_url, html_doc)
+        self.assertEqual(result["resolution"], "resolved_link")
+        self.assertEqual(result["target_url"], article_url)
+        self.assertNotIn("Sidebar Promo", result["commentary"])
+
+    def test_stray_closing_tags_inside_article_do_not_close_article_early(self):
+        from holocron import social
+
+        post_url = "https://x.com/alice/status/stray-closing"
+        article_url = "https://publisher.example/deep-dive"
+        html_doc = (
+            "<html><head><title>Alice on X</title>"
+            "<meta name='author' content='Alice'></head><body>"
+            "<article>"
+            "<p>Opening commentary</p>"
+            "</div></p></span>"
+            f"<p>After stray tags: <a href='{article_url}'>Deep Dive</a></p>"
+            "</article>"
+            "<div class='sidebar'><a href='https://unrelated.example/other'>Other</a></div>"
+            "</body></html>"
+        )
+        result = social.inspect_social_document(post_url, post_url, html_doc)
+        self.assertEqual(result["resolution"], "resolved_link")
+        self.assertEqual(result["target_url"], article_url)
+        self.assertIn("After stray tags:", result["commentary"])
+
+    def test_nested_and_unclosed_anchors_flush_earlier_link_instead_of_dropping(self):
+        from holocron import social
+
+        post_url = "https://x.com/alice/status/nested-anchors"
+        first_url = "https://publisher.example/first"
+        second_url = "https://publisher.example/second"
+        html_doc = (
+            "<html><head><title>Alice on X</title>"
+            "<meta name='author' content='Alice'></head><body>"
+            "<article>"
+            f"<p><a href='{first_url}'>First paper "
+            f"<a href='{second_url}'>Second paper</a></p>"
+            "</article>"
+            "</body></html>"
+        )
+        result = social.inspect_social_document(post_url, post_url, html_doc)
+        self.assertEqual(result["resolution"], "needs_selection")
+        self.assertEqual(
+            result["candidates"],
+            [
+                {"url": first_url, "label": "First paper"},
+                {"url": second_url, "label": "Second paper"},
+            ],
+        )
+
+    def test_platform_name_falls_back_to_final_url_host(self):
+        from holocron import social
+
+        short_url = "https://t.co/redirect-to-x"
+        final_url = "https://x.com/alice/status/final-host"
+        html_doc = (
+            "<html><head><title>Alice post</title><meta name='author' content='Alice'></head>"
+            "<body><article><p>A substantive standalone post with enough text to pass the minimum length threshold "
+            "for standalone social post retention without any external links.</p></article></body></html>"
+        )
+        result = social.inspect_social_document(short_url, final_url, html_doc)
+        self.assertEqual(result["resolution"], "standalone_post")
+        self.assertEqual(result["platform"], "X")
+        self.assertEqual(result["publisher"], "Alice on X")
+
+
 if __name__ == "__main__":
     unittest.main()

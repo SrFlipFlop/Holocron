@@ -1,5 +1,6 @@
 """Validated direct public HTTP/HTTPS transport with bounded redirects and elapsed deadline."""
 
+import codecs
 import contextlib
 import http.client
 import ipaddress
@@ -21,12 +22,15 @@ from .app import canonical_url
 
 DEFAULT_TIMEOUT_SECONDS = 20.0
 DEFAULT_MAX_REDIRECTS = 5
+DEFAULT_ALLOWED_PORTS = (80, 443)
 ROBOTS_MAX_REDIRECTS = 3
 ROBOTS_MAX_BYTES = 128_000
 GENERIC_MAX_BYTES = 512_000
 ARXIV_HTML_MAX_BYTES = 4 * 1024 * 1024
 _READ_CHUNK_BYTES = 16_384
 _ARXIV_PAPER_HTML_RE = re.compile(r"/html/[0-9]{4}\.[0-9]{4,5}(?:v[1-9][0-9]*)?")
+_DNS_ENV_KEYS = ("PATH", "SYSTEMROOT", "WINDIR", "RES_OPTIONS", "HOSTALIASES", "LOCALDOMAIN", "TZ")
+_REAL_SOCKET_CLASS = socket.socket
 
 _BUDGET_LOCAL = threading.local()
 
@@ -63,6 +67,15 @@ def is_public_ip(address_text):
     )
 
 
+def _dns_child_env():
+    """Minimal non-secret environment for the isolated DNS resolver child."""
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if key in _DNS_ENV_KEYS and not key.startswith("HOLOCRON_")
+    }
+
+
 def _resolve_dns(host, port, deadline):
     """Run the uncancellable OS resolver in a disposable, reaped child.
 
@@ -71,7 +84,12 @@ def _resolve_dns(host, port, deadline):
     """
     _remaining_timeout(deadline)
     command = [sys.executable, "-I", str(Path(__file__).with_name("_dns_resolver.py")), host, str(port)]
-    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
+    with subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        env=_dns_child_env(),
+    ) as child:
         try:
             output, _ = child.communicate(timeout=_remaining_timeout(deadline))
         except (subprocess.TimeoutExpired, TimeoutError) as exc:
@@ -136,34 +154,114 @@ def _connect_pinned(pinned_addresses, deadline):
     raise OSError("Unable to connect to resolved public address.")
 
 
+def _shutdown_socket(sock):
+    with contextlib.suppress(OSError):
+        if isinstance(sock, _REAL_SOCKET_CLASS):
+            # Call the base socket shutdown so SSLSocket._sslobj is not mutated cross-thread.
+            _REAL_SOCKET_CLASS.shutdown(sock, socket.SHUT_RDWR)
+        else:
+            sock.shutdown(socket.SHUT_RDWR)
+
+
+class _SocketTracker:
+    """Thread-safe holder so the deadline timer can interrupt raw or TLS-wrapped sockets."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._sockets = []
+        self.expired = threading.Event()
+
+    def register(self, sock):
+        if sock is None:
+            return
+        with self._lock:
+            if sock not in self._sockets:
+                self._sockets.append(sock)
+            should_shutdown = self.expired.is_set()
+        if should_shutdown:
+            _shutdown_socket(sock)
+
+    def interrupt(self):
+        with self._lock:
+            self.expired.set()
+            sockets = list(self._sockets)
+        for sock in reversed(sockets):
+            _shutdown_socket(sock)
+
+    def check_deadline(self, deadline):
+        if self.expired.is_set():
+            raise TimeoutError("Source fetch exceeded the configured time budget.")
+        return _remaining_timeout(deadline)
+
+    def close_all(self):
+        with self._lock:
+            sockets = list(self._sockets)
+            self._sockets.clear()
+        for sock in reversed(sockets):
+            with contextlib.suppress(OSError):
+                sock.close()
+
+
 class _PinnedHTTPConnection(http.client.HTTPConnection):
     """Direct HTTP connection to pre-validated public IPs (never re-resolves DNS, never uses proxies)."""
 
-    def __init__(self, host, port, *, pinned_addresses, deadline):
+    def __init__(self, host, port, *, pinned_addresses, deadline, socket_tracker=None):
         super().__init__(host, port, timeout=_remaining_timeout(deadline))
         self._pinned_addresses = pinned_addresses
         self._deadline = deadline
+        self._socket_tracker = socket_tracker
 
     def connect(self):
-        self.sock = _connect_pinned(self._pinned_addresses, self._deadline)
+        raw_sock = _connect_pinned(self._pinned_addresses, self._deadline)
+        try:
+            if self._socket_tracker is not None:
+                self._socket_tracker.register(raw_sock)
+                self._socket_tracker.check_deadline(self._deadline)
+            self.sock = raw_sock
+        except Exception:
+            raw_sock.close()
+            raise
 
 
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
     """Direct HTTPS connection to pre-validated public IPs with full Host/SNI/cert verification."""
 
-    def __init__(self, host, port, *, pinned_addresses, deadline, context=None):
+    def __init__(self, host, port, *, pinned_addresses, deadline, context=None, socket_tracker=None):
         ctx = context if context is not None else ssl.create_default_context()
         super().__init__(host, port, timeout=_remaining_timeout(deadline), context=ctx)
         self._pinned_addresses = pinned_addresses
         self._deadline = deadline
+        self._socket_tracker = socket_tracker
 
     def connect(self):
         raw_sock = _connect_pinned(self._pinned_addresses, self._deadline)
+        wrapped = None
         try:
-            raw_sock.settimeout(_remaining_timeout(self._deadline))
-            self.sock = self._context.wrap_socket(raw_sock, server_hostname=self.host)
+            if self._socket_tracker is not None:
+                self._socket_tracker.register(raw_sock)
+                remaining = self._socket_tracker.check_deadline(self._deadline)
+            else:
+                remaining = _remaining_timeout(self._deadline)
+            raw_sock.settimeout(remaining)
+            wrapped = self._context.wrap_socket(
+                raw_sock,
+                server_hostname=self.host,
+                do_handshake_on_connect=False,
+            )
+            if self._socket_tracker is not None:
+                self._socket_tracker.register(wrapped)
+                remaining = self._socket_tracker.check_deadline(self._deadline)
+            else:
+                remaining = _remaining_timeout(self._deadline)
+            wrapped.settimeout(remaining)
+            wrapped.do_handshake()
+            self.sock = wrapped
         except Exception:
-            raw_sock.close()
+            if wrapped is not None:
+                with contextlib.suppress(OSError):
+                    wrapped.close()
+            with contextlib.suppress(OSError):
+                raw_sock.close()
             raise
 
 
@@ -180,17 +278,48 @@ def _shared_deadline(timeout):
         _BUDGET_LOCAL.deadline = previous
 
 
-def read_public_hop(url, max_bytes, *, html_only=True, deadline=None, timeout=DEFAULT_TIMEOUT_SECONDS):
-    """Fetch a single validated public HTTP(S) hop without proxies or DNS re-resolution.
+def _resolve_allowed_port(parts, allowed_ports=DEFAULT_ALLOWED_PORTS):
+    scheme = parts.scheme.lower()
+    port = parts.port if parts.port is not None else (443 if scheme == "https" else 80)
+    if port not in allowed_ports:
+        raise ValueError("Source URL port is not allowed.")
+    return port
 
-    Raises HopRedirect on 301/302/303/307/308, urllib.error.HTTPError on 4xx/5xx,
-    TimeoutError when the elapsed deadline expires, or ValueError on policy/size violations.
+
+def _decode_response_bytes(data, headers):
+    charset = headers.get_content_charset() or "utf-8"
+    try:
+        codec = codecs.lookup(charset)
+        if not getattr(codec, "_is_text_encoding", True):
+            charset = "utf-8"
+    except LookupError:
+        charset = "utf-8"
+    return data.decode(charset, errors="replace")
+
+
+def read_public_bytes(
+    url,
+    max_bytes,
+    *,
+    headers=None,
+    user_agent="Holocron/0.1",
+    allow_not_modified=False,
+    html_only=False,
+    deadline=None,
+    timeout=DEFAULT_TIMEOUT_SECONDS,
+    allowed_ports=DEFAULT_ALLOWED_PORTS,
+):
+    """Fetch a single validated public HTTP(S) response without redirects, proxies, or DNS re-resolution.
+
+    Returns (status, response_headers, data). Raises HopRedirect (a ValueError) on 301/302/303/307/308,
+    urllib.error.HTTPError on 4xx/5xx, TimeoutError when the elapsed deadline expires, or ValueError
+    on policy/size violations.
     """
     canonical = canonical_url(url)
     parts = urlsplit(canonical)
     scheme = parts.scheme.lower()
     host = parts.hostname
-    port = parts.port or (443 if scheme == "https" else 80)
+    port = _resolve_allowed_port(parts, allowed_ports)
     target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
 
     active_deadline = deadline
@@ -203,61 +332,74 @@ def read_public_hop(url, max_bytes, *, html_only=True, deadline=None, timeout=DE
     pinned = resolve_public_addresses(host, port, deadline=active_deadline)
     _remaining_timeout(active_deadline)
 
+    tracker = _SocketTracker()
     if scheme == "https":
-        conn = _PinnedHTTPSConnection(host, port, pinned_addresses=pinned, deadline=active_deadline)
+        conn = _PinnedHTTPSConnection(
+            host,
+            port,
+            pinned_addresses=pinned,
+            deadline=active_deadline,
+            socket_tracker=tracker,
+        )
     else:
-        conn = _PinnedHTTPConnection(host, port, pinned_addresses=pinned, deadline=active_deadline)
+        conn = _PinnedHTTPConnection(
+            host,
+            port,
+            pinned_addresses=pinned,
+            deadline=active_deadline,
+            socket_tracker=tracker,
+        )
+
+    request_headers = {
+        "User-Agent": user_agent,
+        "Accept-Encoding": "identity",
+        "Connection": "close",
+    }
+    if headers:
+        for name, value in headers.items():
+            if name.lower() in ("host", "connection", "accept-encoding"):
+                continue
+            request_headers[name] = value
 
     response = None
     active_sock = None
     abort = None
-    expired = threading.Event()
     try:
+        # Arm before connect() so trickled TLS handshakes cannot outlive the budget.
+        abort = threading.Timer(_remaining_timeout(active_deadline), tracker.interrupt)
+        abort.start()
         conn.connect()
         active_sock = conn.sock
+        tracker.register(active_sock)
 
-        def interrupt():
-            expired.set()
-            # close alone leaves HTTPResponse.makefile() owning the descriptor.
-            # shutdown wakes its blocked buffered reads, including TLS reads.
-            with contextlib.suppress(OSError):
-                active_sock.shutdown(socket.SHUT_RDWR)
-
-        abort = threading.Timer(_remaining_timeout(active_deadline), interrupt)
-        abort.start()
-        active_sock.settimeout(_remaining_timeout(active_deadline))
-        conn.request(
-            "GET",
-            target,
-            headers={
-                "User-Agent": "Holocron/0.1",
-                "Accept-Encoding": "identity",
-                "Connection": "close",
-            },
-        )
-        active_sock.settimeout(_remaining_timeout(active_deadline))
+        active_sock.settimeout(tracker.check_deadline(active_deadline))
+        conn.request("GET", target, headers=request_headers)
+        active_sock.settimeout(tracker.check_deadline(active_deadline))
         response = conn.getresponse()
-        _remaining_timeout(active_deadline)
+        tracker.check_deadline(active_deadline)
         status = response.status
-        headers = response.headers
+        response_headers = response.headers
 
         if status in (301, 302, 303, 307, 308):
-            location = headers.get("Location")
+            location = response_headers.get("Location")
             if not location or not location.strip():
                 raise ValueError("Source returned a redirect without a destination URL.")
             next_url = urljoin(canonical, location.strip())
             raise HopRedirect(next_url, status=status)
 
+        if status == 304 and allow_not_modified:
+            return 304, response_headers, b""
+
         if status >= 400:
-            raise urllib.error.HTTPError(canonical, status, response.reason, headers, None)
+            raise urllib.error.HTTPError(canonical, status, response.reason, response_headers, None)
 
         if status != 200:
             raise ValueError(f"Source returned unexpected HTTP status {status}.")
 
-        if html_only and headers.get_content_type() != "text/html":
+        if html_only and response_headers.get_content_type() != "text/html":
             raise ValueError("Source must be an HTML page.")
 
-        raw_length = headers.get("Content-Length")
+        raw_length = response_headers.get("Content-Length")
         if raw_length is not None:
             try:
                 declared = int(raw_length.strip())
@@ -270,12 +412,12 @@ def read_public_hop(url, max_bytes, *, html_only=True, deadline=None, timeout=DE
         total = 0
         # A completed framed response can close the socket owned by its file.
         while not response.isclosed():
-            remaining = _remaining_timeout(active_deadline)
+            remaining = tracker.check_deadline(active_deadline)
             if active_sock is not None:
                 active_sock.settimeout(remaining)
             to_read = min(_READ_CHUNK_BYTES, max_bytes - total + 1)
             chunk = response.read(to_read)
-            _remaining_timeout(active_deadline)
+            tracker.check_deadline(active_deadline)
             if not chunk:
                 break
             total += len(chunk)
@@ -283,12 +425,13 @@ def read_public_hop(url, max_bytes, *, html_only=True, deadline=None, timeout=DE
                 raise ValueError("Source exceeds the configured size limit.")
             chunks.append(chunk)
 
+        tracker.check_deadline(active_deadline)
         data = b"".join(chunks)
         if response.length:
             raise http.client.IncompleteRead(data, response.length)
-        return data.decode(headers.get_content_charset() or "utf-8", errors="replace")
+        return status, response_headers, data
     except Exception as exc:
-        if expired.is_set() or isinstance(exc, socket.timeout):
+        if tracker.expired.is_set() or isinstance(exc, socket.timeout):
             raise TimeoutError("Source fetch exceeded the configured time budget.") from exc
         raise
     finally:
@@ -298,8 +441,32 @@ def read_public_hop(url, max_bytes, *, html_only=True, deadline=None, timeout=DE
         if response is not None:
             response.close()
         conn.close()
-        if active_sock is not None:
-            active_sock.close()
+        tracker.close_all()
+
+
+def read_public_hop(
+    url,
+    max_bytes,
+    *,
+    html_only=True,
+    deadline=None,
+    timeout=DEFAULT_TIMEOUT_SECONDS,
+    allowed_ports=DEFAULT_ALLOWED_PORTS,
+):
+    """Fetch a single validated public HTTP(S) hop without proxies or DNS re-resolution.
+
+    Raises HopRedirect on 301/302/303/307/308, urllib.error.HTTPError on 4xx/5xx,
+    TimeoutError when the elapsed deadline expires, or ValueError on policy/size violations.
+    """
+    _status, response_headers, data = read_public_bytes(
+        url,
+        max_bytes,
+        html_only=html_only,
+        deadline=deadline,
+        timeout=timeout,
+        allowed_ports=allowed_ports,
+    )
+    return _decode_response_bytes(data, response_headers)
 
 
 def _normalize_allowed_hosts(allowed_hosts):
@@ -338,11 +505,26 @@ def fetch_public_document(
     timeout=DEFAULT_TIMEOUT_SECONDS,
     max_bytes_for_url=default_max_bytes_for_url,
     html_only=True,
+    allowed_ports=DEFAULT_ALLOWED_PORTS,
 ):
     """Fetch a public document across bounded validated redirects with shared time/robots/host policy."""
     allowed, managed = _normalize_allowed_hosts(allowed_hosts)
-    reader = read_hop if read_hop is not None else read_public_hop
+    if read_hop is not None:
+        reader = read_hop
+    else:
+        def reader(target_url, limit, *, html_only=True):
+            return read_public_hop(
+                target_url,
+                limit,
+                html_only=html_only,
+                allowed_ports=allowed_ports,
+            )
     robots_cache = {}
+
+    def _reject_https_downgrade(current_scheme, next_url):
+        next_scheme = urlsplit(next_url).scheme.lower()
+        if current_scheme == "https" and next_scheme == "http":
+            raise ValueError("Source redirect cannot downgrade from HTTPS to HTTP.")
 
     def _load_robots(origin_scheme, origin_netloc):
         key = (origin_scheme, origin_netloc)
@@ -357,7 +539,9 @@ def fetch_public_document(
             if current_robots in visited_robots:
                 raise ValueError("Publisher robots.txt redirect loop detected.")
             visited_robots.add(current_robots)
-            _require_allowed_host(urlsplit(current_robots).hostname, allowed, managed)
+            robots_parts = urlsplit(current_robots)
+            _resolve_allowed_port(robots_parts, allowed_ports)
+            _require_allowed_host(robots_parts.hostname, allowed, managed)
             try:
                 body = reader(current_robots, ROBOTS_MAX_BYTES, html_only=False)
                 break
@@ -365,7 +549,9 @@ def fetch_public_document(
                 hops += 1
                 if hops > ROBOTS_MAX_REDIRECTS:
                     raise ValueError("Publisher robots.txt exceeded the maximum redirect limit.") from None
-                current_robots = redir.location
+                next_robots = canonical_url(redir.location)
+                _reject_https_downgrade(robots_parts.scheme.lower(), next_robots)
+                current_robots = next_robots
         parser = RobotFileParser()
         parser.parse(body.splitlines())
         robots_cache[key] = parser
@@ -381,6 +567,7 @@ def fetch_public_document(
                 raise ValueError("Source redirect loop detected.")
             visited.add(current)
             parts = urlsplit(current)
+            _resolve_allowed_port(parts, allowed_ports)
             _require_allowed_host(parts.hostname, allowed, managed)
             robots = _load_robots(parts.scheme, parts.netloc)
             if not robots.can_fetch("Holocron", current):
@@ -398,4 +585,6 @@ def fetch_public_document(
                 hops += 1
                 if hops > max_redirects:
                     raise ValueError("Source exceeded the maximum redirect limit.") from None
-                current = redir.location
+                next_url = canonical_url(redir.location)
+                _reject_https_downgrade(parts.scheme.lower(), next_url)
+                current = next_url
