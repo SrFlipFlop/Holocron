@@ -6,23 +6,19 @@ from pathlib import Path
 from .db import connect, initialize as initialize_app
 from .settings_store import settings
 from .redaction import redact_text
-from . import scheduling
+from . import scheduling, worker, arxiv, discovery, hn, kev
 
 def _safe_error(error):
     return redact_text(str(error), max_len=200) or type(error).__name__
 
 
 def _default_analyzer(database, *, model, credentials, allowed_hosts):
-    from . import worker
-
     # The worker snapshots saved policy/model/hosts in the atomic claim transaction.
     return worker.process_next(database, app_managed=True, runtime_credentials=credentials)
 
 
 
 def _default_pollers():
-    from . import arxiv, discovery, hn, kev
-
     return (discovery.poll_next, arxiv.poll_next, kev.poll_next, hn.poll_next)
 
 
@@ -118,7 +114,7 @@ class Supervisor:
                 with connect(self.database) as connection:
                     connection.execute(
                         f"UPDATE runtime_settings SET last_{column_prefix}_at = ?, "
-                    f"last_{column_prefix}_status = ?, last_{column_prefix}_error = ? WHERE id = 1",
+                        f"last_{column_prefix}_status = ?, last_{column_prefix}_error = ? WHERE id = 1",
                         (now, status, error),
                     )
                 self._last_status[column_prefix] = (status, error, stamp)
@@ -154,7 +150,6 @@ class Supervisor:
                 if self._stop.is_set():
                     return "stopped"
             if allowed_hosts and (not current["analysis_enabled"] or provider_paused or policy_wait):
-                from . import worker
                 acquired = worker.process_next(self.database,
                     acquire_only=True, app_managed=True, runtime_credentials=self.credentials)
                 if acquired != "idle":

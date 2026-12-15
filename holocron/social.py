@@ -1,3 +1,4 @@
+from .schema import SOCIAL_SCHEMA as SCHEMA, initialize_social as initialize
 """Public X and LinkedIn post inspection, discovery-context storage, and convergence."""
 
 import json
@@ -11,52 +12,8 @@ from .social_document import (
     is_social_host, platform_name,
 )
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS social_post_contexts (
-    item_id INTEGER PRIMARY KEY REFERENCES source_items(id),
-    platform TEXT NOT NULL,
-    author TEXT NOT NULL DEFAULT '',
-    title TEXT NOT NULL DEFAULT '',
-    commentary TEXT NOT NULL DEFAULT '',
-    commentary_coverage TEXT NOT NULL DEFAULT 'excerpt',
-    observed_at TEXT NOT NULL,
-    resolution_state TEXT NOT NULL,
-    candidates_json TEXT NOT NULL DEFAULT '[]'
-);
-"""
 
 
-def initialize(connection):
-    """Ensure social_post_contexts exists and conservatively migrate legacy rows."""
-    connection.executescript(SCHEMA)
-    columns = {row[1] for row in connection.execute("PRAGMA table_info(social_post_contexts)")}
-    if "commentary_coverage" not in columns:
-        started = not connection.in_transaction
-        if started:
-            connection.execute("BEGIN IMMEDIATE")
-        else:
-            connection.execute("SAVEPOINT social_commentary_coverage_migration")
-        try:
-            columns = {row[1] for row in connection.execute("PRAGMA table_info(social_post_contexts)")}
-            if "commentary_coverage" not in columns:
-                connection.execute(
-                    "ALTER TABLE social_post_contexts ADD COLUMN commentary_coverage TEXT NOT NULL DEFAULT 'excerpt'"
-                )
-                connection.execute(
-                    "UPDATE social_post_contexts SET commentary_coverage = 'truncated' WHERE length(commentary) >= 40000"
-                )
-        except Exception:
-            if started:
-                connection.rollback()
-            else:
-                connection.execute("ROLLBACK TO SAVEPOINT social_commentary_coverage_migration")
-                connection.execute("RELEASE SAVEPOINT social_commentary_coverage_migration")
-            raise
-        else:
-            if started:
-                connection.commit()
-            else:
-                connection.execute("RELEASE SAVEPOINT social_commentary_coverage_migration")
 
 
 def save_context(

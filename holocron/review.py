@@ -1,3 +1,4 @@
+from .schema import REVIEW_SCHEMA as SCHEMA
 """Durable, explicitly reviewed, additive topic-page publication."""
 import difflib
 import html
@@ -5,26 +6,6 @@ import json
 from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlsplit
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS proposals (
- id INTEGER PRIMARY KEY, analysis_id INTEGER NOT NULL UNIQUE REFERENCES analyses(id),
- topic TEXT NOT NULL, body TEXT NOT NULL, base_version INTEGER,
- claims TEXT NOT NULL, findings TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending'
-);
-CREATE TABLE IF NOT EXISTS knowledge_pages (id INTEGER PRIMARY KEY, topic TEXT NOT NULL UNIQUE);
-CREATE TABLE IF NOT EXISTS page_versions (
- id INTEGER PRIMARY KEY, page_id INTEGER NOT NULL REFERENCES knowledge_pages(id),
- body TEXT NOT NULL, citations TEXT NOT NULL, human_edited INTEGER NOT NULL,
- proposal_id INTEGER NOT NULL UNIQUE REFERENCES proposals(id), created_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS review_decisions (
- id INTEGER PRIMARY KEY, proposal_id INTEGER NOT NULL REFERENCES proposals(id),
- decision TEXT NOT NULL, topic TEXT NOT NULL, body TEXT NOT NULL,
- findings TEXT NOT NULL, citations TEXT NOT NULL, created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_page_versions_page_id ON page_versions(page_id, id);
-CREATE INDEX IF NOT EXISTS idx_review_decisions_proposal_id ON review_decisions(proposal_id, id);
-"""
 
 
 def current(connection, topic):

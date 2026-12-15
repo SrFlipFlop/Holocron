@@ -1,5 +1,9 @@
 """One owner-selected official arXiv subject, with immutable paper revisions."""
 from datetime import datetime, timezone
+import re
+import xml.etree.ElementTree as ET
+from . import discovery_polling
+from .discovery_store import ingest as discover
 
 TERMS = 'https://info.arxiv.org/help/api/tou.html'
 SUBJECTS = ('cs.AI', 'cs.LG', 'cs.CR')
@@ -34,10 +38,7 @@ def post(connection, fields):
 
 def parse_feed(data, url):
     """Use official Atom version IDs, never the unversioned alternate link."""
-    import re
-    import xml.etree.ElementTree as ET
-    from . import discovery
-    entries = discovery.parse_feed(data, url)
+    entries = discovery_polling.parse_feed(data, url)
     root = ET.fromstring(data)
     atom = '{http://www.w3.org/2005/Atom}'
     if root.tag != atom + 'feed':
@@ -53,7 +54,6 @@ def parse_feed(data, url):
 
 
 def ingest(connection, source_id, entries, observed_at):
-    from . import discovery
     # The first observation of each version remains immutable, including evidence.
     new = [entry for entry in entries if not connection.execute(
         'SELECT 1 FROM discoveries WHERE source_id=? AND native_id=?',
@@ -62,13 +62,12 @@ def ingest(connection, source_id, entries, observed_at):
     unique = {}
     for entry in new:
         unique.setdefault(entry['native_id'], entry)
-    discovery.ingest(connection, source_id, list(unique.values()), observed_at)
+    discover(connection, source_id, list(unique.values()), observed_at)
 
 
 def poll_next(database, fetcher=None, *, now=None):
     """One official subject request at most daily; conditional GET and durable retry."""
-    from . import discovery
-    return discovery.poll_next(database, fetcher=fetcher or discovery.fetch_feed,
+    return discovery_polling.poll_next(database, fetcher=fetcher or discovery_polling.fetch_feed,
                                now=now, kind='arxiv', parser=parse_feed, ingester=ingest)
 
 

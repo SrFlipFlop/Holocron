@@ -1,20 +1,17 @@
+from .schema import HN_SCHEMA as SCHEMA
 """Bounded official Hacker News discovery; publisher evidence stays separate."""
 import html
 import json
 from datetime import datetime, timedelta, timezone
+import uuid
+from email.utils import parsedate_to_datetime
+from .db import connect, initialize
+from .urls import canonical_url
+from .discovery_store import ingest
+from .public_fetch import read_public_bytes
 
 API = 'https://hacker-news.firebaseio.com/v0/'
 TERMS = 'https://github.com/HackerNews/API'
-SCHEMA = '''
-CREATE TABLE IF NOT EXISTS hn_sources (
- source_id INTEGER PRIMARY KEY REFERENCES discovery_sources(id), story_limit INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS hn_stories (
- source_id INTEGER NOT NULL REFERENCES discovery_sources(id), native_id TEXT NOT NULL,
- story_url TEXT NOT NULL, linked_url TEXT, context TEXT NOT NULL,
- PRIMARY KEY(source_id,native_id)
-);
-'''
 
 
 def registration_form():
@@ -54,7 +51,6 @@ def item_metadata(connection, item_id):
 
 
 def fetch_json(url):
-    from .public_fetch import read_public_bytes
     if not url.startswith(API):
         raise ValueError('Only the official Hacker News API is supported.')
     _status, _headers, data = read_public_bytes(
@@ -72,10 +68,6 @@ def poll_next(database, fetcher=fetch_json, *, now=None):
     Cursor is the last successful bounded list, not a monotonic HN item counter.
     No comments, publisher pages or inference are fetched here.
     """
-    import uuid
-    from email.utils import parsedate_to_datetime
-    from .app import connect, initialize, canonical_url
-    from .discovery import ingest
     initialize(database)
     now = now or datetime.now(timezone.utc)
     stamp, token = now.isoformat(), uuid.uuid4().hex

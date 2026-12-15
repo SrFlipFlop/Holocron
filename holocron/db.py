@@ -1,5 +1,9 @@
 """SQLite connections with explicit transaction and connection lifetimes."""
 import sqlite3
+from collections import OrderedDict
+from pathlib import Path
+import threading
+from .schema import initialize_connection
 
 
 class Connection(sqlite3.Connection):
@@ -23,10 +27,6 @@ def connect(database):
 
 # Serialize schema upgrades in this process. Cache only successful upgrades, and
 # verify both file identity and SQLite schema version so replacement is safe.
-from collections import OrderedDict
-from pathlib import Path
-import threading
-from .schema import initialize_connection
 
 _initialize_lock = threading.Lock()
 _initialized = OrderedDict()
