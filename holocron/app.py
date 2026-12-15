@@ -174,7 +174,15 @@ class CaptureHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(content)
 
-    def _respond_recovery_storage_error(self, item_id, message, *, view="guide", form_values=None):
+    def _respond_recovery_storage_error(
+        self,
+        item_id,
+        message,
+        *,
+        view="guide",
+        form_values=None,
+        draft_revision=None,
+    ):
         rendered = None
         try:
             with connect(self.server.database) as connection:
@@ -195,6 +203,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 item_id,
                 message,
                 form_values=form_values,
+                draft_revision=draft_revision,
             )
         csp = _GUIDED_RECOVERY_CSP if "/assets/recovery-draft.js" in rendered[1] else _DEFAULT_CSP
         self.respond(500, page(*rendered, active="/inbox"), csp=csp)
@@ -351,6 +360,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
             return
         wants_json = "application/json" in (self.headers.get("Accept") or "").lower()
         submitted_draft_fields = None
+        submitted_client_revision = None
         try:
             size = int(self.headers.get("Content-Length", "0"))
             # Each Unicode character can require four UTF-8 bytes, each escaped
@@ -406,6 +416,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     client_revision = int(raw_rev)
                 else:
                     client_revision = None
+                submitted_client_revision = client_revision
                 raw_seq = fields.get("client_seq", [""])[0].strip()
                 if raw_seq:
                     if not raw_seq.isascii() or not raw_seq.isdigit():
@@ -451,6 +462,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     client_revision = int(raw_rev)
                 else:
                     client_revision = None
+                submitted_client_revision = client_revision
                 recovery.save_validated_review_draft(
                     self.server.database,
                     item_id,
@@ -662,7 +674,8 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         int(recover_draft_post[1]),
                         form_values=submitted_draft_fields,
                         error=str(error),
-                        unsaved_edits=True,
+                        stale_conflict=True,
+                        revision_override=submitted_client_revision,
                     )
                 if rendered is not None:
                     csp = _GUIDED_RECOVERY_CSP if "/assets/recovery-draft.js" in rendered[1] else _DEFAULT_CSP
@@ -675,7 +688,8 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         int(recover_review_post[1]),
                         form_values=submitted_draft_fields,
                         error=str(error),
-                        unsaved_edits=True,
+                        stale_conflict=True,
+                        revision_override=submitted_client_revision,
                     )
                 if rendered is not None:
                     csp = _GUIDED_RECOVERY_CSP if "/assets/recovery-draft.js" in rendered[1] else _DEFAULT_CSP
@@ -751,6 +765,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     msg,
                     view="guide",
                     form_values=submitted_draft_fields,
+                    draft_revision=submitted_client_revision,
                 )
                 return
             if recover_review_post:
@@ -759,6 +774,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     "Unable to save recovery draft for review due to a local storage error. Your inputs remain available; retry when storage is ready.",
                     view="guide",
                     form_values=submitted_draft_fields,
+                    draft_revision=submitted_client_revision,
                 )
                 return
             if recover_confirm_post:

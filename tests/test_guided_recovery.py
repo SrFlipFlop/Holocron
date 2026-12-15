@@ -1243,7 +1243,8 @@ function waitFor(pred, timeoutMs = 4000) {
         )
         self.assertEqual(rev_stale_status, 409)
         self.assertIn('data-draft-state="error"', rev_stale_html)
-        self.assertIn('data-draft-dirty="1"', rev_stale_html)
+        self.assertNotIn('data-draft-dirty="1"', rev_stale_html)
+        self.assertIn(f'data-draft-revision="{rev_b}"', rev_stale_html)
         self.assertNotIn('data-draft-state="saved"', rev_stale_html)
         _, guide_after_discard, _ = self.request(f"{item_path}/recover")
         self.assertNotIn("Late autosave after discard", guide_after_discard)
@@ -1403,14 +1404,16 @@ function waitFor(pred, timeoutMs = 4000) {
             )
 
         # 4. Storage failures during draft, review, confirm, and discard return actionable HTTP 500 HTML (no disconnect),
-        #    mark unsaved inputs truthfully (not "saved"), and preserve submitted inputs even if DB reads also fail.
-        self._post_json(
+        #    mark unsaved inputs truthfully (not "saved"), and preserve submitted inputs + revision even if DB reads also fail.
+        _, _, saved_raw_4 = self._post_json(
             f"{item_path}/recover/draft",
             {
                 "source_text": "Saved draft that must survive simulated storage failure during submit.",
                 "coverage": "excerpt",
             },
         )
+        rev_4 = json.loads(saved_raw_4)["revision"]
+        self.assertGreater(rev_4, 0)
         with mock.patch("holocron.recovery.commit_recovery", side_effect=sqlite3.OperationalError("database is locked")):
             status, html_500, _ = self.request(f"{item_path}/recover/confirm", data={})
             self.assertEqual(status, 500)
@@ -1419,7 +1422,11 @@ function waitFor(pred, timeoutMs = 4000) {
         with mock.patch("holocron.recovery.save_validated_review_draft", side_effect=sqlite3.OperationalError("disk full")):
             status, html_500, _ = self.request(
                 f"{item_path}/recover/review",
-                data={"source_text": "Input kept in form on 500 storage error.", "coverage": "excerpt"},
+                data={
+                    "draft_revision": str(rev_4),
+                    "source_text": "Input kept in form on 500 storage error.",
+                    "coverage": "excerpt",
+                },
             )
             self.assertEqual(status, 500)
             self.assertIn('role="alert"', html_500)
@@ -1427,19 +1434,25 @@ function waitFor(pred, timeoutMs = 4000) {
             self.assertIn('data-draft-state="error"', html_500)
             self.assertIn('data-draft-dirty="1"', html_500)
             self.assertNotIn('data-draft-state="saved"', html_500)
-        # Even when DB reads ALSO fail during a storage outage, the static fallback preserves submitted inputs.
+        # Even when DB reads ALSO fail during a storage outage, the static fallback preserves submitted inputs AND draft_revision.
         with (
             mock.patch("holocron.recovery.save_draft", side_effect=OSError("io error")),
             mock.patch("holocron.recovery_ui.render_guide", side_effect=sqlite3.OperationalError("db unavailable")),
         ):
             status, html_500, _ = self.request(
                 f"{item_path}/recover/draft",
-                data={"source_text": "Fallback preserves submitted text during total DB outage.", "coverage": "excerpt"},
+                data={
+                    "draft_revision": str(rev_4),
+                    "source_text": "Fallback preserves submitted text during total DB outage.",
+                    "coverage": "excerpt",
+                },
             )
             self.assertEqual(status, 500)
             self.assertIn('role="alert"', html_500)
             self.assertIn("Fallback preserves submitted text during total DB outage.", html_500)
             self.assertIn('data-draft-dirty="1"', html_500)
+            self.assertIn(f'data-draft-revision="{rev_4}"', html_500)
+            self.assertIn(f'name="draft_revision" value="{rev_4}"', html_500)
         with mock.patch("holocron.recovery.discard_draft", side_effect=sqlite3.OperationalError("locked")):
             status, html_500, _ = self.request(f"{item_path}/recover/discard", data={})
             self.assertEqual(status, 500)

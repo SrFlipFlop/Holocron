@@ -95,7 +95,17 @@ def _origin_context_html(connection, item_id, original_url):
     return "".join(parts)
 
 
-def render_guide(connection, item_id, *, form_values=None, error=None, saved_notice=False, unsaved_edits=False):
+def render_guide(
+    connection,
+    item_id,
+    *,
+    form_values=None,
+    error=None,
+    saved_notice=False,
+    unsaved_edits=False,
+    stale_conflict=False,
+    revision_override=None,
+):
     """Render the guided manual recovery workspace for one source item."""
     item = connection.execute(
         "SELECT id, canonical_url, original_url, status, created_at FROM source_items WHERE id = ?",
@@ -131,7 +141,11 @@ def render_guide(connection, item_id, *, form_values=None, error=None, saved_not
     failure = recovery.explain_acquisition_failure(connection, item_id)
     draft = recovery.get_draft(connection, item_id)
     draft_state_meta = recovery.get_draft_state(connection, item_id)
-    draft_revision = draft["revision"] if draft else draft_state_meta["revision"]
+    draft_revision = (
+        int(revision_override)
+        if revision_override is not None
+        else (draft["revision"] if draft else draft_state_meta["revision"])
+    )
     draft_client_token = draft_state_meta["client_token"] if draft_state_meta["active"] else ""
     draft_client_seq = draft_state_meta["client_seq"] if draft_state_meta["active"] else 0
     values = {
@@ -148,9 +162,17 @@ def render_guide(connection, item_id, *, form_values=None, error=None, saved_not
                 values[key] = form_values[key]
 
     error_html = f'<div class="hr-recover-error" role="alert">{_esc(error)}</div>' if error else ""
-    is_unsaved = bool(unsaved_edits or (error and form_values is not None))
+    is_unsaved = bool(not stale_conflict and (unsaved_edits or (error and form_values is not None)))
 
-    if is_unsaved:
+    if stale_conflict:
+        draft_status_text = (
+            "This form is out of date with a newer save, discard, or recovery. "
+            "Reload this page to load the latest saved state before editing."
+        )
+        draft_state = "error"
+        draft_status_class = "hr-draft-status hr-draft-error"
+        draft_status_role = 'role="alert" aria-live="assertive"'
+    elif is_unsaved:
         draft_status_text = (
             "Your edits below are not saved on the server yet. "
             "Adjust your inputs or click Save draft now to retry."
@@ -295,7 +317,7 @@ def render_guide(connection, item_id, *, form_values=None, error=None, saved_not
     return f"Guided recovery: {display_title}", body
 
 
-def render_storage_fallback(item_id, message, *, form_values=None):
+def render_storage_fallback(item_id, message, *, form_values=None, draft_revision=None):
     """Render an actionable retry page without reading SQLite, preserving any submitted inputs."""
     title = f"Recovery storage error: Source item #{item_id}"
     error_html = f'<div class="hr-recover-error" role="alert"><p>{_esc(message)}</p></div>'
@@ -313,6 +335,7 @@ def render_storage_fallback(item_id, message, *, form_values=None):
         )
         return title, body
 
+    rev_value = int(draft_revision) if draft_revision is not None else 0
     values = {
         "target_url": form_values.get("target_url", ""),
         "title": form_values.get("title", ""),
@@ -339,8 +362,9 @@ def render_storage_fallback(item_id, message, *, form_values=None):
         + '<p id="draft-status" class="hr-draft-status hr-draft-error" role="alert" aria-live="assertive" '
         'data-draft-state="error">Your edits below are not saved on the server yet. Retry when local storage is available.</p>'
         f'<form id="guided-recovery-form" method="post" action="/items/{item_id}/recover/review" '
-        f'data-draft-url="/items/{item_id}/recover/draft" data-draft-revision="0" '
+        f'data-draft-url="/items/{item_id}/recover/draft" data-draft-revision="{rev_value}" '
         f'data-item-id="{item_id}" data-draft-dirty="1">'
+        f'<input type="hidden" name="draft_revision" value="{rev_value}">'
         '<label for="draft-target-url">Chosen source URL</label>'
         f'<input id="draft-target-url" name="target_url" type="text" inputmode="url" maxlength="2048" value="{_esc(values["target_url"])}">'
         '<label for="draft-source-text">Pasted source text</label>'
