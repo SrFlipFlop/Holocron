@@ -17,8 +17,10 @@ Use these boundaries when extending the ingestion slice:
   Robots decisions are retained for 60 seconds with a maximum of 128 entries,
   scoped to authority and access policy; failed reads are not retained. DNS pins
   live only for one document fetch, including its robots requests and redirects.
-- `worker_queue` owns atomic selection and leasing; `worker` coordinates fenced
-  preparation, inference and result persistence. `supervisor` owns background
+- `worker_queue` owns atomic selection and leasing; `worker` coordinates source
+  preparation and inference. `worker_resolution` owns source convergence,
+  `worker_policy` classifies failures, and `worker_persistence` owns fenced
+  admission and result/failure transactions. `supervisor` owns background
   loops and writes unchanged idle heartbeat status at most once per minute.
 - `app` composes authenticated HTTP routes and applies request deadlines;
   workspace, reader, settings and activity views render the private interface.
