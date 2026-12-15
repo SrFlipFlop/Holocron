@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import hashlib
 import re
 import sqlite3
+import uuid
 
 from . import social, source_links, source_versions
 from .db import connect
@@ -17,6 +18,15 @@ MAX_ATTRIBUTION_LENGTH = 200
 MAX_SOURCE_TEXT_LENGTH = 40_000
 MIN_SOURCE_TEXT_LENGTH = 20
 MAX_NOTE_LENGTH = 4096
+MAX_TOKEN_LENGTH = 128
+
+
+class StaleDraftError(ValueError):
+    """Raised when a delayed draft write is older than the server's current draft revision."""
+
+    def __init__(self, message, *, current_revision):
+        super().__init__(message)
+        self.current_revision = current_revision
 
 _STAGE_PREFIXES = (
     ("Publisher robots.txt:", "Publisher robots.txt"),
@@ -253,11 +263,36 @@ def explain_acquisition_failure(connection, item_id, *, item_row=None, job_row=N
     }
 
 
+def get_draft_state(connection, item_id):
+    """Return fencing metadata (revision, client_token, client_seq) for the item's draft row."""
+    try:
+        row = connection.execute(
+            "SELECT revision, active, client_token, client_seq FROM recovery_drafts WHERE item_id = ?",
+            (item_id,),
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return {"revision": 0, "active": False, "client_token": "", "client_seq": 0}
+    if not row:
+        return {"revision": 0, "active": False, "client_token": "", "client_seq": 0}
+    return {
+        "revision": int(row[0]),
+        "active": bool(row[1]),
+        "client_token": row[2] or "",
+        "client_seq": int(row[3] or 0),
+    }
+
+
+def get_draft_revision(connection, item_id):
+    """Return the current draft revision integer for fencing writes (0 if never written)."""
+    return get_draft_state(connection, item_id)["revision"]
+
+
 def get_draft(connection, item_id):
     try:
         row = connection.execute(
-            "SELECT item_id, target_url, title, attribution, coverage, source_text, note, updated_at "
-            "FROM recovery_drafts WHERE item_id = ?",
+            "SELECT item_id, target_url, title, attribution, coverage, source_text, note, "
+            "updated_at, revision, confirm_token "
+            "FROM recovery_drafts WHERE item_id = ? AND active = 1",
             (item_id,),
         ).fetchone()
     except sqlite3.OperationalError:
@@ -273,6 +308,8 @@ def get_draft(connection, item_id):
         "source_text": row[5],
         "note": row[6],
         "updated_at": row[7],
+        "revision": int(row[8]),
+        "confirm_token": row[9] or "",
     }
 
 
@@ -285,12 +322,39 @@ def draft_item_ids(connection, item_ids):
         return {
             row[0]
             for row in connection.execute(
-                f"SELECT item_id FROM recovery_drafts WHERE item_id IN ({placeholders})",
+                f"SELECT item_id FROM recovery_drafts WHERE active = 1 AND item_id IN ({placeholders})",
                 tuple(ids),
             )
         }
     except sqlite3.OperationalError:
         return set()
+
+
+def _deactivate_draft_in_tx(connection, item_id, *, now):
+    """Tombstone a draft inside an open transaction so late autosaves cannot resurrect it."""
+    existing = connection.execute(
+        "SELECT revision, active FROM recovery_drafts WHERE item_id = ?",
+        (item_id,),
+    ).fetchone()
+    if existing:
+        was_active = bool(existing[1])
+        next_revision = int(existing[0]) + 1
+        connection.execute(
+            "UPDATE recovery_drafts SET target_url = '', title = '', attribution = '', "
+            "coverage = 'excerpt', source_text = '', note = '', updated_at = ?, "
+            "revision = ?, active = 0, client_token = '', client_seq = 0, confirm_token = '' "
+            "WHERE item_id = ?",
+            (now, next_revision, item_id),
+        )
+        return was_active
+    connection.execute(
+        "INSERT INTO recovery_drafts "
+        "(item_id, target_url, title, attribution, coverage, source_text, note, "
+        "updated_at, revision, active, client_token, client_seq, confirm_token) "
+        "VALUES (?, '', '', '', 'excerpt', '', '', ?, 1, 0, '', 0, '')",
+        (item_id, now),
+    )
+    return False
 
 
 def _validate_draft_bounds(*, target_url, title, attribution, coverage, source_text, note):
@@ -308,6 +372,89 @@ def _validate_draft_bounds(*, target_url, title, attribution, coverage, source_t
         raise ValueError("Note must be 4096 characters or fewer.")
 
 
+def _upsert_draft_in_tx(
+    connection,
+    item_id,
+    *,
+    target_url,
+    title,
+    attribution,
+    coverage,
+    source_text,
+    note,
+    now,
+    client_revision=None,
+    client_token="",
+    client_seq=0,
+):
+    row = connection.execute(
+        "SELECT revision, active, client_token, client_seq, confirm_token "
+        "FROM recovery_drafts WHERE item_id = ?",
+        (item_id,),
+    ).fetchone()
+    current_revision = int(row[0]) if row else 0
+    current_active = bool(row[1]) if row else False
+    stored_token = (row[2] or "") if row else ""
+    stored_seq = int(row[3]) if row else 0
+    stored_confirm = (row[4] or "") if row else ""
+
+    if client_revision is not None:
+        same_session_newer = (
+            current_active
+            and bool(client_token)
+            and client_token == stored_token
+            and client_seq > stored_seq
+        )
+        if not same_session_newer:
+            if client_revision < current_revision:
+                raise StaleDraftError(
+                    "A newer draft save, discard, or recovery already completed; reload to see the latest state.",
+                    current_revision=current_revision,
+                )
+            if (
+                current_active
+                and bool(client_token)
+                and client_token == stored_token
+                and client_seq > 0
+                and client_seq <= stored_seq
+            ):
+                raise StaleDraftError(
+                    "An older edit arrived out of order and was ignored.",
+                    current_revision=current_revision,
+                )
+
+    next_revision = current_revision + 1
+    confirm_token = stored_confirm if (current_active and stored_confirm) else uuid.uuid4().hex
+    connection.execute(
+        "INSERT INTO recovery_drafts "
+        "(item_id, target_url, title, attribution, coverage, source_text, note, "
+        "updated_at, revision, active, client_token, client_seq, confirm_token) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?) "
+        "ON CONFLICT(item_id) DO UPDATE SET "
+        "target_url = excluded.target_url, title = excluded.title, "
+        "attribution = excluded.attribution, coverage = excluded.coverage, "
+        "source_text = excluded.source_text, note = excluded.note, "
+        "updated_at = excluded.updated_at, revision = excluded.revision, "
+        "active = 1, client_token = excluded.client_token, "
+        "client_seq = excluded.client_seq, confirm_token = excluded.confirm_token",
+        (
+            item_id,
+            target_url,
+            title,
+            attribution,
+            coverage,
+            source_text,
+            note,
+            now,
+            next_revision,
+            client_token[:MAX_TOKEN_LENGTH],
+            int(client_seq),
+            confirm_token,
+        ),
+    )
+    return next_revision, confirm_token
+
+
 def save_draft(
     database,
     item_id,
@@ -318,6 +465,9 @@ def save_draft(
     coverage="excerpt",
     source_text="",
     note="",
+    client_revision=None,
+    client_token="",
+    client_seq=0,
 ):
     """Durably save an unfinished recovery draft without queuing acquisition or inference."""
     _validate_draft_bounds(
@@ -328,6 +478,12 @@ def save_draft(
         source_text=source_text,
         note=note,
     )
+    if client_revision is not None and (not isinstance(client_revision, int) or client_revision < 0):
+        raise ValueError("Invalid draft revision.")
+    if not isinstance(client_seq, int) or client_seq < 0:
+        raise ValueError("Invalid draft sequence.")
+    if not isinstance(client_token, str) or len(client_token) > MAX_TOKEN_LENGTH:
+        raise ValueError("Invalid draft session token.")
     now = datetime.now(timezone.utc).isoformat()
     with connect(database) as connection:
         connection.execute("BEGIN IMMEDIATE")
@@ -339,22 +495,26 @@ def save_draft(
             raise ValueError("Source item not found.")
         if origin[1] == "resolved" or source_links.is_resolved(connection, item_id):
             raise ValueError("This capture is already linked to a direct source item.")
-        connection.execute(
-            "INSERT INTO recovery_drafts "
-            "(item_id, target_url, title, attribution, coverage, source_text, note, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT(item_id) DO UPDATE SET "
-            "target_url = excluded.target_url, title = excluded.title, "
-            "attribution = excluded.attribution, coverage = excluded.coverage, "
-            "source_text = excluded.source_text, note = excluded.note, "
-            "updated_at = excluded.updated_at",
-            (item_id, target_url, title, attribution, coverage, source_text, note, now),
+        revision, _confirm = _upsert_draft_in_tx(
+            connection,
+            item_id,
+            target_url=target_url,
+            title=title,
+            attribution=attribution,
+            coverage=coverage,
+            source_text=source_text,
+            note=note,
+            now=now,
+            client_revision=client_revision,
+            client_token=client_token,
+            client_seq=client_seq,
         )
-    return {"saved": True, "updated_at": now}
+    return {"saved": True, "updated_at": now, "revision": revision}
 
 
 def discard_draft(database, item_id):
-    """Delete an unfinished recovery draft without deleting the original capture."""
+    """Discard an unfinished recovery draft without deleting the original capture."""
+    now = datetime.now(timezone.utc).isoformat()
     with connect(database) as connection:
         connection.execute("BEGIN IMMEDIATE")
         origin = connection.execute(
@@ -363,11 +523,7 @@ def discard_draft(database, item_id):
         ).fetchone()
         if not origin:
             raise ValueError("Source item not found.")
-        deleted = connection.execute(
-            "DELETE FROM recovery_drafts WHERE item_id = ?",
-            (item_id,),
-        ).rowcount
-    return bool(deleted)
+        return _deactivate_draft_in_tx(connection, item_id, now=now)
 
 
 def _evaluate_version_reuse(connection, target_item_id, *, fingerprint, coverage, explicit_title, explicit_attribution, passages):
@@ -609,16 +765,19 @@ def save_validated_review_draft(
             source_text=source_text,
             note=note,
         )
-        connection.execute(
-            "INSERT INTO recovery_drafts "
-            "(item_id, target_url, title, attribution, coverage, source_text, note, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT(item_id) DO UPDATE SET "
-            "target_url = excluded.target_url, title = excluded.title, "
-            "attribution = excluded.attribution, coverage = excluded.coverage, "
-            "source_text = excluded.source_text, note = excluded.note, "
-            "updated_at = excluded.updated_at",
-            (origin_item_id, target_url, title, attribution, coverage, source_text, note, now),
+        _upsert_draft_in_tx(
+            connection,
+            origin_item_id,
+            target_url=target_url,
+            title=title,
+            attribution=attribution,
+            coverage=coverage,
+            source_text=source_text,
+            note=note,
+            now=now,
+            client_revision=None,
+            client_token="",
+            client_seq=0,
         )
     return plan
 
@@ -641,14 +800,19 @@ def commit_recovery(
     coverage=None,
     source_text=None,
     note=None,
+    confirm_token=None,
 ):
     """Atomically commit guided recovery, clear its draft, and return the resulting source item id.
 
-    Repeated identical confirmations are idempotent and do not duplicate associations,
-    captures, retained versions, or committed analyses. Any failure rolls back and
-    leaves any existing saved draft intact.
+    Repeated confirmations carrying the same durable confirm_token (or replaying an already
+    completed draft) return their original result without duplicating associations, captures,
+    retained versions, or committed analyses, and without restoring obsolete text. Any failure
+    rolls back and leaves any existing saved draft intact.
     """
     now = datetime.now(timezone.utc).isoformat()
+    if confirm_token is not None and (not isinstance(confirm_token, str) or len(confirm_token) > MAX_TOKEN_LENGTH):
+        raise ValueError("Invalid recovery confirmation token.")
+    clean_confirm_token = (confirm_token or "").strip()
     explicit_submission = any(
         value is not None for value in (target_url, title, attribution, coverage, source_text, note)
     )
@@ -661,9 +825,28 @@ def commit_recovery(
         if not origin:
             raise ValueError("Source item not found.")
 
+        # Durable confirmation-identity replay check: returns original result even if newer
+        # versions were later confirmed on the same source item.
+        if clean_confirm_token:
+            prior = connection.execute(
+                "SELECT origin_item_id, target_item_id FROM recovery_confirmations WHERE confirm_token = ?",
+                (clean_confirm_token,),
+            ).fetchone()
+            if prior is not None:
+                if prior[0] != origin_item_id:
+                    raise ValueError("Invalid recovery confirmation token for this capture.")
+                return prior[1]
+
         draft = get_draft(connection, origin_item_id)
         if not explicit_submission:
             if draft is None:
+                prior_origin = connection.execute(
+                    "SELECT target_item_id FROM recovery_confirmations WHERE origin_item_id = ? "
+                    "ORDER BY rowid DESC LIMIT 1",
+                    (origin_item_id,),
+                ).fetchone()
+                if prior_origin is not None:
+                    return prior_origin[0]
                 resolved = source_links.resolved_target(connection, origin_item_id)
                 if resolved is not None:
                     return resolved[0]
@@ -680,6 +863,7 @@ def commit_recovery(
             coverage = draft["coverage"]
             source_text = draft["source_text"]
             note = draft["note"]
+            effective_confirm_token = clean_confirm_token or draft["confirm_token"] or uuid.uuid4().hex
         else:
             target_url = target_url or ""
             title = title or ""
@@ -687,6 +871,11 @@ def commit_recovery(
             coverage = coverage or "excerpt"
             source_text = source_text or ""
             note = note or ""
+            effective_confirm_token = (
+                clean_confirm_token
+                or (draft["confirm_token"] if draft and draft["confirm_token"] else "")
+                or uuid.uuid4().hex
+            )
 
         plan = plan_recovery(
             connection,
@@ -699,8 +888,8 @@ def commit_recovery(
             note=note,
         )
 
-        # Handle idempotent repeated confirmation after an earlier confirmation cleared the draft.
-        if draft is None:
+        # Fallback idempotent replay when no confirm_token was supplied by a direct caller.
+        if draft is None and not clean_confirm_token:
             if plan["mode"] == "linked_url_only" and plan["already_linked_same"]:
                 return plan["target_item_id"]
             if (
@@ -872,5 +1061,10 @@ def commit_recovery(
                     (origin_item_id,),
                 )
 
-        connection.execute("DELETE FROM recovery_drafts WHERE item_id = ?", (origin_item_id,))
+        connection.execute(
+            "INSERT OR IGNORE INTO recovery_confirmations "
+            "(confirm_token, origin_item_id, target_item_id, created_at) VALUES (?, ?, ?, ?)",
+            (effective_confirm_token, origin_item_id, target_item_id, now),
+        )
+        _deactivate_draft_in_tx(connection, origin_item_id, now=now)
         return target_item_id

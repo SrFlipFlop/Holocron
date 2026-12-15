@@ -7,18 +7,107 @@
     return;
   }
   var draftUrl = form.getAttribute("data-draft-url");
+  var itemId = form.getAttribute("data-item-id") || "";
   if (!draftUrl) {
     return;
   }
 
   var FIELD_NAMES = ["target_url", "title", "attribution", "coverage", "source_text", "note"];
   var DEBOUNCE_MS = 300;
+  var KEEPALIVE_MAX_BYTES = 60000;
+  var STORAGE_KEY = itemId ? ("holocron:recovery-draft:" + itemId) : "";
+
+  var serverRevision = parseInt(form.getAttribute("data-draft-revision") || "0", 10);
+  if (isNaN(serverRevision) || serverRevision < 0) {
+    serverRevision = 0;
+  }
+  var serverClientToken = form.getAttribute("data-draft-client-token") || "";
+  var serverClientSeq = parseInt(form.getAttribute("data-draft-client-seq") || "0", 10);
+  if (isNaN(serverClientSeq) || serverClientSeq < 0) {
+    serverClientSeq = 0;
+  }
+  var clientToken = (
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : ("tab-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2))
+  );
+  var clientSeq = 0;
   var dirty = false;
   var saving = false;
   var pendingFlush = false;
   var debounceTimer = null;
   var requestSeq = 0;
   var latestEditSeq = 0;
+
+  function readFields() {
+    var out = {};
+    for (var i = 0; i < FIELD_NAMES.length; i += 1) {
+      var name = FIELD_NAMES[i];
+      var el = form.elements.namedItem(name);
+      out[name] = (el && typeof el.value === "string") ? el.value : "";
+    }
+    return out;
+  }
+
+  function writeLocalBackup() {
+    if (!STORAGE_KEY || typeof window.localStorage === "undefined") {
+      return false;
+    }
+    try {
+      window.localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          serverRevision: serverRevision,
+          clientToken: clientToken,
+          clientSeq: clientSeq + 1,
+          fields: readFields()
+        })
+      );
+      return true;
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  function clearLocalBackup() {
+    if (!STORAGE_KEY || typeof window.localStorage === "undefined") {
+      return;
+    }
+    try {
+      window.localStorage.removeItem(STORAGE_KEY);
+    } catch (_err) {
+      // Ignore storage restrictions.
+    }
+  }
+
+  function readLocalBackup() {
+    if (!STORAGE_KEY || typeof window.localStorage === "undefined") {
+      return null;
+    }
+    try {
+      var raw = window.localStorage.getItem(STORAGE_KEY);
+      if (!raw) {
+        return null;
+      }
+      var parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || typeof parsed.fields !== "object") {
+        clearLocalBackup();
+        return null;
+      }
+      return parsed;
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  function updateRevisionField(rev) {
+    serverRevision = rev;
+    form.setAttribute("data-draft-revision", String(rev));
+    var revInput = form.querySelector('input[name="draft_revision"]');
+    if (revInput) {
+      revInput.value = String(rev);
+    }
+  }
 
   function setStatus(state, message) {
     statusEl.setAttribute("data-draft-state", state);
@@ -34,12 +123,15 @@
     }
   }
 
-  function encodePayload() {
+  function encodePayload(seqNumber) {
     var params = new URLSearchParams();
     var csrf = form.querySelector('input[name="csrf_token"]');
     if (csrf) {
       params.set("csrf_token", csrf.value);
     }
+    params.set("draft_revision", String(serverRevision));
+    params.set("client_token", clientToken);
+    params.set("client_seq", String(seqNumber));
     for (var i = 0; i < FIELD_NAMES.length; i += 1) {
       var name = FIELD_NAMES[i];
       var el = form.elements.namedItem(name);
@@ -63,8 +155,17 @@
       pendingFlush = true;
       return;
     }
-    var body = encodePayload();
-    var seq = ++requestSeq;
+
+    // Always stash a synchronous same-origin backup before unload/keepalive flushes
+    // so drafts exceeding the browser 64 KiB keepalive limit survive immediate navigation.
+    if (keepalive) {
+      writeLocalBackup();
+    }
+
+    clientSeq += 1;
+    var seqNumber = clientSeq;
+    var body = encodePayload(seqNumber);
+    var reqId = ++requestSeq;
     var editSnapshot = latestEditSeq;
     dirty = false;
     saving = true;
@@ -79,7 +180,7 @@
       },
       body: body
     };
-    if (keepalive && body.length <= 60000) {
+    if (keepalive && body.length <= KEEPALIVE_MAX_BYTES) {
       fetchOpts.keepalive = true;
     }
 
@@ -96,20 +197,27 @@
             var reason =
               (parsed && parsed.error) ||
               ("Server returned HTTP " + response.status);
-            throw new Error(reason);
+            var err = new Error(reason);
+            err.stale = Boolean(parsed && parsed.stale);
+            err.serverRevision = parsed && typeof parsed.revision === "number" ? parsed.revision : null;
+            throw err;
           }
           return parsed;
         });
       })
       .then(function (parsed) {
         saving = false;
-        if (seq < requestSeq || latestEditSeq > editSnapshot) {
+        if (typeof parsed.revision === "number" && parsed.revision > serverRevision) {
+          updateRevisionField(parsed.revision);
+        }
+        if (reqId < requestSeq || latestEditSeq > editSnapshot) {
           if (pendingFlush || dirty) {
             pendingFlush = false;
             saveDraft({ force: true });
           }
           return;
         }
+        clearLocalBackup();
         var when = parsed.updated_at ? " at " + parsed.updated_at : "";
         setStatus(
           "saved",
@@ -124,7 +232,14 @@
       })
       .catch(function (err) {
         saving = false;
+        if (err && err.stale && reqId < requestSeq) {
+          // An older request lost to a newer request from this session; ignore stale error.
+          return;
+        }
         dirty = true;
+        if (err && err.stale && typeof err.serverRevision === "number") {
+          clearLocalBackup();
+        }
         var detail = (err && err.message) ? err.message : "Network or server error";
         setStatus(
           "error",
@@ -136,6 +251,7 @@
   function scheduleSave(immediate) {
     dirty = true;
     latestEditSeq += 1;
+    writeLocalBackup();
     if (debounceTimer !== null) {
       window.clearTimeout(debounceTimer);
       debounceTimer = null;
@@ -149,6 +265,41 @@
       debounceTimer = null;
       saveDraft({ force: true });
     }, DEBOUNCE_MS);
+  }
+
+  // Restore any large/interrupted unload backup that matches this server revision
+  // or is a strictly newer unsaved edit from the same tab session.
+  var backup = readLocalBackup();
+  if (backup) {
+    var sameRevision = backup.serverRevision === serverRevision;
+    var newerSameSession = (
+      Boolean(serverClientToken) &&
+      backup.clientToken === serverClientToken &&
+      typeof backup.clientSeq === "number" &&
+      backup.clientSeq > serverClientSeq
+    );
+    if (sameRevision || newerSameSession) {
+      var restoredAny = false;
+      for (var k = 0; k < FIELD_NAMES.length; k += 1) {
+        var fname = FIELD_NAMES[k];
+        var fEl = form.elements.namedItem(fname);
+        if (fEl && typeof backup.fields[fname] === "string" && fEl.value !== backup.fields[fname]) {
+          fEl.value = backup.fields[fname];
+          restoredAny = true;
+        }
+      }
+      if (restoredAny) {
+        dirty = true;
+        latestEditSeq += 1;
+        setStatus("saving", "Restoring unsaved local edits\u2026");
+        saveDraft({ force: true });
+      } else {
+        clearLocalBackup();
+      }
+    } else {
+      // Server moved ahead via a newer save, discard, or confirmation; drop stale backup.
+      clearLocalBackup();
+    }
   }
 
   for (var i = 0; i < FIELD_NAMES.length; i += 1) {
@@ -166,6 +317,16 @@
       if (dirty) {
         saveDraft({ force: true });
       }
+    });
+  }
+
+  form.addEventListener("submit", function () {
+    clearLocalBackup();
+  });
+  var discardForm = document.getElementById("guided-recovery-discard-form");
+  if (discardForm) {
+    discardForm.addEventListener("submit", function () {
+      clearLocalBackup();
     });
   }
 

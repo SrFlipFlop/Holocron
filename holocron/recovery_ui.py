@@ -130,6 +130,10 @@ def render_guide(connection, item_id, *, form_values=None, error=None, saved_not
 
     failure = recovery.explain_acquisition_failure(connection, item_id)
     draft = recovery.get_draft(connection, item_id)
+    draft_state_meta = recovery.get_draft_state(connection, item_id)
+    draft_revision = draft["revision"] if draft else draft_state_meta["revision"]
+    draft_client_token = draft_state_meta["client_token"] if draft_state_meta["active"] else ""
+    draft_client_seq = draft_state_meta["client_seq"] if draft_state_meta["active"] else 0
     values = {
         "target_url": draft["target_url"] if draft else "",
         "title": draft["title"] if draft else "",
@@ -228,7 +232,10 @@ def render_guide(connection, item_id, *, form_values=None, error=None, saved_not
         f'<p id="draft-status" class="hr-draft-status hr-draft-ok" role="status" aria-live="polite" '
         f'data-draft-state="{draft_state}">{_esc(draft_status_text)}</p>'
         f'<form id="guided-recovery-form" method="post" action="/items/{item_id}/recover/review" '
-        f'data-draft-url="/items/{item_id}/recover/draft">'
+        f'data-draft-url="/items/{item_id}/recover/draft" '
+        f'data-draft-revision="{draft_revision}" data-item-id="{item_id}" '
+        f'data-draft-client-token="{_esc(draft_client_token)}" data-draft-client-seq="{draft_client_seq}">'
+        f'<input type="hidden" name="draft_revision" value="{draft_revision}">'
         '<label for="draft-target-url">Chosen source URL (optional when pasting text for this capture itself)</label>'
         '<p class="hr-recover-help">Paste the direct public article or paper URL (for example, a link found in comments). '
         'Leave blank — or keep this capture\'s URL — to keep the original source identity.</p>'
@@ -260,7 +267,7 @@ def render_guide(connection, item_id, *, form_values=None, error=None, saved_not
         '<p><strong>Local draft boundary:</strong> Drafts persist locally with no automatic expiry until you '
         'confirm recovery or discard them. Opening this guide, autosaving, and viewing the review do not run '
         'acquisition or call any model provider.</p>'
-        f'<form method="post" action="/items/{item_id}/recover/discard">'
+        f'<form id="guided-recovery-discard-form" method="post" action="/items/{item_id}/recover/discard">'
         '<button type="submit" class="hr-recover-danger">Discard draft</button>'
         '</form>'
         '<p class="hr-recover-help">Discarding removes only the unfinished draft; your original capture and notes stay intact.</p>'
@@ -431,6 +438,7 @@ def render_review(connection, item_id, *, error=None):
     hidden_fields = "".join(
         f'<input type="hidden" name="{name}" value="{_esc(val)}">'
         for name, val in (
+            ("confirm_token", draft["confirm_token"]),
             ("target_url", draft["target_url"]),
             ("title", draft["title"]),
             ("attribution", draft["attribution"]),

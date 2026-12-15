@@ -123,7 +123,16 @@ def recover_direct_link(database, origin_item_id, target_url, note=""):
             "UPDATE social_post_contexts SET resolution_state = 'resolved_link', candidates_json = '[]' WHERE item_id = ?",
             (origin_item_id,),
         )
-        connection.execute("DELETE FROM recovery_drafts WHERE item_id = ?", (origin_item_id,))
+        connection.execute(
+            "INSERT INTO recovery_drafts "
+            "(item_id, target_url, title, attribution, coverage, source_text, note, "
+            "updated_at, revision, active, client_token, client_seq, confirm_token) "
+            "VALUES (?, '', '', '', 'excerpt', '', '', ?, 1, 0, '', 0, '') "
+            "ON CONFLICT(item_id) DO UPDATE SET target_url = '', title = '', attribution = '', "
+            "coverage = 'excerpt', source_text = '', note = '', updated_at = excluded.updated_at, "
+            "revision = recovery_drafts.revision + 1, active = 0, client_token = '', client_seq = 0, confirm_token = ''",
+            (origin_item_id, now),
+        )
     return target_item_id
 
 
@@ -210,7 +219,16 @@ def select_social_source(database, item_id, *, selected_url="", mode="link", not
                 (item_id, new_job_status, now, new_job_status),
             )
             connection.execute("UPDATE source_items SET status = ? WHERE id = ?", (new_item_status, item_id))
-            connection.execute("DELETE FROM recovery_drafts WHERE item_id = ?", (item_id,))
+            connection.execute(
+                "INSERT INTO recovery_drafts "
+                "(item_id, target_url, title, attribution, coverage, source_text, note, "
+                "updated_at, revision, active, client_token, client_seq, confirm_token) "
+                "VALUES (?, '', '', '', 'excerpt', '', '', ?, 1, 0, '', 0, '') "
+                "ON CONFLICT(item_id) DO UPDATE SET target_url = '', title = '', attribution = '', "
+                "coverage = 'excerpt', source_text = '', note = '', updated_at = excluded.updated_at, "
+                "revision = recovery_drafts.revision + 1, active = 0, client_token = '', client_seq = 0, confirm_token = ''",
+                (item_id, now),
+            )
             return item_id
 
         chosen = canonical_url(selected_url)
@@ -235,7 +253,16 @@ def select_social_source(database, item_id, *, selected_url="", mode="link", not
             "WHERE item_id = ?",
             (item_id,),
         )
-        connection.execute("DELETE FROM recovery_drafts WHERE item_id = ?", (item_id,))
+        connection.execute(
+            "INSERT INTO recovery_drafts "
+            "(item_id, target_url, title, attribution, coverage, source_text, note, "
+            "updated_at, revision, active, client_token, client_seq, confirm_token) "
+            "VALUES (?, '', '', '', 'excerpt', '', '', ?, 1, 0, '', 0, '') "
+            "ON CONFLICT(item_id) DO UPDATE SET target_url = '', title = '', attribution = '', "
+            "coverage = 'excerpt', source_text = '', note = '', updated_at = excluded.updated_at, "
+            "revision = recovery_drafts.revision + 1, active = 0, client_token = '', client_seq = 0, confirm_token = ''",
+            (item_id, now),
+        )
         return target_id
 
 
@@ -382,7 +409,16 @@ def supply_source_text(
             "WHERE item_id = ? AND resolution_state = 'needs_selection'",
             (item_id,),
         )
-        connection.execute("DELETE FROM recovery_drafts WHERE item_id = ?", (item_id,))
+        connection.execute(
+            "INSERT INTO recovery_drafts "
+            "(item_id, target_url, title, attribution, coverage, source_text, note, "
+            "updated_at, revision, active, client_token, client_seq, confirm_token) "
+            "VALUES (?, '', '', '', 'excerpt', '', '', ?, 1, 0, '', 0, '') "
+            "ON CONFLICT(item_id) DO UPDATE SET target_url = '', title = '', attribution = '', "
+            "coverage = 'excerpt', source_text = '', note = '', updated_at = excluded.updated_at, "
+            "revision = recovery_drafts.revision + 1, active = 0, client_token = '', client_seq = 0, confirm_token = ''",
+            (item_id, now),
+        )
     return item_id
 
 

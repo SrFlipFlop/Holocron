@@ -365,7 +365,7 @@ class GuidedRecoveryTest(unittest.TestCase):
         self.assertIn("Resolved", origin_after)
         self.assertIn(f'href="{target_path}"', origin_after)
         with app.connect(self.database) as conn:
-            self.assertIsNone(conn.execute("SELECT 1 FROM recovery_drafts WHERE item_id = 1").fetchone())
+            self.assertIsNone(conn.execute("SELECT 1 FROM recovery_drafts WHERE item_id = 1 AND active = 1").fetchone())
 
         # Worker analyzes the supplied article text directly WITHOUT fetching the article URL first.
         payloads = []
@@ -758,7 +758,7 @@ class GuidedRecoveryTest(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertIn("currently processing", lease_err)
         with app.connect(self.database) as conn:
-            self.assertIsNotNone(conn.execute("SELECT 1 FROM recovery_drafts WHERE item_id = 1").fetchone())
+            self.assertIsNotNone(conn.execute("SELECT 1 FROM recovery_drafts WHERE item_id = 1 AND active = 1").fetchone())
 
         # Clear lease -> retry confirmation succeeds and clears draft!
         with app.connect(self.database) as conn:
@@ -767,7 +767,7 @@ class GuidedRecoveryTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertNotEqual(confirmed_loc.removeprefix(self.base), item_path)
         with app.connect(self.database) as conn:
-            self.assertIsNone(conn.execute("SELECT 1 FROM recovery_drafts WHERE item_id = 1").fetchone())
+            self.assertIsNone(conn.execute("SELECT 1 FROM recovery_drafts WHERE item_id = 1 AND active = 1").fetchone())
 
         # Private access (401), CSRF/Origin rejection (403), CSP isolation, and XSS escaping checks.
         for path in (
@@ -860,7 +860,7 @@ class GuidedRecoveryTest(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertIn("Target source is currently processing", err_html)
         with app.connect(self.database) as conn:
-            self.assertIsNotNone(conn.execute("SELECT 1 FROM recovery_drafts WHERE item_id = ?", (origin_id,)).fetchone())
+            self.assertIsNotNone(conn.execute("SELECT 1 FROM recovery_drafts WHERE item_id = ? AND active = 1", (origin_id,)).fetchone())
 
         # Circular link check: target -> origin after origin -> target is rejected cleanly.
         with app.connect(self.database) as conn:
@@ -972,10 +972,30 @@ const fields = {
   note: makeField("note", ""),
 };
 const csrfInput = { value: csrf };
-const form = {
-  getAttribute(attr) { return attr === "data-draft-url" ? draftPath : null; },
-  querySelector(sel) { return sel === 'input[name="csrf_token"]' ? csrfInput : null; },
+const revInput = { value: "0" };
+let dataRevision = "0";
+const form = Object.assign(makeEmitter(), {
+  getAttribute(attr) {
+    if (attr === "data-draft-url") return draftPath;
+    if (attr === "data-draft-revision") return dataRevision;
+    if (attr === "data-item-id") return "1";
+    return null;
+  },
+  setAttribute(attr, val) {
+    if (attr === "data-draft-revision") dataRevision = String(val);
+  },
+  querySelector(sel) {
+    if (sel === 'input[name="csrf_token"]') return csrfInput;
+    if (sel === 'input[name="draft_revision"]') return revInput;
+    return null;
+  },
   elements: { namedItem(name) { return fields[name] || null; } },
+});
+const storageMap = new Map();
+const localStorageMock = {
+  getItem(k) { return storageMap.has(k) ? storageMap.get(k) : null; },
+  setItem(k, v) { storageMap.set(k, String(v)); },
+  removeItem(k) { storageMap.delete(k); },
 };
 const statusAttrs = new Map();
 const statusEl = {
@@ -996,6 +1016,7 @@ const doc = Object.assign(makeEmitter(), {
 const win = Object.assign(makeEmitter(), {
   setTimeout,
   clearTimeout,
+  localStorage: localStorageMock,
 });
 
 const fetchCalls = [];
@@ -1075,17 +1096,61 @@ function waitFor(pred, timeoutMs = 4000) {
   const lastCall = fetchCalls[fetchCalls.length - 1];
   assert.strictEqual(lastCall.opts.keepalive, true);
 
-  // 5. Very large body (> 60KB encoded) omits keepalive to avoid browser 64KB keepalive TypeError.
-  fields.source_text.value = "A".repeat(35000) + "😀".repeat(3000);
+  // 5. Very large body (> 60KB encoded) omits keepalive, stashes localStorage backup on unload,
+  //    and survives simulated unload cancellation by restoring and persisting on reload!
+  const hugeText = "A".repeat(32000) + "😀".repeat(3000);
+  fields.source_text.value = hugeText;
   fields.source_text.emit("input");
-  doc.emit("visibilitychange");
-  await waitFor(() => statusEl.getAttribute("data-draft-state") === "saved" && fetchCalls.length > 0 && fetchCalls[fetchCalls.length - 1].opts.body.length > 60000);
+  simulateNetworkFail = true;
+  win.emit("pagehide");
   const bigCall = fetchCalls[fetchCalls.length - 1];
+  assert(bigCall.opts.body.length > 60000);
   assert.strictEqual(bigCall.opts.keepalive, undefined);
+  assert(storageMap.has("holocron:recovery-draft:1"), "Expected synchronous localStorage backup for large unload");
+  // Simulate reloading the page cleanly at the SAME serverRevision with network restored -> JS restores hugeText and saves to server!
+  simulateNetworkFail = false;
+  const fields2 = {
+    target_url: makeField("target_url", "https://example.com/js-autosaved"),
+    title: makeField("title", "Flushed On Tab Switch"),
+    attribution: makeField("attribution", "JS Author"),
+    coverage: makeField("coverage", "full"),
+    source_text: makeField("source_text", "Old server text before huge paste"),
+    note: makeField("note", "JS private note"),
+  };
+  const revInput2 = { value: dataRevision };
+  const form2 = Object.assign(makeEmitter(), {
+    getAttribute(attr) {
+      if (attr === "data-draft-url") return draftPath;
+      if (attr === "data-draft-revision") return dataRevision;
+      if (attr === "data-item-id") return "1";
+      return null;
+    },
+    setAttribute(attr, val) {
+      if (attr === "data-draft-revision") dataRevision = String(val);
+    },
+    querySelector(sel) {
+      if (sel === 'input[name="csrf_token"]') return csrfInput;
+      if (sel === 'input[name="draft_revision"]') return revInput2;
+      return null;
+    },
+    elements: { namedItem(name) { return fields2[name] || null; } },
+  });
+  const doc2 = Object.assign(makeEmitter(), {
+    visibilityState: "visible",
+    getElementById(id) {
+      if (id === "guided-recovery-form") return form2;
+      if (id === "draft-status") return statusEl;
+      return null;
+    },
+  });
+  const win2 = Object.assign(makeEmitter(), { setTimeout, clearTimeout, localStorage: localStorageMock });
+  vm.runInNewContext(scriptSource, { document: doc2, window: win2, fetch: liveFetch, URLSearchParams, console });
+  assert.strictEqual(fields2.source_text.value, hugeText);
+  await waitFor(() => statusEl.getAttribute("data-draft-state") === "saved" && !storageMap.has("holocron:recovery-draft:1"));
 
   // Restore concise text for final restart readback check.
-  fields.source_text.value = "Final autosaved text before restart.";
-  fields.source_text.emit("change");
+  fields2.source_text.value = "Final autosaved text before restart.";
+  fields2.source_text.emit("change");
   await waitFor(() => statusEl.getAttribute("data-draft-state") === "saved" && fetchCalls[fetchCalls.length - 1].opts.body.includes("Final+autosaved+text"));
 })().catch((err) => {
   console.error(err);
@@ -1115,6 +1180,187 @@ function waitFor(pred, timeoutMs = 4000) {
             "JS private note",
         ):
             self.assertIn(expected, restored_html)
+
+    def test_peer_review_regressions_fencing_confirm_replay_csrf_literal_and_storage_errors(self):
+        import re as _re
+        import sqlite3
+
+        _, _, loc = self.request("/capture", data={"url": "https://example.com/fenced-source", "note": "Keep origin"})
+        item_path = loc.removeprefix(self.base)
+
+        # 1. Server-fenced draft revisions reject out-of-order autosaves and late saves after discard/confirm.
+        s1, _, r1 = self._post_json(
+            f"{item_path}/recover/draft",
+            {
+                "draft_revision": "0",
+                "client_token": "tab-1",
+                "client_seq": "2",
+                "source_text": "Newer edit B arrives first and must stay persisted.",
+                "coverage": "excerpt",
+            },
+        )
+        self.assertEqual(s1, 200)
+        rev_b = json.loads(r1)["revision"]
+
+        # Delayed older edit A (seq 1 < 2, rev 0 < rev_b) must be rejected with 409 stale.
+        s2, _, r2 = self._post_json(
+            f"{item_path}/recover/draft",
+            {
+                "draft_revision": "0",
+                "client_token": "tab-1",
+                "client_seq": "1",
+                "source_text": "Delayed older edit A must NOT overwrite B.",
+                "coverage": "excerpt",
+            },
+        )
+        self.assertEqual(s2, 409)
+        self.assertTrue(json.loads(r2)["stale"])
+        _, guide_doc, _ = self.request(f"{item_path}/recover")
+        self.assertIn("Newer edit B arrives first", guide_doc)
+        self.assertNotIn("Delayed older edit A", guide_doc)
+
+        # Discard bumps revision tombstone; late autosave from old revision cannot resurrect discarded draft.
+        self.assertEqual(self.request(f"{item_path}/recover/discard", data={})[0], 200)
+        s3, _, r3 = self._post_json(
+            f"{item_path}/recover/draft",
+            {
+                "draft_revision": str(rev_b),
+                "client_token": "tab-1",
+                "client_seq": "3",
+                "source_text": "Late autosave after discard must NOT resurrect draft.",
+                "coverage": "excerpt",
+            },
+        )
+        self.assertEqual(s3, 409)
+        self.assertTrue(json.loads(r3)["stale"])
+        _, guide_after_discard, _ = self.request(f"{item_path}/recover")
+        self.assertNotIn("Late autosave after discard", guide_after_discard)
+
+        # 2. Literal 'name=csrf_token' in pasted text MUST NOT suppress real CSRF token injection!
+        tricky_text = (
+            'Documentation example: name=csrf_token and name="csrf_token" and '
+            '<input type="hidden" name="csrf_token" value="spoofed"> inside source text.'
+        )
+        status, review_html, _ = self.request(
+            f"{item_path}/recover/review",
+            data={
+                "target_url": "",
+                "title": "CSRF name=csrf_token Doc",
+                "attribution": "Author name=csrf_token",
+                "coverage": "full",
+                "source_text": tricky_text,
+                "note": "Private note with name=csrf_token",
+            },
+        )
+        self.assertEqual(status, 200)
+        expected_csrf = f'<input type="hidden" name="csrf_token" value="{self.server.csrf_token}">'
+        self.assertIn(expected_csrf, review_html)
+        _, guide_with_tricky, _ = self.request(f"{item_path}/recover")
+        self.assertIn(expected_csrf, guide_with_tricky)
+
+        # Extract confirm_token A from rendered review form and confirm Text A.
+        m_a = _re.search(r'name="confirm_token" value="([^"]+)"', review_html)
+        self.assertIsNotNone(m_a)
+        token_a = m_a.group(1)
+        confirm_a = {
+            "confirm_token": token_a,
+            "target_url": "",
+            "title": "CSRF name=csrf_token Doc",
+            "attribution": "Author name=csrf_token",
+            "coverage": "full",
+            "source_text": tricky_text,
+            "note": "Private note with name=csrf_token",
+        }
+        status, after_a, _ = self.request(f"{item_path}/recover/confirm", data=confirm_a)
+        self.assertEqual(status, 200)
+        self.assertIn("CSRF name=csrf_token Doc", after_a)
+
+        # Late autosave after same-source completion also fenced out (cannot resurrect draft).
+        stale_post_confirm, _, _ = self._post_json(
+            f"{item_path}/recover/draft",
+            {
+                "draft_revision": str(rev_b + 1),
+                "client_token": "tab-2",
+                "client_seq": "1",
+                "source_text": "Stale autosave after confirmation.",
+                "coverage": "excerpt",
+            },
+        )
+        self.assertEqual(stale_post_confirm, 409)
+
+        # 3. Confirm corrected Text B, then replay original confirmation A (with token_a):
+        #    MUST NOT create a 3rd version or restore obsolete Text A!
+        status, review_b, _ = self.request(
+            f"{item_path}/recover/review",
+            data={
+                "target_url": "",
+                "title": "Corrected Version B",
+                "attribution": "Author B",
+                "coverage": "full",
+                "source_text": "Corrected text B supersedes version A and must remain the latest version.",
+                "note": "Updated note B",
+            },
+        )
+        self.assertEqual(status, 200)
+        m_b = _re.search(r'name="confirm_token" value="([^"]+)"', review_b)
+        self.assertIsNotNone(m_b)
+        token_b = m_b.group(1)
+        self.assertNotEqual(token_b, token_a)
+        self.assertEqual(self.request(f"{item_path}/recover/confirm", data={"confirm_token": token_b})[0], 200)
+
+        with app.connect(self.database) as conn:
+            versions_before_replay = conn.execute("SELECT COUNT(*) FROM source_versions WHERE item_id = 1").fetchone()[0]
+        self.assertEqual(versions_before_replay, 2)
+
+        # Replay Confirmation A -> must be a no-op returning item #1, leaving Version B current!
+        status, after_replay, replay_loc = self.request(f"{item_path}/recover/confirm", data=confirm_a)
+        self.assertEqual(status, 200)
+        self.assertEqual(replay_loc.removeprefix(self.base), item_path)
+        self.assertIn("Corrected Version B", after_replay)
+        with app.connect(self.database) as conn:
+            versions_after_replay = conn.execute("SELECT COUNT(*) FROM source_versions WHERE item_id = 1").fetchone()[0]
+            latest_title = conn.execute(
+                "SELECT title FROM source_versions WHERE item_id = 1 ORDER BY id DESC LIMIT 1"
+            ).fetchone()[0]
+        self.assertEqual(versions_after_replay, 2)
+        self.assertEqual(latest_title, "Corrected Version B")
+
+        # 4. Storage failures during draft, review, confirm, and discard return actionable HTTP 500 HTML (no disconnect).
+        self._post_json(
+            f"{item_path}/recover/draft",
+            {
+                "source_text": "Saved draft that must survive simulated storage failure during submit.",
+                "coverage": "excerpt",
+            },
+        )
+        with mock.patch("holocron.recovery.commit_recovery", side_effect=sqlite3.OperationalError("database is locked")):
+            status, html_500, _ = self.request(f"{item_path}/recover/confirm", data={})
+            self.assertEqual(status, 500)
+            self.assertIn('role="alert"', html_500)
+            self.assertIn("local storage error", html_500)
+        with mock.patch("holocron.recovery.save_validated_review_draft", side_effect=sqlite3.OperationalError("disk full")):
+            status, html_500, _ = self.request(
+                f"{item_path}/recover/review",
+                data={"source_text": "Input kept in form on 500 storage error.", "coverage": "excerpt"},
+            )
+            self.assertEqual(status, 500)
+            self.assertIn('role="alert"', html_500)
+            self.assertIn("Input kept in form on 500 storage error.", html_500)
+        with mock.patch("holocron.recovery.save_draft", side_effect=OSError("io error")):
+            status, html_500, _ = self.request(
+                f"{item_path}/recover/draft",
+                data={"source_text": "Manual save storage error input kept.", "coverage": "excerpt"},
+            )
+            self.assertEqual(status, 500)
+            self.assertIn('role="alert"', html_500)
+            self.assertIn("Manual save storage error input kept.", html_500)
+        with mock.patch("holocron.recovery.discard_draft", side_effect=sqlite3.OperationalError("locked")):
+            status, html_500, _ = self.request(f"{item_path}/recover/discard", data={})
+            self.assertEqual(status, 500)
+            self.assertIn('role="alert"', html_500)
+        # Previously saved draft is still intact after all 4 simulated storage failures!
+        _, intact_guide, _ = self.request(f"{item_path}/recover")
+        self.assertIn("Saved draft that must survive simulated storage failure", intact_guide)
 
 
 if __name__ == "__main__":
