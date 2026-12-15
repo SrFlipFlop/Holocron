@@ -2,13 +2,22 @@
 import html
 import json
 from pathlib import Path
+from functools import lru_cache
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from . import activity, social, source_links
+from . import social, scheduling
+from .redaction import redact_text
+from .pagination import PAGE_SIZE, page_number, navigation
+from .workspace_queries import source_items, matching_source_ids, matching_page_ids
 
 
 def _esc(value):
     return html.escape(str(value), quote=True)
+
+
+@lru_cache(maxsize=1)
+def _stylesheet():
+    return Path(__file__).with_name("workspace.css").read_text(encoding="utf-8")
 
 
 def page(title, body, active=''):
@@ -21,7 +30,7 @@ def page(title, body, active=''):
                   ('/backlog', '◷', 'Processing & usage'), ('/settings', '⚙', 'Settings')]
     links = ''.join(f'<a href="{path}"{(" aria-current=\"page\"" if active == path else "")}>'
                     f'<span aria-hidden="true">{icon}</span>{label}</a>' for path, icon, label in navigation)
-    css = Path(__file__).with_name('workspace.css').read_text(encoding='utf-8')
+    css = _stylesheet()
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width, initial-scale=1">'
             f'<title>{_esc(title)} · Holocron</title><style>{css}</style></head><body>'
@@ -113,36 +122,8 @@ def _recent_batches(connection):
     return f'<details><summary>Recent batch captures ({len(rows)})</summary><ul>{items}</ul></details>'
 
 
-def _items(connection):
-    rows = connection.execute(
-        'SELECT i.id, COALESCE((SELECT title FROM source_versions WHERE item_id=i.id ORDER BY id DESC LIMIT 1),'
-        '(SELECT title FROM discoveries WHERE item_id=i.id ORDER BY id LIMIT 1),i.original_url),i.original_url,i.status,'
-        'j.status,j.last_error,j.id FROM source_items i LEFT JOIN jobs j ON j.item_id=i.id ORDER BY i.id DESC').fetchall()
-    result = []
-    for i, t, original_url, s, j, e, jid in rows:
-        resolved = source_links.resolved_target(connection, i)
-        target = resolved[:2] if resolved else None
-        linked_notes = []
-        linked_commentary = []
-        origins = source_links.linked_origins(connection, i)
-        origin_social = social.linked_contexts(connection, [o[0] for o in origins]) if origins else {}
-        for origin_id, _url, _note, _at in origins:
-            linked_notes.extend(connection.execute(
-                "SELECT note FROM captures WHERE item_id=? AND note<>'' ORDER BY id", (origin_id,),
-            ).fetchall())
-            ctx = origin_social.get(origin_id)
-            if ctx and ctx['commentary']:
-                linked_commentary.append(ctx['commentary'])
-        ctx_self = social.get_context(connection, i)
-        result.append(dict(
-            id=i, title=t, original_url=original_url, status=s, job=j, job_id=jid, error=e,
-            resolved_target=target,
-            needs_selection=bool(ctx_self and ctx_self['resolution_state'] == 'needs_selection' and ctx_self['candidates']),
-            notes=connection.execute("SELECT note FROM captures WHERE item_id=? AND note<>'' ORDER BY id", (i,)).fetchall(),
-            linked_notes=linked_notes,
-            linked_commentary=linked_commentary,
-        ))
-    return result
+def _items(connection, **kwargs):
+    return source_items(connection, **kwargs)
 
 
 def _source_list(items):
@@ -167,7 +148,7 @@ def _source_list(items):
         if item.get('eligibility'):
             body += '<p class="meta">' + _esc(item['eligibility']) + '</p>'
         if item['error']:
-            issue = activity.redact_text(item['error'])
+            issue = redact_text(item['error'])
             if issue:
                 body += f'<p class="warning">Worker issue: {_esc(issue)}</p>'
         if item.get('resolved_target'):
@@ -201,11 +182,21 @@ def _proposals(connection):
                  item_id=iid, title=title) for pid, topic, status, claims, iid, title, reviewed_topic, reviewed_claims in rows]
 
 
-def _pages(connection):
+def _pages(connection, *, page_ids=None, limit=None, offset=0):
+    where, params = "", []
+    if page_ids is not None:
+        if not page_ids:
+            return []
+        where = " WHERE p.id IN (" + ",".join("?" for _ in page_ids) + ")"
+        params.extend(page_ids)
+    tail = " ORDER BY p.topic"
+    if limit is not None:
+        tail += " LIMIT ? OFFSET ?"
+        params.extend((limit, offset))
     return [dict(id=pid, topic=topic, body=body, citations=json.loads(citations), at=at)
             for pid, topic, body, citations, at in connection.execute(
                 'SELECT p.id,p.topic,v.body,v.citations,v.created_at FROM knowledge_pages p JOIN page_versions v '
-                'ON v.id=(SELECT id FROM page_versions WHERE page_id=p.id ORDER BY id DESC LIMIT 1) ORDER BY p.topic')]
+                'ON v.id=(SELECT id FROM page_versions WHERE page_id=p.id ORDER BY id DESC LIMIT 1)' + where + tail, params)]
 
 
 def _topic_url(topic):
@@ -299,8 +290,24 @@ def render(connection, path):
     location = urlsplit(path)
     if location.path not in ('/', '/inbox', '/topics', '/library', '/search'):
         return None
-    proposals, pages, items = _proposals(connection), _pages(connection), _items(connection)
     fields = parse_qs(location.query)
+    current_page = page_number(fields)
+    query = fields.get('q', [''])[0].strip()
+    bounded = location.path in ('/inbox', '/library', '/search')
+    start = (current_page - 1) * PAGE_SIZE
+    matching = matching_source_ids(connection, query, limit=PAGE_SIZE + 1, offset=start) if query and location.path in ('/library', '/search') else None
+    library = location.path in ('/library', '/search')
+    page_ids = matching_page_ids(connection, query, limit=PAGE_SIZE + 1, offset=start) if library and query else None
+    proposals = [] if bounded else _proposals(connection)
+    pages = _pages(connection, page_ids=page_ids, limit=PAGE_SIZE + 1 if library else None,
+                   offset=start if library and page_ids is None else 0) if location.path != '/inbox' else []
+    has_more_pages = library and len(pages) > PAGE_SIZE
+    if library:
+        pages = pages[:PAGE_SIZE]
+    items = _items(connection, item_ids=matching, limit=PAGE_SIZE + 1 if bounded else None, offset=start if bounded and matching is None else 0)
+    has_more_sources = len(items) > PAGE_SIZE if bounded else False
+    if bounded:
+        items = items[:PAGE_SIZE]
     if location.path == '/topics':
         name = fields.get('name', [''])[0].strip()
         if name:
@@ -308,66 +315,30 @@ def render(connection, path):
         return 'Topic index', '<p class="eyebrow">CONNECTED BY SUBJECT</p><h1>Topic index</h1>' + _topic_cards(proposals, pages)
     if location.path in ('/library', '/search'):
         query = fields.get('q', [''])[0].strip()
-        if not query:
-            selected = list(pages)
-            source_results = list(items)
-        else:
-            query_cf = query.casefold()
-            selected = []
-            for page_record in pages:
-                # A reviewed owner contribution keeps its source context even when
-                # unsupported claims were cleared. Include every published contribution,
-                # without turning those contextual sources into supporting citations.
-                contributions = connection.execute(
-                    'SELECT v.item_id,v.title FROM page_versions pv '
-                    'JOIN proposals p ON p.id=pv.proposal_id '
-                    'JOIN analyses a ON a.id=p.analysis_id '
-                    'JOIN source_versions v ON v.id=a.version_id WHERE pv.page_id=?',
-                    (page_record['id'],)).fetchall()
-                evidence_items = {item_id for item_id, _ in contributions}
-                titles = [title for _, title in contributions]
-                for citation in page_record['citations']:
-                    source = connection.execute('SELECT item_id,title FROM source_versions WHERE id=?',
-                                                (citation['version'],)).fetchone()
-                    if source:
-                        evidence_items.add(source[0])
-                        titles.append(source[1])
-                notes = [note for item in items if item['id'] in evidence_items for (note,) in item['notes']]
-                searchable = [page_record['topic'], page_record['body'], *titles, *notes]
-                if any(query_cf in text.casefold() for text in searchable):
-                    selected.append(page_record)
-            source_results = []
-            for item in items:
-                explanations = connection.execute(
-                    'SELECT v.title,a.brief_summary,a.detailed_summary FROM source_versions v '
-                    'LEFT JOIN analyses a ON a.version_id=v.id WHERE v.item_id=?', (item['id'],)).fetchall()
-                takeaways = connection.execute(
-                    'SELECT t.text FROM takeaways t JOIN analyses a ON a.id=t.analysis_id '
-                    'JOIN source_versions v ON v.id=a.version_id WHERE v.item_id=? '
-                    'UNION ALL SELECT c.text FROM claims c JOIN analyses a ON a.id=c.analysis_id '
-                    'JOIN source_versions v ON v.id=a.version_id WHERE v.item_id=?', (item['id'], item['id'])).fetchall()
-                searchable = ([item['title']] + [text for row in explanations for text in row if text] +
-                              [t[0] for t in takeaways] + [p['topic'] for p in proposals if p['item_id'] == item['id']] +
-                              [note for (note,) in item['notes']] + [note for (note,) in item.get('linked_notes', [])] +
-                              list(item.get('linked_commentary', [])))
-                if any(query_cf in text.casefold() for text in searchable):
-                    source_results.append(item)
+        selected = list(pages)
+        source_results = list(items)
         search = ('<form method="get" action="/library" class="library-search">'
                   '<label for="library-query">Topic, source title, retained explanation, claim, or personal note</label>'
                   f'<input id="library-query" type="search" name="q" value="{_esc(query)}">'
                   '<button type="submit">Search library</button></form>')
+        has_next = has_more_sources or has_more_pages
+        pager = navigation(location.path, fields, current_page, has_next)
         results = (_page_cards(selected) if selected or not query else
                    '<div class="empty"><h3>No matching knowledge pages.</h3>'
                    '<p>No published pages found. Try a topic, source title, or words from a personal note.</p><a href="/library">Show all pages</a></div>')
         results = '<h2>Source library</h2><p>Retained sources and explanations; no page publication required.</p>' + _source_list(source_results) + '<h2>Knowledge pages</h2>' + results
         return 'Knowledge library', ('<p class="eyebrow">SOURCES AND REVIEWED KNOWLEDGE</p><h1>Your library</h1>'
                                      '<p class="lead">Sources, retained explanations and reviewed knowledge, organized by topic.</p>'
-                                     + search + results)
-    from . import scheduling
+                                     + search + results + pager)
+    if location.path == "/inbox":
+        pager = navigation(location.path, fields, current_page, has_more_sources)
+    else:
+        pager = ""
     snapshot = scheduling.load_snapshot(connection)
     for item in items:
         if item['job_id'] is not None:
-            item['eligibility'] = scheduling.description(connection, item['job_id'], snapshot=snapshot)
+            item['eligibility'] = scheduling.description(connection, item['job_id'], snapshot=snapshot,
+                                                        job_row=item['job_row'], resolved=item['resolved'])
     title = 'Knowledge map' if location.path == '/' else 'Source inbox'
     heading = 'Your knowledge map' if location.path == '/' else 'Your reading queue'
     waiting = connection.execute("SELECT COUNT(*) FROM jobs WHERE status='waiting'").fetchone()[0]
@@ -389,4 +360,4 @@ def render(connection, path):
     if location.path == '/':
         body += ('<h2>Topics in your archive</h2><p class="meta">Membership comes from proposed topics and your corrections.</p>'
                  + _topic_cards(proposals, pages, overview=True))
-    return title, body + '<h2>Source items</h2>' + _source_list(items)
+    return title, body + '<h2>Source items</h2>' + _source_list(items) + pager

@@ -4,7 +4,8 @@ import html
 import json
 from urllib.parse import urlsplit
 
-from . import activity, explanation_depth, discovery, kev, review, social, source_links
+from . import activity, explanation_depth, discovery, kev, review, social, source_links, scheduling
+from .redaction import redact_text
 
 CSS = '''<style>
 .hr-reader{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:22px;align-items:start;max-width:1320px;margin:auto}.hr-reader *{box-sizing:border-box}.hr-paper{grid-column:1;grid-row:1;background:#f0eee6;color:#263733;padding:clamp(24px,4vw,55px);border-radius:6px;min-width:0}.hr-paper a{color:#355e47}.hr-paper h1{font:400 clamp(29px,3vw,43px)/1.18 Georgia,serif;letter-spacing:-1px;margin:20px 0}.hr-kicker{font-size:11px;letter-spacing:1.6px;text-transform:uppercase;color:#637368}.hr-byline{color:#68756d;font-size:13px}.hr-paper h2,.hr-paper h3{margin-top:30px;font-weight:550}.hr-paper p,.hr-paper li{line-height:1.8}.hr-paper .hr-brief{font-size:18px;white-space:pre-line}.hr-reader pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;line-height:1.8}.hr-reader blockquote{margin:18px 0;padding:16px 20px;border-left:2px solid #9aab8f;background:#e6e8dd;white-space:pre-line;line-height:1.8}.hr-side{grid-column:2;grid-row:1;min-width:0;background:var(--panel,#192823);border:1px solid var(--line,#344b40);border-radius:5px;padding:22px;color:var(--ink,#e2e8e1)}.hr-side p{font-size:13px;line-height:1.7}.hr-side h2{font-size:20px;margin-top:8px}.hr-side h3{font-size:15px}.hr-side a{color:var(--accent,#a4d6b7)}.hr-side label{display:block;margin:14px 0;font-size:13px;line-height:1.6}.hr-side input:not([type=checkbox]),.hr-side textarea{display:block;width:100%;max-width:100%;box-sizing:border-box;background:#101d18;color:#e3e8df;border:1px solid #52685b;border-radius:3px;padding:10px;font:inherit}.hr-side textarea{min-height:100px}.hr-side input[type=checkbox]{width:auto;margin-right:8px}.hr-decisions{display:grid;grid-template-columns:1fr 1fr;gap:8px}.hr-decisions button,.hr-side button{min-height:44px;background:#24372f;color:#d4e4d7;border:1px solid #52715e;border-radius:3px;padding:8px 12px;cursor:pointer}.hr-decisions button[value=accept]{background:#a4d6b7;color:#193426}.hr-reader summary{cursor:pointer;min-height:44px;padding:12px 0}.hr-reader a,.hr-reader summary,.hr-reader button{touch-action:manipulation}.hr-reader :focus-visible{outline:2px solid #569273;outline-offset:3px}.hr-reader a{overflow-wrap:anywhere}.hr-note{border-left:2px solid #bba97e;padding-left:20px}.hr-notice{border:1px solid #bcad80;padding:14px;line-height:1.6}.hr-history{border-top:1px solid #ccd3c4;margin-top:30px;padding-top:12px}.hr-takeaways{padding-left:22px}.hr-takeaways li{padding:14px 0;border-bottom:1px solid #d5d9cd}.hr-type{display:block;text-transform:uppercase;font-size:11px;letter-spacing:1px;color:#687b68}.hr-ancillary{max-width:1000px}.hr-ancillary pre{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7}.hr-ancillary blockquote{border-left:2px solid var(--accent,#a4d6b7);padding-left:18px}.hr-ancillary p[id]{scroll-margin-top:24px;padding:18px;border:1px solid var(--line,#344b40);line-height:1.8}.hr-ancillary :target{outline:2px solid var(--gold,#c3b38b)}
@@ -269,7 +270,6 @@ def _reader(connection, item_id, analysis_id=None):
         tid, ttitle, _ = resolved_target
         side += f'<p>Direct source: <a href="/items/{tid}">{esc(ttitle)}</a></p>'
     if job:
-        from . import scheduling
         snapshot = scheduling.load_snapshot(connection)
         side += '<p class="hr-notice">' + esc(scheduling.description(connection, job[2], snapshot=snapshot)) + '</p>'
         if job[0] not in ('running', 'proposed', 'resolved') and not resolved_target:
@@ -286,7 +286,7 @@ def _reader(connection, item_id, analysis_id=None):
                      'An active analysis may finish. '
                      '<a href="/settings">Enable analysis in Settings</a>.</p>')
         if job[1]:
-            issue = activity.redact_text(job[1])
+            issue = redact_text(job[1])
             if issue:
                 side += f'<p>Worker issue: {esc(issue)}</p>'
         if job[0] in ('retry_at', 'needs_owner_action') and not resolved_target:
@@ -316,7 +316,6 @@ def _reader(connection, item_id, analysis_id=None):
     if analysis_id is None and not resolved_target and latest_provenance != 'owner-supplied' and item[0].startswith(('http://', 'https://')):
         side += f'<form method="post" action="/items/{item_id}/refresh"><button>Check source revision</button></form>'
     return title, CSS + f'<div class="hr-reader"><article class="hr-paper">{body}</article><aside class="hr-side" aria-label="Source review and history">{side}</aside></div>'
-
 
 
 def _proposal(connection, pid):
@@ -384,7 +383,6 @@ def _proposal(connection, pid):
             body += f'<p>{esc(c["text"])} · {_citation(c)}</p>'
         body += '</section>'
     return 'Review: ' + topic, CSS + f'<div class="hr-reader"><aside class="hr-side" aria-label="Review decision">{side}</aside><article class="hr-paper">{body}</article></div>'
-
 
 
 def _knowledge_page(connection, parts):

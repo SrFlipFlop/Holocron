@@ -1,5 +1,27 @@
 # Development handoff
 
+## Latest checkpoint — issue #26 completed, 2026-12-15
+
+Issue [#26](https://github.com/SrFlipFlop/Holocron/issues/26) is implemented and
+committed on the existing `issue-23-missing-robots` branch, starting at `33ee271`.
+Application/test candidate `897643a` passed the complete deterministic suite:
+**325 tests in 733.818 seconds; zero failures/errors**. Compilation, whitespace
+and acyclic module-import checks passed. Independent Standards/Spec reviews
+found no remaining actionable defects after graph scoping and worker-stage fixes;
+one optional SQL/Python accounting-classification maintenance observation is
+recorded separately. Final documentation changes do not alter the tested code.
+
+The work includes module decomposition, bounded private lists, batched/scoped
+source queries and SQL usage aggregation, structured scheduling results, shared
+fetch resources, explicit SQLite lifetimes, initialization/idle-write caches,
+request timeouts and shared source-version retention. Future job/provider work
+is planned, not implemented. See [verification](../verification/issue-26-architecture-efficiency-2026-12-15.md),
+[module boundaries](architecture.md), and [wiki processing plan](wiki-processing-plan.md).
+The four isolated issue #26 worktrees were removed cleanly after integration;
+their branches/commits remain. No live inference, push, PR update or deployment
+was performed for this issue.
+
+
 Updated 2026-12-14. Production MVP code: `spec-1-integration` at `08eb29c`; subsequent evidence/handoff commit does not change application code. PR [#11](https://github.com/SrFlipFlop/Holocron/pull/11) implements spec #1, backend issues #2–#10 and approved UI/runtime issues #12–#14. The owner merged PR #11 into main on 2026-12-11 (`a630e3e`); its old parent and implementation issues are closed.
 
 

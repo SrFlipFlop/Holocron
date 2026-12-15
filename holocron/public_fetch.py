@@ -2,9 +2,9 @@
 
 import codecs
 import contextlib
+from collections import OrderedDict
 from enum import Enum
 import http.client
-import ipaddress
 import json
 import os
 import re
@@ -19,7 +19,7 @@ import urllib.error
 from urllib.parse import urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
 
-from .app import canonical_url
+from .urls import canonical_url, is_public_ip
 
 DEFAULT_TIMEOUT_SECONDS = 20.0
 DEFAULT_MAX_REDIRECTS = 5
@@ -32,8 +32,37 @@ _READ_CHUNK_BYTES = 16_384
 _ARXIV_PAPER_HTML_RE = re.compile(r"/html/[0-9]{4}\.[0-9]{4,5}(?:v[1-9][0-9]*)?")
 _DNS_ENV_KEYS = ("PATH", "SYSTEMROOT", "WINDIR", "RES_OPTIONS", "HOSTALIASES", "LOCALDOMAIN", "TZ")
 _REAL_SOCKET_CLASS = socket.socket
+_SSL_CONTEXT = ssl.create_default_context()
 
 _BUDGET_LOCAL = threading.local()
+# Keep robots decisions briefly, bounded by authority and the caller's access policy.
+ROBOTS_CACHE_TTL_SECONDS = 60.0
+ROBOTS_CACHE_MAX_ENTRIES = 128
+_ROBOTS_CACHE = OrderedDict()
+_ROBOTS_CACHE_LOCK = threading.Lock()
+
+
+def _cached_robots(key):
+    now = _monotonic()
+    with _ROBOTS_CACHE_LOCK:
+        cached = _ROBOTS_CACHE.get(key)
+        if cached is None:
+            return None
+        expires, parser = cached
+        if expires <= now:
+            del _ROBOTS_CACHE[key]
+            return None
+        _ROBOTS_CACHE.move_to_end(key)
+        return parser
+
+
+def _remember_robots(key, parser):
+    with _ROBOTS_CACHE_LOCK:
+        _ROBOTS_CACHE[key] = (_monotonic() + ROBOTS_CACHE_TTL_SECONDS, parser)
+        _ROBOTS_CACHE.move_to_end(key)
+        while len(_ROBOTS_CACHE) > ROBOTS_CACHE_MAX_ENTRIES:
+            _ROBOTS_CACHE.popitem(last=False)
+
 
 
 class FetchStage(Enum):
@@ -52,25 +81,6 @@ class HopRedirect(ValueError):
         super().__init__(f"Source redirected (HTTP {status}) to another URL.")
         self.location = location
         self.status = status
-
-
-def is_public_ip(address_text):
-    """Return True only for globally routable unicast addresses (rejecting private/loopback/mapped)."""
-    try:
-        ip = ipaddress.ip_address(address_text)
-    except ValueError:
-        return False
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
-    return (
-        ip.is_global
-        and not ip.is_private
-        and not ip.is_loopback
-        and not ip.is_link_local
-        and not ip.is_multicast
-        and not ip.is_reserved
-        and not ip.is_unspecified
-    )
 
 
 def _dns_child_env():
@@ -233,7 +243,7 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
     """Direct HTTPS connection to pre-validated public IPs with full Host/SNI/cert verification."""
 
     def __init__(self, host, port, *, pinned_addresses, deadline, context=None, socket_tracker=None):
-        ctx = context if context is not None else ssl.create_default_context()
+        ctx = context if context is not None else _SSL_CONTEXT
         super().__init__(host, port, timeout=_remaining_timeout(deadline), context=ctx)
         self._pinned_addresses = pinned_addresses
         self._deadline = deadline
@@ -269,6 +279,17 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
             with contextlib.suppress(OSError):
                 raw_sock.close()
             raise
+
+
+@contextlib.contextmanager
+def _document_addresses():
+    """Keep one validated DNS snapshot per authority during one document fetch."""
+    previous = getattr(_BUDGET_LOCAL, "addresses", None)
+    _BUDGET_LOCAL.addresses = {}
+    try:
+        yield
+    finally:
+        _BUDGET_LOCAL.addresses = previous
 
 
 @contextlib.contextmanager
@@ -335,7 +356,14 @@ def read_public_bytes(
         active_deadline = _monotonic() + float(timeout)
 
     _remaining_timeout(active_deadline)
-    pinned = resolve_public_addresses(host, port, deadline=active_deadline)
+    addresses = getattr(_BUDGET_LOCAL, "addresses", None)
+    key = (host, port)
+    if addresses is not None and key in addresses:
+        pinned = addresses[key]
+    else:
+        pinned = resolve_public_addresses(host, port, deadline=active_deadline)
+        if addresses is not None:
+            addresses[key] = pinned
     _remaining_timeout(active_deadline)
 
     tracker = _SocketTracker()
@@ -546,6 +574,14 @@ def fetch_public_document(
         key = (origin_scheme, origin_netloc)
         if key in robots_cache:
             return robots_cache[key]
+        # A rules decision is reusable only with the same host and port approvals.
+        # Fixture/custom readers have independent trust and freshness boundaries.
+        shared_key = (origin_scheme, origin_netloc, frozenset(allowed), tuple(sorted(allowed_ports)), managed)
+        if read_hop is None:
+            cached = _cached_robots(shared_key)
+            if cached is not None:
+                robots_cache[key] = cached
+                return cached
         robots_url = f"{origin_scheme}://{origin_netloc}/robots.txt"
         visited_robots = set()
         current_robots = robots_url
@@ -578,9 +614,11 @@ def fetch_public_document(
         parser = RobotFileParser()
         parser.parse(body.splitlines())
         robots_cache[key] = parser
+        if read_hop is None:
+            _remember_robots(shared_key, parser)
         return parser
 
-    with _shared_deadline(timeout):
+    with _shared_deadline(timeout), _document_addresses():
         visited = set()
         current = url
         hops = 0

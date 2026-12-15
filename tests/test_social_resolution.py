@@ -671,7 +671,7 @@ class SocialResolutionTest(unittest.TestCase):
 
         with patch("holocron.public_fetch._resolve_dns", side_effect=harness.getaddrinfo), \
              patch("socket.socket", side_effect=harness.make_socket), \
-             patch("ssl.create_default_context", side_effect=harness.make_ssl_context):
+             patch("holocron.public_fetch._SSL_CONTEXT", harness.make_ssl_context()), patch("holocron.public_fetch._ROBOTS_CACHE", harness.robots_cache):
             # Item 1 (short_ok) resolves to Item 2 (direct_ok).
             self.assertEqual(process_next(self.database, fetcher=fetcher, analyzer=fake_analyzer), "resolved")
             # Item 2 (direct_ok) analyzes once.

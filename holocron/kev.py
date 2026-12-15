@@ -1,21 +1,18 @@
 """Bounded official CISA KEV discovery with immutable record revisions."""
+from .schema import KEV_SCHEMA as SCHEMA
 import hashlib
 import html
 import json
 import re
 from datetime import datetime, timezone
+from . import discovery_polling
+from .discovery_store import ingest as discover
+from .source_versions import retained_version
+from .public_fetch import read_public_bytes
 
 CATALOG = 'https://www.cisa.gov/known-exploited-vulnerabilities-catalog'
 DATA = 'https://raw.githubusercontent.com/cisagov/kev-data/develop/known_exploited_vulnerabilities.json'
 TERMS = 'https://github.com/cisagov/kev-data#licensing'
-SCHEMA = '''
-CREATE TABLE IF NOT EXISTS kev_revisions (
- id INTEGER PRIMARY KEY, source_id INTEGER NOT NULL REFERENCES discovery_sources(id),
- cve TEXT NOT NULL, fingerprint TEXT NOT NULL, version_id INTEGER NOT NULL REFERENCES source_versions(id),
- catalog_version TEXT NOT NULL, released_at TEXT NOT NULL, observed_at TEXT NOT NULL,
- record TEXT NOT NULL, UNIQUE(source_id,cve,observed_at)
-);
-'''
 
 
 def render(connection, path):
@@ -54,7 +51,6 @@ def item_metadata(connection, item_id):
 
 
 def ingest(connection, source_id, data, stamp):
-    from .discovery import ingest as discover
     if len(data) > 10_000_000:
         raise ValueError('KEV catalog exceeds 10 MB limit.')
     catalog = json.loads(data)
@@ -97,13 +93,11 @@ def ingest(connection, source_id, data, stamp):
 
 def retained_source(connection, item_id):
     """KEV refresh uses the catalog's latest retained record, never publisher HTML."""
-    from .preparation import retained_version
     return retained_version(connection, item_id)
 
 
 def fetch_catalog(url, headers):
     # Fixed official endpoint, bounded read, no credentials or redirects.
-    from .public_fetch import read_public_bytes
     return read_public_bytes(
         url,
         10_000_000,
@@ -115,10 +109,8 @@ def fetch_catalog(url, headers):
 
 def poll_next(database, fetcher=fetch_catalog, *, now=None):
     """Use the common lease/validator/retry lifecycle with a KEV cursor adapter."""
-    from . import discovery
-    return discovery.poll_next(database, fetcher=fetcher, now=now, kind='kev',
+    return discovery_polling.poll_next(database, fetcher=fetcher, now=now, kind='kev',
                                parser=lambda data, _: data, ingester=ingest)
-
 
 
 def main():

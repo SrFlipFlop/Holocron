@@ -75,7 +75,7 @@ class DiscoveryFetchWireTest(unittest.TestCase):
                     'resolve_public_addresses',
                     return_value=[(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, ('93.184.216.34', 443 if tls else 80))],
                 ), patch.object(pf, '_connect_pinned', return_value=client), (
-                    patch.object(ssl, 'create_default_context', return_value=client_context)
+                    patch.object(pf, '_SSL_CONTEXT', client_context)
                     if tls
                     else contextlib.nullcontext()
                 ):
