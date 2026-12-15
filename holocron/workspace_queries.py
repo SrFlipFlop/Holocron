@@ -52,7 +52,7 @@ def source_items(connection, *, item_ids=None, limit=None, offset=0):
         tail += ' LIMIT ? OFFSET ?'
         params.extend((limit, offset))
     rows = connection.execute(
-        'SELECT i.id,' + TITLE + ',i.original_url,i.status,j.status,j.last_error,j.id '
+        'SELECT i.id,' + TITLE + ',i.original_url,i.status,j.status,j.last_error,j.id,j.retry_at,j.lease_until,j.attempts '
         'FROM source_items i LEFT JOIN jobs j ON j.item_id=i.id' + where + tail, params,
     ).fetchall()
     if not rows:
@@ -99,12 +99,13 @@ def source_items(connection, *, item_ids=None, limit=None, offset=0):
         )}
     return [dict(
         id=i, title=t, original_url=url, status=status, job=job, job_id=jid, error=error,
+        job_row=(i,job,retry,lease,attempts,error), resolved=status == "resolved" or i in edges,
         resolved_target=targets.get(terminals.get(i)),
         needs_selection=bool(contexts.get(i, {}).get('resolution_state') == 'needs_selection' and contexts[i]['candidates']),
         notes=notes[i], linked_notes=[note for origin in origins[i] for note in notes[origin]],
         linked_commentary=[contexts[origin]['commentary'] for origin in origins[i]
                            if origin in contexts and contexts[origin]['commentary']],
-    ) for i,t,url,status,job,error,jid in rows]
+    ) for i,t,url,status,job,error,jid,retry,lease,attempts in rows]
 
 
 def matching_page_ids(connection, query, *, limit, offset):

@@ -318,10 +318,10 @@ def eligibility(connection, job_id, now=None, *, snapshot=None, job_row=None, re
         return Eligibility(False, 'Scheduled wait (' + policy['hours_start'] + '–' + policy['hours_end'] + ' ' + policy['timezone'] + ')', next_eligible(now), 'hours')
     return Eligibility(True, ('Process now requested; hours bypassed once' if selected else 'Eligible for analysis') + '; provider capacity unknown', now.isoformat(), 'eligible')
 
-def description(connection, job_id, now=None, *, snapshot=None):
+def description(connection, job_id, now=None, *, snapshot=None, job_row=None, resolved=None):
     if snapshot is None:
         snapshot = load_snapshot(connection, now)
-    decision = eligibility(connection, job_id, snapshot.now, snapshot=snapshot)
+    decision = eligibility(connection, job_id, snapshot.now, snapshot=snapshot, job_row=job_row, resolved=resolved)
     reason, next_at = decision.reason, decision.next_at
     if decision.code == 'completed':
         return 'Completed; no further analysis queued'

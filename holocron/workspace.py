@@ -304,7 +304,6 @@ def render(connection, path):
     has_more_pages = library and len(pages) > PAGE_SIZE
     if library:
         pages = pages[:PAGE_SIZE]
-    start = (current_page - 1) * PAGE_SIZE
     items = _items(connection, item_ids=matching, limit=PAGE_SIZE + 1 if bounded else None, offset=start if bounded and matching is None else 0)
     has_more_sources = len(items) > PAGE_SIZE if bounded else False
     if bounded:
@@ -322,7 +321,6 @@ def render(connection, path):
                   '<label for="library-query">Topic, source title, retained explanation, claim, or personal note</label>'
                   f'<input id="library-query" type="search" name="q" value="{_esc(query)}">'
                   '<button type="submit">Search library</button></form>')
-        start = (current_page - 1) * PAGE_SIZE
         has_next = has_more_sources or has_more_pages
         pager = navigation(location.path, fields, current_page, has_next)
         results = (_page_cards(selected) if selected or not query else
@@ -333,14 +331,14 @@ def render(connection, path):
                                      '<p class="lead">Sources, retained explanations and reviewed knowledge, organized by topic.</p>'
                                      + search + results + pager)
     if location.path == "/inbox":
-        start = (current_page - 1) * PAGE_SIZE
         pager = navigation(location.path, fields, current_page, has_more_sources)
     else:
         pager = ""
     snapshot = scheduling.load_snapshot(connection)
     for item in items:
         if item['job_id'] is not None:
-            item['eligibility'] = scheduling.description(connection, item['job_id'], snapshot=snapshot)
+            item['eligibility'] = scheduling.description(connection, item['job_id'], snapshot=snapshot,
+                                                        job_row=item['job_row'], resolved=item['resolved'])
     title = 'Knowledge map' if location.path == '/' else 'Source inbox'
     heading = 'Your knowledge map' if location.path == '/' else 'Your reading queue'
     waiting = connection.execute("SELECT COUNT(*) FROM jobs WHERE status='waiting'").fetchone()[0]
