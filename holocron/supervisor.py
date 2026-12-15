@@ -139,7 +139,7 @@ class Supervisor:
                     policy_wait = any(
                         scheduling.eligibility(
                             connection, row[0], snapshot.now, snapshot=snapshot, job_row=row[1:]
-                        )[1].startswith(('Scheduled wait', 'Workload cap'))
+                        ).code in ('hours', 'cap')
                         for row in waiting_rows
                     )
             allowed_hosts = frozenset(

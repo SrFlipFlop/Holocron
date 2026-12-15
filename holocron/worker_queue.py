@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from . import activity, scheduling, source_links
+from . import activity_usage as activity, scheduling, source_links
 
 
 @dataclass(frozen=True)
@@ -59,7 +59,7 @@ def claim_next(connection, *, started, token, lease_until, acquire_only, app_man
                 snapshot=snapshot,
                 job_row=(candidate[1], candidate[4], candidate[5], candidate[6], candidate[7], candidate[8]),
                 resolved=False,
-            )[0]
+            ).eligible
         ),
         None,
     )

@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from functools import partial
 
-from . import activity, public_fetch, social, source_versions
+from . import activity_usage as activity, public_fetch, social, source_versions
 from .urls import canonical_url
 from .db import connect, initialize
 from .review import propose

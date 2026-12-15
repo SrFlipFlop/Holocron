@@ -5,7 +5,7 @@ import re
 import urllib.error
 import urllib.request
 
-from . import activity, chatgpt_auth, explanation_depth
+from . import activity_usage as activity, chatgpt_auth, explanation_depth
 
 
 # Responses Structured Outputs contract. Keep local validation for transport
