@@ -388,7 +388,8 @@ def _upsert_draft_in_tx(
     client_seq=0,
 ):
     row = connection.execute(
-        "SELECT revision, active, client_token, client_seq, confirm_token "
+        "SELECT revision, active, client_token, client_seq, confirm_token, "
+        "target_url, title, attribution, coverage, source_text, note "
         "FROM recovery_drafts WHERE item_id = ?",
         (item_id,),
     ).fetchone()
@@ -397,6 +398,7 @@ def _upsert_draft_in_tx(
     stored_token = (row[2] or "") if row else ""
     stored_seq = int(row[3]) if row else 0
     stored_confirm = (row[4] or "") if row else ""
+    stored_payload = row[5:11] if row else None
 
     if client_revision is not None:
         same_session_newer = (
@@ -424,7 +426,11 @@ def _upsert_draft_in_tx(
                 )
 
     next_revision = current_revision + 1
-    confirm_token = stored_confirm if (current_active and stored_confirm) else uuid.uuid4().hex
+    new_payload = (target_url, title, attribution, coverage, source_text, note)
+    if current_active and stored_confirm and stored_payload == new_payload:
+        confirm_token = stored_confirm
+    else:
+        confirm_token = uuid.uuid4().hex
     connection.execute(
         "INSERT INTO recovery_drafts "
         "(item_id, target_url, title, attribution, coverage, source_text, note, "
@@ -750,8 +756,11 @@ def save_validated_review_draft(
     coverage="excerpt",
     source_text="",
     note="",
+    client_revision=None,
 ):
     """Validate inputs for review and persist them as the current draft atomically."""
+    if client_revision is not None and (not isinstance(client_revision, int) or client_revision < 0):
+        raise ValueError("Invalid draft revision.")
     now = datetime.now(timezone.utc).isoformat()
     with connect(database) as connection:
         connection.execute("BEGIN IMMEDIATE")
@@ -775,7 +784,7 @@ def save_validated_review_draft(
             source_text=source_text,
             note=note,
             now=now,
-            client_revision=None,
+            client_revision=client_revision,
             client_token="",
             client_seq=0,
         )

@@ -1219,7 +1219,7 @@ function waitFor(pred, timeoutMs = 4000) {
         self.assertIn("Newer edit B arrives first", guide_doc)
         self.assertNotIn("Delayed older edit A", guide_doc)
 
-        # Discard bumps revision tombstone; late autosave from old revision cannot resurrect discarded draft.
+        # Discard bumps revision tombstone; late autosave AND stale review submit cannot resurrect discarded draft.
         self.assertEqual(self.request(f"{item_path}/recover/discard", data={})[0], 200)
         s3, _, r3 = self._post_json(
             f"{item_path}/recover/draft",
@@ -1233,8 +1233,21 @@ function waitFor(pred, timeoutMs = 4000) {
         )
         self.assertEqual(s3, 409)
         self.assertTrue(json.loads(r3)["stale"])
+        rev_stale_status, rev_stale_html, _ = self.request(
+            f"{item_path}/recover/review",
+            data={
+                "draft_revision": str(rev_b),
+                "source_text": "Stale review submit after discard must NOT resurrect draft.",
+                "coverage": "excerpt",
+            },
+        )
+        self.assertEqual(rev_stale_status, 409)
+        self.assertIn('data-draft-state="error"', rev_stale_html)
+        self.assertIn('data-draft-dirty="1"', rev_stale_html)
+        self.assertNotIn('data-draft-state="saved"', rev_stale_html)
         _, guide_after_discard, _ = self.request(f"{item_path}/recover")
         self.assertNotIn("Late autosave after discard", guide_after_discard)
+        self.assertNotIn("Stale review submit after discard", guide_after_discard)
 
         # 2. Literal 'name=csrf_token' in pasted text MUST NOT suppress real CSRF token injection!
         tricky_text = (
@@ -1325,7 +1338,72 @@ function waitFor(pred, timeoutMs = 4000) {
         self.assertEqual(versions_after_replay, 2)
         self.assertEqual(latest_title, "Corrected Version B")
 
-        # 4. Storage failures during draft, review, confirm, and discard return actionable HTTP 500 HTML (no disconnect).
+        # 3b. Open review for active draft C, edit active draft to D and open review D BEFORE confirming either,
+        #     then confirm C followed by D: distinct reviewed payloads must have distinct tokens so D is retained!
+        status, review_c, _ = self.request(
+            f"{item_path}/recover/review",
+            data={
+                "target_url": "",
+                "title": "Pre-confirm Version C",
+                "attribution": "Author C",
+                "coverage": "full",
+                "source_text": "Active draft C opened for review before editing to D.",
+                "note": "Note C",
+            },
+        )
+        self.assertEqual(status, 200)
+        token_c = _re.search(r'name="confirm_token" value="([^"]+)"', review_c).group(1)
+        status, review_d, _ = self.request(
+            f"{item_path}/recover/review",
+            data={
+                "target_url": "",
+                "title": "Pre-confirm Version D",
+                "attribution": "Author D",
+                "coverage": "full",
+                "source_text": "Edited active draft D opened for review before confirming C or D.",
+                "note": "Note D",
+            },
+        )
+        self.assertEqual(status, 200)
+        token_d = _re.search(r'name="confirm_token" value="([^"]+)"', review_d).group(1)
+        self.assertNotEqual(token_c, token_d)
+        self.assertEqual(
+            self.request(
+                f"{item_path}/recover/confirm",
+                data={
+                    "confirm_token": token_c,
+                    "target_url": "",
+                    "title": "Pre-confirm Version C",
+                    "attribution": "Author C",
+                    "coverage": "full",
+                    "source_text": "Active draft C opened for review before editing to D.",
+                    "note": "Note C",
+                },
+            )[0],
+            200,
+        )
+        status, after_d, _ = self.request(
+            f"{item_path}/recover/confirm",
+            data={
+                "confirm_token": token_d,
+                "target_url": "",
+                "title": "Pre-confirm Version D",
+                "attribution": "Author D",
+                "coverage": "full",
+                "source_text": "Edited active draft D opened for review before confirming C or D.",
+                "note": "Note D",
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("Pre-confirm Version D", after_d)
+        with app.connect(self.database) as conn:
+            self.assertEqual(
+                conn.execute("SELECT title FROM source_versions WHERE item_id = 1 ORDER BY id DESC LIMIT 1").fetchone()[0],
+                "Pre-confirm Version D",
+            )
+
+        # 4. Storage failures during draft, review, confirm, and discard return actionable HTTP 500 HTML (no disconnect),
+        #    mark unsaved inputs truthfully (not "saved"), and preserve submitted inputs even if DB reads also fail.
         self._post_json(
             f"{item_path}/recover/draft",
             {
@@ -1346,19 +1424,27 @@ function waitFor(pred, timeoutMs = 4000) {
             self.assertEqual(status, 500)
             self.assertIn('role="alert"', html_500)
             self.assertIn("Input kept in form on 500 storage error.", html_500)
-        with mock.patch("holocron.recovery.save_draft", side_effect=OSError("io error")):
+            self.assertIn('data-draft-state="error"', html_500)
+            self.assertIn('data-draft-dirty="1"', html_500)
+            self.assertNotIn('data-draft-state="saved"', html_500)
+        # Even when DB reads ALSO fail during a storage outage, the static fallback preserves submitted inputs.
+        with (
+            mock.patch("holocron.recovery.save_draft", side_effect=OSError("io error")),
+            mock.patch("holocron.recovery_ui.render_guide", side_effect=sqlite3.OperationalError("db unavailable")),
+        ):
             status, html_500, _ = self.request(
                 f"{item_path}/recover/draft",
-                data={"source_text": "Manual save storage error input kept.", "coverage": "excerpt"},
+                data={"source_text": "Fallback preserves submitted text during total DB outage.", "coverage": "excerpt"},
             )
             self.assertEqual(status, 500)
             self.assertIn('role="alert"', html_500)
-            self.assertIn("Manual save storage error input kept.", html_500)
+            self.assertIn("Fallback preserves submitted text during total DB outage.", html_500)
+            self.assertIn('data-draft-dirty="1"', html_500)
         with mock.patch("holocron.recovery.discard_draft", side_effect=sqlite3.OperationalError("locked")):
             status, html_500, _ = self.request(f"{item_path}/recover/discard", data={})
             self.assertEqual(status, 500)
             self.assertIn('role="alert"', html_500)
-        # Previously saved draft is still intact after all 4 simulated storage failures!
+        # Previously saved draft is still intact after all simulated storage failures!
         _, intact_guide, _ = self.request(f"{item_path}/recover")
         self.assertIn("Saved draft that must survive simulated storage failure", intact_guide)
 

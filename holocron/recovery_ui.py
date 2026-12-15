@@ -95,7 +95,7 @@ def _origin_context_html(connection, item_id, original_url):
     return "".join(parts)
 
 
-def render_guide(connection, item_id, *, form_values=None, error=None, saved_notice=False):
+def render_guide(connection, item_id, *, form_values=None, error=None, saved_notice=False, unsaved_edits=False):
     """Render the guided manual recovery workspace for one source item."""
     item = connection.execute(
         "SELECT id, canonical_url, original_url, status, created_at FROM source_items WHERE id = ?",
@@ -148,24 +148,39 @@ def render_guide(connection, item_id, *, form_values=None, error=None, saved_not
                 values[key] = form_values[key]
 
     error_html = f'<div class="hr-recover-error" role="alert">{_esc(error)}</div>' if error else ""
+    is_unsaved = bool(unsaved_edits or (error and form_values is not None))
 
-    if saved_notice and draft:
+    if is_unsaved:
+        draft_status_text = (
+            "Your edits below are not saved on the server yet. "
+            "Adjust your inputs or click Save draft now to retry."
+        )
+        draft_state = "error"
+        draft_status_class = "hr-draft-status hr-draft-error"
+        draft_status_role = 'role="alert" aria-live="assertive"'
+    elif saved_notice and draft:
         draft_status_text = (
             f'Draft saved locally at {draft["updated_at"]}. No analysis runs until you confirm.'
         )
         draft_state = "saved"
+        draft_status_class = "hr-draft-status hr-draft-ok"
+        draft_status_role = 'role="status" aria-live="polite"'
     elif draft:
         draft_status_text = (
             f'Draft restored from local storage (saved at {draft["updated_at"]}). '
             'No analysis runs until you confirm.'
         )
         draft_state = "saved"
+        draft_status_class = "hr-draft-status hr-draft-ok"
+        draft_status_role = 'role="status" aria-live="polite"'
     else:
         draft_status_text = (
             "Changes save automatically as a local draft on this installation. "
             "No analysis runs until you review and confirm."
         )
         draft_state = "idle"
+        draft_status_class = "hr-draft-status hr-draft-ok"
+        draft_status_role = 'role="status" aria-live="polite"'
 
     open_link_html = ""
     if original_url.startswith(("http://", "https://")):
@@ -229,12 +244,13 @@ def render_guide(connection, item_id, *, form_values=None, error=None, saved_not
         '<h2>3. Choose source destination and optional pasted text</h2>'
         '<p class="hr-recover-help">Supply a direct source URL alone, a chosen source URL plus pasted source text, '
         'or pasted source text for this captured source itself. Supplied text does not require another fetch to fail first.</p>'
-        f'<p id="draft-status" class="hr-draft-status hr-draft-ok" role="status" aria-live="polite" '
+        f'<p id="draft-status" class="{draft_status_class}" {draft_status_role} '
         f'data-draft-state="{draft_state}">{_esc(draft_status_text)}</p>'
         f'<form id="guided-recovery-form" method="post" action="/items/{item_id}/recover/review" '
         f'data-draft-url="/items/{item_id}/recover/draft" '
         f'data-draft-revision="{draft_revision}" data-item-id="{item_id}" '
-        f'data-draft-client-token="{_esc(draft_client_token)}" data-draft-client-seq="{draft_client_seq}">'
+        f'data-draft-client-token="{_esc(draft_client_token)}" data-draft-client-seq="{draft_client_seq}"'
+        f'{" data-draft-dirty=\"1\"" if is_unsaved else ""}>'
         f'<input type="hidden" name="draft_revision" value="{draft_revision}">'
         '<label for="draft-target-url">Chosen source URL (optional when pasting text for this capture itself)</label>'
         '<p class="hr-recover-help">Paste the direct public article or paper URL (for example, a link found in comments). '
@@ -277,6 +293,76 @@ def render_guide(connection, item_id, *, form_values=None, error=None, saved_not
         '<script src="/assets/recovery-draft.js" defer></script>'
     )
     return f"Guided recovery: {display_title}", body
+
+
+def render_storage_fallback(item_id, message, *, form_values=None):
+    """Render an actionable retry page without reading SQLite, preserving any submitted inputs."""
+    title = f"Recovery storage error: Source item #{item_id}"
+    error_html = f'<div class="hr-recover-error" role="alert"><p>{_esc(message)}</p></div>'
+    if form_values is None:
+        body = (
+            CSS
+            + '<div class="hr-recover"><article class="hr-recover-card">'
+            f'<div class="hr-recover-kicker">Guided manual recovery · Source item #{item_id}</div>'
+            '<h1>Temporary local storage error</h1>'
+            + error_html
+            + f'<p><a href="/items/{item_id}/recover/review">Retry final review</a> · '
+            f'<a href="/items/{item_id}/recover">Back to guided recovery</a> · '
+            f'<a href="/items/{item_id}">Back to source item</a></p>'
+            '</article></div>'
+        )
+        return title, body
+
+    values = {
+        "target_url": form_values.get("target_url", ""),
+        "title": form_values.get("title", ""),
+        "attribution": form_values.get("attribution", ""),
+        "coverage": form_values.get("coverage", "excerpt"),
+        "source_text": form_values.get("source_text", ""),
+        "note": form_values.get("note", ""),
+    }
+    cov = values["coverage"] if values["coverage"] in recovery.VALID_COVERAGES else "excerpt"
+    cov_options = "".join(
+        f'<option value="{opt}"{" selected" if cov == opt else ""}>{label}</option>'
+        for opt, label in (
+            ("full", "full — complete article, paper, or standalone post"),
+            ("excerpt", "excerpt — partial text or selected passages"),
+            ("abstract-only", "abstract-only — abstract only"),
+        )
+    )
+    body = (
+        CSS
+        + '<div class="hr-recover"><article class="hr-recover-card">'
+        f'<div class="hr-recover-kicker">Guided manual recovery · Source item #{item_id}</div>'
+        '<h1>Temporary local storage error</h1>'
+        + error_html
+        + '<p id="draft-status" class="hr-draft-status hr-draft-error" role="alert" aria-live="assertive" '
+        'data-draft-state="error">Your edits below are not saved on the server yet. Retry when local storage is available.</p>'
+        f'<form id="guided-recovery-form" method="post" action="/items/{item_id}/recover/review" '
+        f'data-draft-url="/items/{item_id}/recover/draft" data-draft-revision="0" '
+        f'data-item-id="{item_id}" data-draft-dirty="1">'
+        '<label for="draft-target-url">Chosen source URL</label>'
+        f'<input id="draft-target-url" name="target_url" type="text" inputmode="url" maxlength="2048" value="{_esc(values["target_url"])}">'
+        '<label for="draft-source-text">Pasted source text</label>'
+        f'<textarea id="draft-source-text" name="source_text" rows="8" maxlength="40000">{_esc(values["source_text"])}</textarea>'
+        '<label for="draft-title">Title or heading</label>'
+        f'<input id="draft-title" name="title" type="text" maxlength="300" value="{_esc(values["title"])}">'
+        '<label for="draft-attribution">Author or source attribution</label>'
+        f'<input id="draft-attribution" name="attribution" type="text" maxlength="200" value="{_esc(values["attribution"])}">'
+        '<label for="draft-coverage">Coverage of pasted text</label>'
+        f'<select id="draft-coverage" name="coverage">{cov_options}</select>'
+        '<label for="draft-note">Private note (optional — stored separately and never sent for analysis)</label>'
+        f'<textarea id="draft-note" name="note" rows="3" maxlength="4096">{_esc(values["note"])}</textarea>'
+        '<div class="hr-recover-actions">'
+        '<button type="submit" class="hr-recover-primary">Retry review →</button>'
+        f'<button type="submit" formaction="/items/{item_id}/recover/draft" class="hr-recover-secondary">Retry saving draft</button>'
+        '</div>'
+        '</form>'
+        f'<p><a href="/items/{item_id}/recover">Reload guided recovery</a> · <a href="/items/{item_id}">Back to source item</a></p>'
+        '</article></div>'
+        '<script src="/assets/recovery-draft.js" defer></script>'
+    )
+    return title, body
 
 
 def render_review(connection, item_id, *, error=None):

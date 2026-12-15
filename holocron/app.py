@@ -186,20 +186,18 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         item_id,
                         form_values=form_values,
                         error=message,
+                        unsaved_edits=form_values is not None,
                     )
         except (sqlite3.Error, OSError):
             rendered = None
-        if rendered is not None:
-            csp = _GUIDED_RECOVERY_CSP if "/assets/recovery-draft.js" in rendered[1] else _DEFAULT_CSP
-            self.respond(500, page(*rendered, active="/inbox"), csp=csp)
-            return
-        fallback = (
-            f'<div class="hr-recover-error" role="alert"><p>{html.escape(message)}</p></div>'
-            f'<p><a href="/items/{item_id}/recover/review">Retry final review</a> · '
-            f'<a href="/items/{item_id}/recover">Back to guided recovery</a> · '
-            f'<a href="/items/{item_id}">Back to source item</a></p>'
-        )
-        self.respond(500, page("Recovery storage error", fallback, active="/inbox"))
+        if rendered is None:
+            rendered = recovery_ui.render_storage_fallback(
+                item_id,
+                message,
+                form_values=form_values,
+            )
+        csp = _GUIDED_RECOVERY_CSP if "/assets/recovery-draft.js" in rendered[1] else _DEFAULT_CSP
+        self.respond(500, page(*rendered, active="/inbox"), csp=csp)
 
     def do_GET(self):
         if not self.authenticated():
@@ -446,9 +444,17 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     "source_text": fields.get("source_text", [""])[0],
                     "note": fields.get("note", [""])[0],
                 }
+                raw_rev = fields.get("draft_revision", [""])[0].strip()
+                if raw_rev:
+                    if not raw_rev.isascii() or not raw_rev.isdigit():
+                        raise ValueError("Invalid draft revision.")
+                    client_revision = int(raw_rev)
+                else:
+                    client_revision = None
                 recovery.save_validated_review_draft(
                     self.server.database,
                     item_id,
+                    client_revision=client_revision,
                     **submitted_draft_fields,
                 )
                 self.respond(303, "", {"Location": f"/items/{item_id}/recover/review"})
@@ -656,6 +662,20 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         int(recover_draft_post[1]),
                         form_values=submitted_draft_fields,
                         error=str(error),
+                        unsaved_edits=True,
+                    )
+                if rendered is not None:
+                    csp = _GUIDED_RECOVERY_CSP if "/assets/recovery-draft.js" in rendered[1] else _DEFAULT_CSP
+                    self.respond(409, page(*rendered, active="/inbox"), csp=csp)
+                    return
+            if recover_review_post:
+                with connect(self.server.database) as connection:
+                    rendered = recovery_ui.render_guide(
+                        connection,
+                        int(recover_review_post[1]),
+                        form_values=submitted_draft_fields,
+                        error=str(error),
+                        unsaved_edits=True,
                     )
                 if rendered is not None:
                     csp = _GUIDED_RECOVERY_CSP if "/assets/recovery-draft.js" in rendered[1] else _DEFAULT_CSP

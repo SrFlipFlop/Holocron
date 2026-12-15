@@ -31,13 +31,14 @@
       ? crypto.randomUUID()
       : ("tab-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2))
   );
+  var initialDirty = form.getAttribute("data-draft-dirty") === "1";
   var clientSeq = 0;
-  var dirty = false;
+  var dirty = initialDirty;
   var saving = false;
   var pendingFlush = false;
   var debounceTimer = null;
   var requestSeq = 0;
-  var latestEditSeq = 0;
+  var latestEditSeq = initialDirty ? 1 : 0;
 
   function readFields() {
     var out = {};
@@ -267,9 +268,15 @@
     }, DEBOUNCE_MS);
   }
 
+  // If the server re-rendered unsaved edits after a failed submit/save, immediately
+  // stash a local backup so navigating away does not lose those unsaved edits.
+  if (initialDirty) {
+    writeLocalBackup();
+  }
+
   // Restore any large/interrupted unload backup that matches this server revision
   // or is a strictly newer unsaved edit from the same tab session.
-  var backup = readLocalBackup();
+  var backup = initialDirty ? null : readLocalBackup();
   if (backup) {
     var sameRevision = backup.serverRevision === serverRevision;
     var newerSameSession = (
