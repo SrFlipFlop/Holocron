@@ -1,5 +1,5 @@
-from .schema import KEV_SCHEMA as SCHEMA
 """Bounded official CISA KEV discovery with immutable record revisions."""
+from .schema import KEV_SCHEMA as SCHEMA
 import hashlib
 import html
 import json
@@ -111,7 +111,6 @@ def poll_next(database, fetcher=fetch_catalog, *, now=None):
     """Use the common lease/validator/retry lifecycle with a KEV cursor adapter."""
     return discovery_polling.poll_next(database, fetcher=fetcher, now=now, kind='kev',
                                parser=lambda data, _: data, ingester=ingest)
-
 
 
 def main():

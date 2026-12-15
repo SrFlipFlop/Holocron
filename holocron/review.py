@@ -1,11 +1,10 @@
-from .schema import REVIEW_SCHEMA as SCHEMA
 """Durable, explicitly reviewed, additive topic-page publication."""
+from .schema import REVIEW_SCHEMA as SCHEMA
 import difflib
 import html
 import json
 from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlsplit
-
 
 
 def current(connection, topic):

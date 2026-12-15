@@ -22,7 +22,6 @@ from .capture import capture, capture_batch, recover_direct_link, select_social_
 from .urls import canonical_url
 
 
-
 _POST_FORM_RE = re.compile(
     r'(<form\b[^>]*\bmethod=["\']?post["\']?[^>]*>)(.*?)(</form>)',
     re.IGNORECASE | re.DOTALL,
@@ -123,11 +122,6 @@ def _apply_owner_retry_or_refresh(
             (item_status, item_id),
         )
     return retry_at
-
-
-
-
-
 
 
 class CaptureHandler(BaseHTTPRequestHandler):

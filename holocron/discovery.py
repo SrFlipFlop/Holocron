@@ -56,8 +56,6 @@ def post(connection, path, fields):
     return '/sources'
 
 
-
-
 def item_metadata(connection, item_id):
     body = ''
     for row in connection.execute('SELECT d.title,d.excerpt,d.author,d.native_id,d.published_at,d.updated_at,d.relevance,d.novelty,s.name FROM discoveries d JOIN discovery_sources s ON s.id=d.source_id WHERE item_id=? ORDER BY d.id', (item_id,)):
@@ -68,12 +66,6 @@ def item_metadata(connection, item_id):
     if body and not source_links.is_resolved(connection, item_id):
         body += f'<form method="post" action="/items/{item_id}/promote"><button>Promote for analysis</button></form>'
     return body + hn.item_metadata(connection, item_id)
-
-
-
-
-
-
 
 
 def main():

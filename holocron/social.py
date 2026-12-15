@@ -1,5 +1,5 @@
-from .schema import SOCIAL_SCHEMA as SCHEMA, initialize_social as initialize
 """Public X and LinkedIn post inspection, discovery-context storage, and convergence."""
+from .schema import SOCIAL_SCHEMA as SCHEMA, initialize_social as initialize
 
 import json
 import sqlite3
@@ -11,9 +11,6 @@ from .social_document import (
     MAX_CANDIDATES, SOCIAL_HOSTS, inspect_social_document,
     is_social_host, platform_name,
 )
-
-
-
 
 
 def save_context(

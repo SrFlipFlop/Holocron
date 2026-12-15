@@ -318,7 +318,6 @@ def _reader(connection, item_id, analysis_id=None):
     return title, CSS + f'<div class="hr-reader"><article class="hr-paper">{body}</article><aside class="hr-side" aria-label="Source review and history">{side}</aside></div>'
 
 
-
 def _proposal(connection, pid):
     row = connection.execute('SELECT topic,body,claims,findings,status,analysis_id,base_version FROM proposals WHERE id=?', (pid,)).fetchone()
     if not row:
@@ -384,7 +383,6 @@ def _proposal(connection, pid):
             body += f'<p>{esc(c["text"])} · {_citation(c)}</p>'
         body += '</section>'
     return 'Review: ' + topic, CSS + f'<div class="hr-reader"><aside class="hr-side" aria-label="Review decision">{side}</aside><article class="hr-paper">{body}</article></div>'
-
 
 
 def _knowledge_page(connection, parts):

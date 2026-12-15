@@ -1,5 +1,5 @@
-from .schema import HN_SCHEMA as SCHEMA
 """Bounded official Hacker News discovery; publisher evidence stays separate."""
+from .schema import HN_SCHEMA as SCHEMA
 import html
 import json
 from datetime import datetime, timedelta, timezone

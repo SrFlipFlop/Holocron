@@ -3,10 +3,7 @@
 import html
 import ipaddress
 import re
-import threading
-import time
 from datetime import datetime, timezone
-from functools import partial
 from pathlib import Path
 
 from . import explanation_depth, scheduling
@@ -24,14 +21,6 @@ _FORM_FIELDS = frozenset({
 })
 _MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,99}")
 _DNS_LABEL_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
-
-
-
-
-
-
-
-
 
 
 def _credentials_present(credentials):

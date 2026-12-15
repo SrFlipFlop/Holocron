@@ -17,7 +17,6 @@ def _default_analyzer(database, *, model, credentials, allowed_hosts):
     return worker.process_next(database, app_managed=True, runtime_credentials=credentials)
 
 
-
 def _default_pollers():
     return (discovery.poll_next, arxiv.poll_next, kev.poll_next, hn.poll_next)
 

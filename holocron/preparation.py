@@ -3,8 +3,6 @@ from . import arxiv, kev
 from .source_versions import retained_version
 
 
-
-
 def prepare_source(connection, item_id, refresh=False):
     """Return retained permitted evidence, or None to request the public-page fetcher.
 
