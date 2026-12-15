@@ -195,6 +195,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         form_values=form_values,
                         error=message,
                         unsaved_edits=form_values is not None,
+                        revision_override=draft_revision,
                     )
         except (sqlite3.Error, OSError):
             rendered = None
@@ -713,6 +714,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         int(recover_draft_post[1]),
                         form_values=submitted_draft_fields,
                         error=str(error),
+                        revision_override=submitted_client_revision,
                     )
                 if rendered is not None:
                     csp = _GUIDED_RECOVERY_CSP if "/assets/recovery-draft.js" in rendered[1] else _DEFAULT_CSP
@@ -725,6 +727,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         int(recover_review_post[1]),
                         form_values=submitted_draft_fields,
                         error=str(error),
+                        revision_override=submitted_client_revision,
                     )
                 if rendered is not None:
                     csp = _GUIDED_RECOVERY_CSP if "/assets/recovery-draft.js" in rendered[1] else _DEFAULT_CSP

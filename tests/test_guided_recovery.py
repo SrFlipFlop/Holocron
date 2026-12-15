@@ -1420,10 +1420,11 @@ function waitFor(pred, timeoutMs = 4000) {
             self.assertIn('role="alert"', html_500)
             self.assertIn("local storage error", html_500)
         with mock.patch("holocron.recovery.save_validated_review_draft", side_effect=sqlite3.OperationalError("disk full")):
+            stale_rev = rev_4 - 1
             status, html_500, _ = self.request(
                 f"{item_path}/recover/review",
                 data={
-                    "draft_revision": str(rev_4),
+                    "draft_revision": str(stale_rev),
                     "source_text": "Input kept in form on 500 storage error.",
                     "coverage": "excerpt",
                 },
@@ -1433,6 +1434,7 @@ function waitFor(pred, timeoutMs = 4000) {
             self.assertIn("Input kept in form on 500 storage error.", html_500)
             self.assertIn('data-draft-state="error"', html_500)
             self.assertIn('data-draft-dirty="1"', html_500)
+            self.assertIn(f'data-draft-revision="{stale_rev}"', html_500)
             self.assertNotIn('data-draft-state="saved"', html_500)
         # Even when DB reads ALSO fail during a storage outage, the static fallback preserves submitted inputs AND draft_revision.
         with (
