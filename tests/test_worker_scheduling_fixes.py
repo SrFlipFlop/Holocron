@@ -440,5 +440,182 @@ class WorkerFailureAndLifecycleFixesTest(unittest.TestCase):
                 worker._validate(bad, 2)
 
 
+class SchedulingBoundaryOverflowTest(unittest.TestCase):
+    TIMEZONES = ("UTC", "Europe/Madrid", "Asia/Tokyo", "America/New_York")
+    WINDOWS = (("00:00", "00:00"), ("09:00", "17:00"), ("22:00", "06:00"))
+    MAX_DT = datetime(9999, 12, 31, 23, 59, 59, tzinfo=timezone.utc)
+    MAX_ISO = "9999-12-31T23:59:59+00:00"
+    MIN_DT = datetime(1, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
+    MIN_ISO = "0001-01-01T00:00:00+00:00"
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.database = Path(self.temp.name) / "holocron.sqlite3"
+        self.credentials = Path(self.temp.name) / "chatgpt-auth.json"
+        self.credentials.write_text("{}")
+        self.credentials.chmod(0o600)
+        app.initialize(self.database)
+        app.capture(self.database, "https://example.com/boundary", "")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_format_time_handles_max_and_min_datetime_boundaries(self):
+        for tz_name in self.TIMEZONES:
+            policy = {"timezone": tz_name, "hours_start": "00:00", "hours_end": "00:00"}
+            tz = ZoneInfo(tz_name)
+            for value in (self.MAX_DT, self.MAX_ISO):
+                with self.subTest(tz=tz_name, value=value):
+                    rendered = scheduling.format_time(value, policy)
+                    rendered_with_tz = scheduling.format_time(value, policy, tz=tz)
+                    self.assertEqual(rendered, rendered_with_tz)
+                    if tz_name in ("Europe/Madrid", "Asia/Tokyo"):
+                        self.assertEqual(rendered, "9999-12-31 23:59 +0000 UTC")
+                    elif tz_name == "UTC":
+                        self.assertEqual(rendered, "9999-12-31 23:59 +0000 UTC")
+                    else:
+                        self.assertEqual(rendered, "9999-12-31 18:59 -0500 America/New_York")
+
+        ny_policy = {"timezone": "America/New_York", "hours_start": "00:00", "hours_end": "00:00"}
+        for value in (self.MIN_DT, self.MIN_ISO):
+            with self.subTest(tz="America/New_York", value=value):
+                rendered = scheduling.format_time(value, ny_policy)
+                self.assertIn("+0000 UTC", rendered)
+                self.assertIn("00:00", rendered)
+
+    def test_allowed_handles_max_and_min_datetime_boundaries(self):
+        for tz_name in self.TIMEZONES:
+            tz = ZoneInfo(tz_name)
+            for start, end in self.WINDOWS:
+                policy = {"timezone": tz_name, "hours_start": start, "hours_end": end}
+                with self.subTest(tz=tz_name, start=start, end=end, instant="max"):
+                    result = scheduling.allowed(self.MAX_DT, policy, tz=tz)
+                    self.assertEqual(result, scheduling.allowed(self.MAX_DT, policy))
+                    if start == end:
+                        self.assertTrue(result)
+                    elif (start, end) == ("09:00", "17:00"):
+                        self.assertFalse(result)
+                    elif (start, end) == ("22:00", "06:00"):
+                        # America/New_York is 18:59 (outside 22:00-06:00); UTC and overflow fallbacks are 23:59 (inside).
+                        self.assertEqual(result, tz_name != "America/New_York")
+
+        ny_tz = ZoneInfo("America/New_York")
+        for start, end in self.WINDOWS:
+            policy = {"timezone": "America/New_York", "hours_start": start, "hours_end": end}
+            with self.subTest(tz="America/New_York", start=start, end=end, instant="min"):
+                result = scheduling.allowed(self.MIN_DT, policy, tz=ny_tz)
+                if start == end:
+                    self.assertTrue(result)
+                elif (start, end) == ("09:00", "17:00"):
+                    self.assertFalse(result)
+                else:
+                    self.assertTrue(result)
+
+    def test_next_window_handles_max_and_min_datetime_boundaries(self):
+        near_max_no_window = datetime(9999, 12, 31, 22, 30, 0, tzinfo=timezone.utc)
+        near_max_has_window = datetime(9999, 12, 30, 18, 0, 0, tzinfo=timezone.utc)
+
+        for tz_name in self.TIMEZONES:
+            tz = ZoneInfo(tz_name)
+            for start, end in self.WINDOWS:
+                policy = {"timezone": tz_name, "hours_start": start, "hours_end": end}
+                for instant in (self.MAX_DT, near_max_no_window, near_max_has_window):
+                    with self.subTest(tz=tz_name, start=start, end=end, now=instant.isoformat()):
+                        nxt = scheduling.next_window(instant, policy, tz=tz)
+                        self.assertEqual(nxt, scheduling.next_window(instant, policy))
+                        self.assertIsNotNone(nxt.tzinfo)
+                        self.assertGreaterEqual(nxt, instant)
+
+        # Confirm a valid candidate before datetime.max is still found when within 3 days of max.
+        found = scheduling.next_window(
+            near_max_has_window,
+            {"timezone": "UTC", "hours_start": "09:00", "hours_end": "17:00"},
+        )
+        self.assertEqual(found, datetime(9999, 12, 31, 9, 0, tzinfo=timezone.utc))
+
+        # Min datetime boundary in negative-UTC timezone (America/New_York).
+        ny_tz = ZoneInfo("America/New_York")
+        for start, end in self.WINDOWS:
+            policy = {"timezone": "America/New_York", "hours_start": start, "hours_end": end}
+            with self.subTest(tz="America/New_York", start=start, end=end, now=self.MIN_ISO):
+                nxt = scheduling.next_window(self.MIN_DT, policy, tz=ny_tz)
+                self.assertGreater(nxt, self.MIN_DT)
+                self.assertTrue(scheduling.allowed(nxt, policy, tz=ny_tz))
+
+    def test_eligibility_and_description_handle_extreme_timestamps(self):
+        normal_now = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
+        with app.connect(self.database) as connection:
+            for tz_name in self.TIMEZONES:
+                for start, end in self.WINDOWS:
+                    with self.subTest(tz=tz_name, start=start, end=end):
+                        runtime.save(
+                            connection,
+                            {
+                                "analysis_enabled": "yes",
+                                "plan_consent": "yes",
+                                "model": "fixture",
+                                "timezone": tz_name,
+                                "hours_start": start,
+                                "hours_end": end,
+                                "workload_cap": "",
+                            },
+                            self.credentials,
+                        )
+                        connection.execute("DELETE FROM provider_pause")
+                        # 1) Extreme now = MAX_DT
+                        eligible, reason, next_at = scheduling.eligibility(connection, 1, self.MAX_DT)
+                        desc = scheduling.description(connection, 1, self.MAX_DT)
+                        self.assertIsInstance(eligible, bool)
+                        self.assertIsInstance(reason, str)
+                        self.assertIsNotNone(next_at)
+                        self.assertIn("9999-12-31", desc)
+
+                        # 2) Normal now with extreme provider_pause retry_at = MAX_ISO
+                        connection.execute(
+                            "INSERT OR REPLACE INTO provider_pause (id, reason, retry_at) VALUES (1, ?, ?)",
+                            ("Far-future cooldown", self.MAX_ISO),
+                        )
+                        eligible_p, reason_p, next_at_p = scheduling.eligibility(connection, 1, normal_now)
+                        desc_p = scheduling.description(connection, 1, normal_now)
+                        self.assertFalse(eligible_p)
+                        self.assertIn("Far-future cooldown", reason_p)
+                        self.assertEqual(next_at_p, self.MAX_ISO)
+                        self.assertIn("9999-12-31", desc_p)
+
+            # 3) Workload cap near MAX_DT (boundary + 24h overflow) and MIN_DT (now - 24h underflow) in America/New_York
+            connection.execute("DELETE FROM provider_pause")
+            runtime.save(
+                connection,
+                {
+                    "analysis_enabled": "yes",
+                    "plan_consent": "yes",
+                    "model": "fixture",
+                    "timezone": "America/New_York",
+                    "hours_start": "09:00",
+                    "hours_end": "17:00",
+                    "workload_cap": "1",
+                },
+                self.credentials,
+            )
+            connection.execute(
+                "INSERT INTO analysis_admissions (job_id, admitted_at) VALUES (1, ?)",
+                (self.MAX_ISO,),
+            )
+            eligible_cap, reason_cap, next_at_cap = scheduling.eligibility(connection, 1, self.MAX_DT)
+            desc_cap = scheduling.description(connection, 1, self.MAX_DT)
+            self.assertFalse(eligible_cap)
+            self.assertIn("Workload cap reached", reason_cap)
+            self.assertIsNotNone(next_at_cap)
+            self.assertIn("9999-12-31", desc_cap)
+
+            connection.execute("DELETE FROM analysis_admissions")
+            eligible_min, reason_min, next_at_min = scheduling.eligibility(connection, 1, self.MIN_DT)
+            desc_min = scheduling.description(connection, 1, self.MIN_DT)
+            self.assertFalse(eligible_min)
+            self.assertIn("Scheduled wait", reason_min)
+            self.assertIsNotNone(next_at_min)
+            self.assertIn("Next eligible:", desc_min)
+
+
 if __name__ == "__main__":
     unittest.main()

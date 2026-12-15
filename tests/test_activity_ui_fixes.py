@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -67,8 +68,313 @@ class ActivityUIFixesTest(unittest.TestCase):
                     "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'processing_attempts'"
                 ).fetchall()
             }
+        self.assertIn("idx_processing_attempts_job_id", indexes)
         self.assertIn("idx_processing_attempts_job_status", indexes)
         self.assertIn("idx_processing_attempts_stage_claim", indexes)
+
+    def test_observed_source_retry_at_query_uses_job_id_index_without_temp_btree(self):
+        query = (
+            "EXPLAIN QUERY PLAN "
+            "SELECT task_type, observed_retry_at FROM processing_attempts "
+            "WHERE job_id=? AND status != 'superseded' ORDER BY id DESC LIMIT 1"
+        )
+        with app.connect(self.database) as connection:
+            plan_lines = [row[3] for row in connection.execute(query, (1,)).fetchall()]
+        plan_text = "\n".join(plan_lines)
+        self.assertIn("SEARCH processing_attempts USING INDEX idx_processing_attempts_job_id", plan_text)
+        self.assertNotIn("TEMP B-TREE", plan_text.upper())
+
+    def test_observed_source_retry_at_compares_utc_instants_across_timezone_offsets(self):
+        with app.connect(self.database) as connection:
+            item_id, job_id = self._insert_item(connection, url="https://example.com/tz-past")
+            # 11:30+02:00 is 09:30Z, which is EARLIER than 10:00Z despite string "11:30" > "10:00".
+            activity.record_attempt(
+                connection,
+                task_type="source_acquisition",
+                stage="prepare",
+                status="retry_at",
+                started_at="2026-12-12T09:00:00+00:00",
+                ended_at="2026-12-12T09:01:00+00:00",
+                job_id=job_id,
+                item_id=item_id,
+                billing_mode="local_no_inference",
+                retry_at="2026-12-12T11:30:00+02:00",
+                observed_retry_at="2026-12-12T11:30:00+02:00",
+            )
+            now_iso = "2026-12-12T10:00:00+00:00"
+            now_dt = datetime(2026, 12, 12, 10, 0, 0, tzinfo=timezone.utc)
+            self.assertIsNone(activity.observed_source_retry_at(connection, job_id, now_iso))
+            self.assertIsNone(activity.observed_source_retry_at(connection, job_id, now_dt))
+
+            # Equal UTC instant across different offsets (12:00+02:00 == 10:00Z) is no longer active.
+            activity.record_attempt(
+                connection,
+                task_type="source_acquisition",
+                stage="prepare",
+                status="retry_at",
+                started_at="2026-12-12T09:10:00+00:00",
+                ended_at="2026-12-12T09:11:00+00:00",
+                job_id=job_id,
+                item_id=item_id,
+                billing_mode="local_no_inference",
+                retry_at="2026-12-12T12:00:00+02:00",
+                observed_retry_at="2026-12-12T12:00:00+02:00",
+            )
+            self.assertIsNone(activity.observed_source_retry_at(connection, job_id, now_iso))
+            self.assertIsNone(activity.observed_source_retry_at(connection, job_id, now_dt))
+
+            # 09:30-02:00 is 11:30Z, which is LATER than 10:00Z despite string "09:30" < "10:00".
+            future_offset = "2026-12-12T09:30:00-02:00"
+            activity.record_attempt(
+                connection,
+                task_type="source_acquisition",
+                stage="prepare",
+                status="retry_at",
+                started_at="2026-12-12T09:20:00+00:00",
+                ended_at="2026-12-12T09:21:00+00:00",
+                job_id=job_id,
+                item_id=item_id,
+                billing_mode="local_no_inference",
+                retry_at=future_offset,
+                observed_retry_at=future_offset,
+            )
+            self.assertEqual(activity.observed_source_retry_at(connection, job_id, now_iso), future_offset)
+            self.assertEqual(activity.observed_source_retry_at(connection, job_id, now_dt), future_offset)
+
+    def test_activity_initialize_migrates_legacy_processing_attempts_table(self):
+        legacy_db = Path(self.directory.name) / "legacy_activity.db"
+        with sqlite3.connect(legacy_db) as conn:
+            conn.executescript(
+                """
+                CREATE TABLE processing_attempts (
+                    id INTEGER PRIMARY KEY,
+                    job_id INTEGER,
+                    item_id INTEGER,
+                    source_version_id INTEGER,
+                    task_type TEXT NOT NULL,
+                    stage TEXT NOT NULL DEFAULT 'inference',
+                    status TEXT NOT NULL,
+                    outcome TEXT,
+                    provider TEXT,
+                    model TEXT,
+                    billing_mode TEXT NOT NULL DEFAULT 'unknown',
+                    started_at TEXT NOT NULL,
+                    ended_at TEXT,
+                    claim_token TEXT,
+                    provider_event_id TEXT,
+                    usage_origin TEXT NOT NULL DEFAULT 'unavailable',
+                    usage_unit TEXT,
+                    input_quantity INTEGER,
+                    output_quantity INTEGER,
+                    total_quantity INTEGER,
+                    cached_input_quantity INTEGER,
+                    reasoning_output_quantity INTEGER,
+                    estimate_input_quantity INTEGER,
+                    estimate_output_quantity INTEGER,
+                    estimate_unit TEXT,
+                    cost_usd REAL,
+                    cost_origin TEXT NOT NULL DEFAULT 'unavailable',
+                    usage_note TEXT,
+                    rate_limit_note TEXT,
+                    retry_at TEXT
+                );
+                INSERT INTO processing_attempts (
+                    id, job_id, item_id, task_type, stage, status, outcome, started_at, retry_at
+                ) VALUES (
+                    7, 3, 2, 'source_acquisition', 'prepare', 'retry_at',
+                    'Legacy transient error', '2026-12-10T10:00:00+00:00', '2026-12-10T10:15:00+00:00'
+                );
+                """
+            )
+            before_cols = {row[1] for row in conn.execute("PRAGMA table_info(processing_attempts)")}
+            self.assertNotIn("observed_retry_at", before_cols)
+
+            activity.initialize(conn)
+
+            after_cols = {row[1] for row in conn.execute("PRAGMA table_info(processing_attempts)")}
+            self.assertIn("observed_retry_at", after_cols)
+            indexes = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'processing_attempts'"
+                ).fetchall()
+            }
+            self.assertIn("idx_processing_attempts_job_id", indexes)
+            preserved = conn.execute(
+                "SELECT id, job_id, task_type, status, outcome, retry_at, observed_retry_at "
+                "FROM processing_attempts WHERE id = 7"
+            ).fetchone()
+            self.assertEqual(
+                preserved,
+                (7, 3, "source_acquisition", "retry_at", "Legacy transient error", "2026-12-10T10:15:00+00:00", None),
+            )
+
+    def test_attempt_detail_renders_observed_retry_at_when_present(self):
+        now = datetime(2026, 12, 12, 12, 0, 0, tzinfo=timezone.utc)
+        observed_until = "2026-12-12T14:00:00+00:00"
+        with app.connect(self.database) as connection:
+            item_id, job_id = self._insert_item(
+                connection,
+                url="https://example.com/rate-limited",
+                status="retry_at",
+                job_status="retry_at",
+            )
+            aid_with = activity.record_attempt(
+                connection,
+                task_type="source_acquisition",
+                stage="prepare",
+                status="retry_at",
+                started_at="2026-12-12T11:55:00+00:00",
+                ended_at="2026-12-12T11:55:02+00:00",
+                job_id=job_id,
+                item_id=item_id,
+                billing_mode="local_no_inference",
+                outcome="Publisher robots.txt wait/backoff",
+                retry_at=observed_until,
+                observed_retry_at=observed_until,
+            )
+            aid_without = activity.record_attempt(
+                connection,
+                task_type="source_acquisition",
+                stage="prepare",
+                status="retry_at",
+                started_at="2026-12-12T11:56:00+00:00",
+                ended_at="2026-12-12T11:56:02+00:00",
+                job_id=job_id,
+                item_id=item_id,
+                billing_mode="local_no_inference",
+                outcome="Transient timeout",
+                retry_at="2026-12-12T12:11:00+00:00",
+            )
+            _, body_with = activity.render(connection, f"/processing/attempts/{aid_with}", now=now)
+            _, body_without = activity.render(connection, f"/processing/attempts/{aid_without}", now=now)
+
+        self.assertIn("<dt>Observed publisher wait</dt><dd>2026-12-12T14:00:00+00:00</dd>", body_with)
+        self.assertIn("<dt>Next eligible / reset</dt><dd>2026-12-12T14:00:00+00:00</dd>", body_with)
+        self.assertIn("<dt>Rate-limit signal</dt>", body_with)
+        self.assertNotIn("Observed publisher wait", body_without)
+
+    def test_owner_retry_and_refresh_backoff_scoping_and_diagnostic_preservation(self):
+        now = datetime(2026, 12, 12, 12, 0, 0, tzinfo=timezone.utc)
+        observed_until = "2026-12-12T14:00:00+00:00"
+        with app.connect(self.database) as connection:
+            # Case 1: owner-supplied version must NOT be re-blocked by stale publisher backoff.
+            item1, job1 = self._insert_item(
+                connection,
+                url="https://example.com/owner-supplied-recovery",
+                status="needs_owner_action",
+                job_status="needs_owner_action",
+                last_error="Prior fetch rate limited",
+            )
+            activity.record_attempt(
+                connection,
+                task_type="source_acquisition",
+                stage="prepare",
+                status="retry_at",
+                started_at="2026-12-12T11:55:00+00:00",
+                ended_at="2026-12-12T11:55:01+00:00",
+                job_id=job1,
+                item_id=item1,
+                billing_mode="local_no_inference",
+                retry_at=observed_until,
+                observed_retry_at=observed_until,
+            )
+            connection.execute(
+                "INSERT INTO source_versions (item_id, title, publisher, observed_at, fingerprint, "
+                "content_fingerprint, extraction_version, coverage, provenance) "
+                "VALUES (?, 'Pasted', 'Owner-supplied', '2026-12-12T11:58:00+00:00', 'fp-own', 'fp-own', "
+                "'owner-supplied-v1', 'full', 'owner-supplied')",
+                (item1,),
+            )
+            retry_res = app._apply_owner_retry_or_refresh(
+                connection, str(job1), item1, refresh_requested=False, now=now
+            )
+            self.assertIsNone(retry_res)
+            self.assertEqual(
+                connection.execute("SELECT status, retry_at, last_error FROM jobs WHERE id = ?", (job1,)).fetchone(),
+                ("waiting", None, None),
+            )
+            self.assertEqual(
+                connection.execute("SELECT status FROM source_items WHERE id = ?", (item1,)).fetchone()[0],
+                "waiting_for_inference",
+            )
+
+            # Case 2: fetched version with no pending refresh is not re-blocked by stale backoff,
+            # while an explicit refresh DOES honor active backoff AND preserves last_error.
+            item2, job2 = self._insert_item(
+                connection,
+                url="https://example.com/fetched-with-backoff",
+                status="retry_at",
+                job_status="retry_at",
+                last_error="Publisher robots.txt 429 wait/backoff",
+            )
+            activity.record_attempt(
+                connection,
+                task_type="source_acquisition",
+                stage="prepare",
+                status="retry_at",
+                started_at="2026-12-12T11:55:00+00:00",
+                ended_at="2026-12-12T11:55:01+00:00",
+                job_id=job2,
+                item_id=item2,
+                billing_mode="local_no_inference",
+                retry_at=observed_until,
+                observed_retry_at=observed_until,
+            )
+            connection.execute(
+                "INSERT INTO source_versions (item_id, title, publisher, observed_at, fingerprint, "
+                "content_fingerprint, extraction_version, coverage, provenance) "
+                "VALUES (?, 'Fetched', 'Example', '2026-12-12T11:00:00+00:00', 'fp-fetch', 'fp-fetch', "
+                "'html-v1', 'full', 'fetched')",
+                (item2,),
+            )
+            # Refresh requests an external fetch -> active backoff applies and last_error is preserved.
+            refresh_res = app._apply_owner_retry_or_refresh(
+                connection, str(job2), item2, refresh_requested=True, now=now
+            )
+            self.assertEqual(refresh_res, observed_until)
+            self.assertEqual(
+                connection.execute(
+                    "SELECT status, retry_at, last_error, refresh_requested FROM jobs WHERE id = ?",
+                    (job2,),
+                ).fetchone(),
+                ("retry_at", observed_until, "Publisher robots.txt 429 wait/backoff", 1),
+            )
+            self.assertEqual(
+                connection.execute("SELECT status FROM source_items WHERE id = ?", (item2,)).fetchone()[0],
+                "retry_at",
+            )
+
+            # Retry while refresh_requested=1 still honors active backoff and preserves last_error.
+            retry_while_refresh = app._apply_owner_retry_or_refresh(
+                connection, job2, item2, refresh_requested=False, existing_refresh_requested=True, now=now
+            )
+            self.assertEqual(retry_while_refresh, observed_until)
+            self.assertEqual(
+                connection.execute(
+                    "SELECT status, retry_at, last_error, refresh_requested FROM jobs WHERE id = ?",
+                    (job2,),
+                ).fetchone(),
+                ("retry_at", observed_until, "Publisher robots.txt 429 wait/backoff", 1),
+            )
+
+            # Once refresh_requested=0, retry does not need an external fetch -> clears last_error and waits for inference.
+            connection.execute("UPDATE jobs SET refresh_requested = 0 WHERE id = ?", (job2,))
+            retry_no_refresh = app._apply_owner_retry_or_refresh(
+                connection, job2, item2, refresh_requested=False, existing_refresh_requested=False, now=now
+            )
+            self.assertIsNone(retry_no_refresh)
+            self.assertEqual(
+                connection.execute(
+                    "SELECT status, retry_at, last_error, refresh_requested FROM jobs WHERE id = ?",
+                    (job2,),
+                ).fetchone(),
+                ("waiting", None, None, 0),
+            )
+            self.assertEqual(
+                connection.execute("SELECT status FROM source_items WHERE id = ?", (item2,)).fetchone()[0],
+                "waiting_for_inference",
+            )
 
     def test_effective_status_uses_strict_lease_inequality(self):
         now_iso = "2026-12-12T12:00:00+00:00"

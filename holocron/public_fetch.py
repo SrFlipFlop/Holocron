@@ -37,8 +37,8 @@ _BUDGET_LOCAL = threading.local()
 
 
 class FetchStage(Enum):
-    ROBOTS = "Publisher robots.txt"
-    ARTICLE = "Article fetch"
+    ROBOTS = "robots"
+    ARTICLE = "document"
 
 
 def _monotonic():
@@ -607,9 +607,10 @@ def fetch_public_document(
                     "hops": hops,
                 }
             except HopRedirect as redir:
-                hops += 1
-                if hops > max_redirects:
-                    raise ValueError("Source exceeded the maximum redirect limit.") from None
-                next_url = canonical_url(redir.location)
-                _reject_https_downgrade(parts.scheme.lower(), next_url)
+                with _resource_stage(FetchStage.ARTICLE):
+                    hops += 1
+                    if hops > max_redirects:
+                        raise ValueError("Source exceeded the maximum redirect limit.") from None
+                    next_url = canonical_url(redir.location)
+                    _reject_https_downgrade(parts.scheme.lower(), next_url)
                 current = next_url

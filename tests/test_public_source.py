@@ -1,14 +1,29 @@
 """Bounded public HTML fetching through the real validated HTTP/TLS/DNS boundary."""
 
+from datetime import datetime, timedelta, timezone
+from email.message import Message
+from email.utils import format_datetime
 import io
 import os
+from pathlib import Path
 import socket
 import ssl
+import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
-from holocron.worker import fetch_public_source
+from holocron.app import connect, initialize
+from holocron.public_fetch import FetchStage
+from holocron.worker import (
+    MAX_PROVIDER_RETRY_DELAY,
+    MAX_SOURCE_RETRY_DELAY,
+    MIN_SOURCE_RETRY_DELAY,
+    _observed_retry_at,
+    fetch_public_source,
+    process_next,
+)
 
 
 class _FakeClock:
@@ -486,6 +501,184 @@ class PublicSourceTransportTest(unittest.TestCase):
                 fetch_public_source("https://slow-redir.example/hop-0", allowed_hosts={"slow-redir.example"})
         # Should stop after budget exhaustion instead of running all 5 redirects.
         self.assertLessEqual(len(harness2.connections), 4)
+
+    def test_fetch_stage_uses_domain_tokens(self):
+        self.assertEqual(FetchStage.ROBOTS.value, "robots")
+        self.assertEqual(FetchStage.ARTICLE.value, "document")
+
+    def test_article_redirect_errors_carry_article_fetch_stage(self):
+        def downgrade_responder(_s, target, _h):
+            if target == "/robots.txt":
+                return _http_response(200, "OK", b"User-agent: *\nAllow: /\n", content_type="text/plain")
+            return _http_response(302, "Found", b"", extra_headers={"Location": "http://publisher.example/article"})
+
+        harness = _NetworkHarness({"publisher.example": ["93.184.216.34"]}, downgrade_responder)
+        with patch("holocron.public_fetch._resolve_dns", side_effect=harness.getaddrinfo), \
+             patch("socket.socket", side_effect=harness.make_socket), \
+             patch("ssl.create_default_context", side_effect=harness.make_ssl_context):
+            with self.assertRaisesRegex(ValueError, "downgrade from HTTPS to HTTP") as ctx:
+                fetch_public_source("https://publisher.example/article", allowed_hosts={"publisher.example"})
+        self.assertEqual(getattr(ctx.exception, "public_fetch_stage", None), FetchStage.ARTICLE)
+
+        def hop_responder(_s, target, _h):
+            if target == "/robots.txt":
+                return _http_response(200, "OK", b"User-agent: *\nAllow: /\n", content_type="text/plain")
+            n = int(target.rsplit("-", 1)[1])
+            return _http_response(302, "Found", b"", extra_headers={"Location": f"https://chain.example/hop-{n + 1}"})
+
+        harness2 = _NetworkHarness({"chain.example": ["93.184.216.34"]}, hop_responder)
+        with patch("holocron.public_fetch._resolve_dns", side_effect=harness2.getaddrinfo), \
+             patch("socket.socket", side_effect=harness2.make_socket), \
+             patch("ssl.create_default_context", side_effect=harness2.make_ssl_context):
+            with self.assertRaisesRegex(ValueError, "redirect limit") as ctx2:
+                fetch_public_source("https://chain.example/hop-0", allowed_hosts={"chain.example"})
+        self.assertEqual(getattr(ctx2.exception, "public_fetch_stage", None), FetchStage.ARTICLE)
+
+    def test_robots_redirect_downgrade_and_disallowed_port_are_rejected_and_tagged(self):
+        for location, pattern in (
+            ("http://start.example/robots.txt", "downgrade from HTTPS to HTTP"),
+            ("https://start.example:8443/robots.txt", "port is not allowed"),
+        ):
+            with self.subTest(location=location):
+                def responder(_s, target, _h, loc=location):
+                    if target == "/robots.txt":
+                        return _http_response(301, "Moved", b"", extra_headers={"Location": loc})
+                    self.fail(f"must not fetch {target} after unsafe robots redirect")
+
+                harness = _NetworkHarness({"start.example": ["93.184.216.34"]}, responder)
+                with patch("holocron.public_fetch._resolve_dns", side_effect=harness.getaddrinfo), \
+                     patch("socket.socket", side_effect=harness.make_socket), \
+                     patch("ssl.create_default_context", side_effect=harness.make_ssl_context):
+                    with self.assertRaisesRegex(ValueError, pattern) as ctx:
+                        fetch_public_source("https://start.example/article", allowed_hosts={"start.example"})
+                self.assertEqual(getattr(ctx.exception, "public_fetch_stage", None), FetchStage.ROBOTS)
+                self.assertEqual(len(harness.requests), 1)
+
+    def test_observed_retry_at_validates_and_bounds_retry_after_headers(self):
+        now = datetime(2026, 12, 15, 12, 0, 0, tzinfo=timezone.utc)
+        for bad_headers in (
+            None,
+            {},
+            {"Retry-After": ""},
+            {"Retry-After": "   "},
+            {"Retry-After": 60},
+            {"Retry-After": "0"},
+            {"Retry-After": "000"},
+            {"Retry-After": "-5"},
+            {"Retry-After": "+5"},
+            {"Retry-After": "\u0665"},
+            {"Retry-After": "not-a-date"},
+            {"Retry-After": "Wed, 21 Oct 2026 07:28:00"},
+            {"Retry-After": format_datetime(now - timedelta(seconds=10), usegmt=True)},
+            {"Retry-After": format_datetime(now, usegmt=True)},
+        ):
+            with self.subTest(headers=bad_headers):
+                self.assertIsNone(
+                    _observed_retry_at(
+                        bad_headers,
+                        now,
+                        min_delay=MIN_SOURCE_RETRY_DELAY,
+                        max_delay=MAX_SOURCE_RETRY_DELAY,
+                    )
+                )
+
+        # Source bounds clamp small positive values up to 60s and huge values down to 7d.
+        self.assertEqual(
+            _observed_retry_at({"Retry-After": " 5 "}, now, min_delay=MIN_SOURCE_RETRY_DELAY, max_delay=MAX_SOURCE_RETRY_DELAY),
+            (now + MIN_SOURCE_RETRY_DELAY).isoformat(),
+        )
+        self.assertEqual(
+            _observed_retry_at({"Retry-After": "999999999999999"}, now, min_delay=MIN_SOURCE_RETRY_DELAY, max_delay=MAX_SOURCE_RETRY_DELAY),
+            (now + MAX_SOURCE_RETRY_DELAY).isoformat(),
+        )
+        self.assertEqual(
+            _observed_retry_at({"Retry-After": "9" * 5000}, now, min_delay=MIN_SOURCE_RETRY_DELAY, max_delay=MAX_SOURCE_RETRY_DELAY),
+            (now + MAX_SOURCE_RETRY_DELAY).isoformat(),
+        )
+        self.assertIsNone(_observed_retry_at({"Retry-After": "999999999999999"}, now))
+
+        # Provider bounds preserve exact small positive delays and cap huge values at 30d.
+        self.assertEqual(
+            _observed_retry_at({"Retry-After": "60"}, now, max_delay=MAX_PROVIDER_RETRY_DELAY),
+            (now + timedelta(seconds=60)).isoformat(),
+        )
+        self.assertEqual(
+            _observed_retry_at({"Retry-After": "999999999999999"}, now, max_delay=MAX_PROVIDER_RETRY_DELAY),
+            (now + MAX_PROVIDER_RETRY_DELAY).isoformat(),
+        )
+
+        # Future HTTP-date respects min and max bounds.
+        soon = format_datetime(now + timedelta(seconds=10), usegmt=True)
+        self.assertEqual(
+            _observed_retry_at({"Retry-After": soon}, now, min_delay=MIN_SOURCE_RETRY_DELAY, max_delay=MAX_SOURCE_RETRY_DELAY),
+            (now + MIN_SOURCE_RETRY_DELAY).isoformat(),
+        )
+        far_future = format_datetime(now + timedelta(days=365), usegmt=True)
+        self.assertEqual(
+            _observed_retry_at({"Retry-After": far_future}, now, min_delay=MIN_SOURCE_RETRY_DELAY, max_delay=MAX_SOURCE_RETRY_DELAY),
+            (now + MAX_SOURCE_RETRY_DELAY).isoformat(),
+        )
+        within = format_datetime(now + timedelta(hours=2), usegmt=True)
+        self.assertEqual(
+            _observed_retry_at({"Retry-After": within}, now, min_delay=MIN_SOURCE_RETRY_DELAY, max_delay=MAX_SOURCE_RETRY_DELAY),
+            (now + timedelta(hours=2)).isoformat(),
+        )
+
+    def test_prepare_http_error_caps_long_reason_preserves_guidance_and_records_rate_limit_note(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "holocron.sqlite3"
+            initialize(db)
+            now = datetime(2026, 12, 15, 12, 0, 0, tzinfo=timezone.utc)
+            with connect(db) as conn:
+                conn.execute(
+                    "INSERT INTO source_items (canonical_url, original_url, created_at) VALUES (?, ?, ?)",
+                    ("https://publisher.example/denied", "https://publisher.example/denied", now.isoformat()),
+                )
+                conn.execute("INSERT INTO jobs (item_id, created_at) VALUES (1, ?)", (now.isoformat(),))
+                conn.execute(
+                    "INSERT INTO source_items (canonical_url, original_url, created_at) VALUES (?, ?, ?)",
+                    ("https://publisher.example/limited", "https://publisher.example/limited", now.isoformat()),
+                )
+                conn.execute("INSERT INTO jobs (item_id, created_at) VALUES (2, ?)", (now.isoformat(),))
+
+            long_reason = "Access restricted " + ("X" * 600)
+
+            def denied_fetch(_url):
+                err = HTTPError("https://publisher.example/robots.txt", 403, long_reason, {}, None)
+                err.public_fetch_stage = FetchStage.ROBOTS
+                raise err
+
+            def limited_fetch(_url):
+                headers = Message()
+                headers["Retry-After"] = "120"
+                err = HTTPError("https://publisher.example/robots.txt", 429, long_reason, headers, None)
+                err.public_fetch_stage = FetchStage.ROBOTS
+                raise err
+
+            with self.assertRaises(HTTPError):
+                process_next(db, fetcher=denied_fetch, acquire_only=True)
+            with self.assertRaises(HTTPError):
+                process_next(db, fetcher=limited_fetch, acquire_only=True)
+
+            with connect(db) as conn:
+                job1_status, job1_error = conn.execute("SELECT status, last_error FROM jobs WHERE id = 1").fetchone()
+                att1_outcome = conn.execute("SELECT outcome FROM processing_attempts WHERE job_id = 1").fetchone()[0]
+                job2_status, job2_error = conn.execute("SELECT status, last_error FROM jobs WHERE id = 2").fetchone()
+                att2_outcome, att2_rl, att2_obs = conn.execute(
+                    "SELECT outcome, rate_limit_note, observed_retry_at FROM processing_attempts WHERE job_id = 2"
+                ).fetchone()
+
+            self.assertEqual(job1_status, "needs_owner_action")
+            self.assertTrue(job1_error.startswith("Publisher robots.txt: HTTPError: "))
+            self.assertIn("; access denied; resolve publisher access before retrying.", job1_error)
+            self.assertIn("; access denied; resolve publisher access before retrying.", att1_outcome)
+
+            self.assertEqual(job2_status, "retry_at")
+            self.assertTrue(job2_error.startswith("Publisher robots.txt: HTTPError: "))
+            self.assertIn("; wait/backoff before retrying.", job2_error)
+            self.assertIn("; wait/backoff before retrying.", att2_outcome)
+            self.assertEqual(att2_rl, "retry-after=120")
+            self.assertIsNotNone(att2_obs)
 
 
 if __name__ == "__main__":

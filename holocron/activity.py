@@ -51,6 +51,8 @@ CREATE INDEX IF NOT EXISTS idx_processing_attempts_started_at
     ON processing_attempts(started_at);
 CREATE INDEX IF NOT EXISTS idx_processing_attempts_task_type
     ON processing_attempts(task_type);
+CREATE INDEX IF NOT EXISTS idx_processing_attempts_job_id
+    ON processing_attempts(job_id);
 CREATE INDEX IF NOT EXISTS idx_processing_attempts_job_status
     ON processing_attempts(job_id, status);
 CREATE INDEX IF NOT EXISTS idx_processing_attempts_stage_claim
@@ -124,9 +126,18 @@ def observed_source_retry_at(connection, job_id, now):
     """Return the active publisher wait from the latest valid attempt, if any."""
     attempt = connection.execute(
         "SELECT task_type, observed_retry_at FROM processing_attempts WHERE job_id=? "
-        "AND status != 'superseded' ORDER BY id DESC LIMIT 1", (job_id,)
+        "AND status != 'superseded' ORDER BY id DESC LIMIT 1",
+        (job_id,),
     ).fetchone()
-    if attempt and attempt[0] == "source_acquisition" and attempt[1] and attempt[1] > now:
+    if not attempt or attempt[0] != "source_acquisition" or not attempt[1]:
+        return None
+    if isinstance(now, _REAL_DATETIME):
+        now_dt = (now if now.tzinfo else now.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+    else:
+        parsed_now = _parse_iso(now)
+        now_dt = parsed_now.astimezone(timezone.utc) if parsed_now is not None else None
+    retry_dt = _parse_iso(attempt[1])
+    if retry_dt is not None and now_dt is not None and retry_dt.astimezone(timezone.utc) > now_dt:
         return attempt[1]
     return None
 
@@ -300,7 +311,7 @@ def _now_iso(now=None):
 
 
 def _parse_iso(value):
-    if not value:
+    if not value or not isinstance(value, str):
         return None
     try:
         dt = _REAL_DATETIME.fromisoformat(value)
@@ -580,6 +591,7 @@ def record_attempt(
     billing_mode="unknown",
     observation=None,
     retry_at=None,
+    observed_retry_at=None,
 ):
     """Durably persist any attempt record (including future task types) with dedup & redaction."""
     obs = dict(observation or {})
@@ -604,8 +616,8 @@ def record_attempt(
         "billing_mode, started_at, ended_at, provider_event_id, usage_origin, usage_unit, "
         "input_quantity, output_quantity, total_quantity, cached_input_quantity, "
         "reasoning_output_quantity, estimate_input_quantity, estimate_output_quantity, "
-        "estimate_unit, cost_usd, cost_origin, usage_note, rate_limit_note, retry_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "estimate_unit, cost_usd, cost_origin, usage_note, rate_limit_note, retry_at, observed_retry_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             job_id,
             item_id,
@@ -635,6 +647,7 @@ def record_attempt(
             fields["usage_note"],
             fields["rate_limit_note"],
             retry_at,
+            observed_retry_at,
         ),
     ).lastrowid
 
@@ -892,7 +905,7 @@ _ATTEMPT_SELECT_COLS = (
     "a.provider_event_id, a.usage_origin, a.usage_unit, a.input_quantity, a.output_quantity, "
     "a.total_quantity, a.cached_input_quantity, a.reasoning_output_quantity, "
     "a.estimate_input_quantity, a.estimate_output_quantity, a.estimate_unit, "
-    "a.cost_usd, a.cost_origin, a.usage_note, a.rate_limit_note, a.retry_at, "
+    "a.cost_usd, a.cost_origin, a.usage_note, a.rate_limit_note, a.retry_at, a.observed_retry_at, "
     "COALESCE((SELECT title FROM source_versions WHERE id = a.source_version_id), "
     "(SELECT title FROM source_versions WHERE item_id = a.item_id ORDER BY id DESC LIMIT 1), "
     "(SELECT original_url FROM source_items WHERE id = a.item_id))"
@@ -931,7 +944,8 @@ def _attempt_from_row(row, job_map, now_iso):
         "usage_note": row[27],
         "rate_limit_note": row[28],
         "retry_at": row[29],
-        "source_label": row[30],
+        "observed_retry_at": row[30],
+        "source_label": row[31],
     }
     item["effective_status"] = _effective_status(item, job_map, now_iso)
     if item["usage_origin"] == "provider_reported":
@@ -965,8 +979,8 @@ def _render_attempt_detail(connection, attempt_id, *, now=None):
     if not row:
         return None
     job_map = (
-        {row[1]: {"status": row[31], "lease_until": row[32], "claim_token": row[33]}}
-        if row[1] is not None and row[31] is not None
+        {row[1]: {"status": row[32], "lease_until": row[33], "claim_token": row[34]}}
+        if row[1] is not None and row[32] is not None
         else {}
     )
     attempt = _attempt_from_row(row, job_map, now_iso)
@@ -1026,6 +1040,11 @@ def _render_attempt_detail(connection, attempt_id, *, now=None):
         + f'<dt>Cost</dt><dd>{_esc(_cost_text(attempt))}</dd>'
         + f'<dt>Provider event ID</dt><dd>{_esc(attempt["provider_event_id"] or "Not reported")}</dd>'
         + f'<dt>Next eligible / reset</dt><dd>{_esc(attempt["retry_at"] or "None recorded")}</dd>'
+        + (
+            f'<dt>Observed publisher wait</dt><dd>{_esc(attempt["observed_retry_at"])}</dd>'
+            if attempt["observed_retry_at"]
+            else ""
+        )
         + f'<dt>Rate-limit signal</dt><dd>{_esc(attempt["rate_limit_note"] or "Not reported")}</dd>'
         + f'<dt>Usage provenance note</dt><dd>{_esc(attempt["usage_note"] or "None")}</dd>'
         + f'<dt>Attempt outcome</dt><dd>{_esc(attempt["outcome"] or (_default_interrupted_outcome(attempt) if eff_status == "interrupted" else "No outcome recorded"))}</dd>'
