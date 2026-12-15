@@ -3,7 +3,10 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import re
-import sqlite3
+from . import source_links
+from .redaction import redact_text
+from .settings_store import settings
+from .schema import SCHEDULE_COLUMNS as COLUMNS, initialize_scheduling as initialize
 
 _REAL_DATETIME = datetime
 _UTC_MAX = _REAL_DATETIME.max.replace(tzinfo=timezone.utc)
@@ -28,9 +31,6 @@ def _safe_add(instant, delta):
     except OverflowError:
         return _UTC_MAX if delta >= timedelta(0) else _UTC_MIN
 
-COLUMNS = {'timezone': "TEXT NOT NULL DEFAULT 'UTC'", 'hours_start': "TEXT NOT NULL DEFAULT '00:00'",
-           'hours_end': "TEXT NOT NULL DEFAULT '00:00'", 'workload_cap': 'INTEGER'}
-
 MANUAL_PROVENANCES = (
     "manual capture",
     "owner-supplied source text",
@@ -40,60 +40,6 @@ MANUAL_PROVENANCES = (
     "redirect resolution",
 )
 MANUAL_PROVENANCES_SQL = "(" + ", ".join(f"'{p}'" for p in MANUAL_PROVENANCES) + ")"
-
-
-def initialize(connection):
-    nested = connection.in_transaction
-    if nested:
-        connection.execute('SAVEPOINT scheduling_initialize')
-    else:
-        connection.execute('BEGIN IMMEDIATE')
-    try:
-        present = {row[1] for row in connection.execute('PRAGMA table_info(runtime_settings)')}
-        for name, definition in COLUMNS.items():
-            if name not in present:
-                connection.execute(f'ALTER TABLE runtime_settings ADD COLUMN {name} {definition}')
-        new_auth_pause = not connection.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='provider_auth_pause'"
-        ).fetchone()
-        connection.execute(
-            'CREATE TABLE IF NOT EXISTS provider_auth_pause (id INTEGER PRIMARY KEY CHECK(id=1), reason TEXT NOT NULL)'
-        )
-        if new_auth_pause and connection.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='provider_pause'"
-        ).fetchone():
-            connection.execute(
-                "INSERT OR IGNORE INTO provider_auth_pause(id,reason) "
-                "SELECT id,reason FROM provider_pause "
-                "WHERE reason LIKE 'Provider HTTP 401%' OR reason LIKE 'Provider HTTP 403%'"
-            )
-        connection.execute('CREATE TABLE IF NOT EXISTS process_now (job_id INTEGER PRIMARY KEY REFERENCES jobs(id))')
-        connection.execute(
-            'CREATE TABLE IF NOT EXISTS analysis_admissions '
-            '(id INTEGER PRIMARY KEY, job_id INTEGER NOT NULL REFERENCES jobs(id), admitted_at TEXT NOT NULL)'
-        )
-        if 'claim_token' not in {row[1] for row in connection.execute('PRAGMA table_info(analysis_admissions)')}:
-            connection.execute('ALTER TABLE analysis_admissions ADD COLUMN claim_token TEXT')
-        connection.execute('CREATE INDEX IF NOT EXISTS admission_time ON analysis_admissions(admitted_at)')
-        connection.execute(
-            'CREATE INDEX IF NOT EXISTS idx_analysis_admissions_claim_token '
-            'ON analysis_admissions(claim_token) WHERE claim_token IS NOT NULL'
-        )
-        connection.execute(
-            'CREATE TABLE IF NOT EXISTS automatic_failures '
-            '(job_id INTEGER PRIMARY KEY REFERENCES jobs(id), failures INTEGER NOT NULL)'
-        )
-        if nested:
-            connection.execute('RELEASE SAVEPOINT scheduling_initialize')
-        else:
-            connection.commit()
-    except Exception:
-        if nested:
-            connection.execute('ROLLBACK TO SAVEPOINT scheduling_initialize')
-            connection.execute('RELEASE SAVEPOINT scheduling_initialize')
-        elif connection.in_transaction:
-            connection.rollback()
-        raise
 
 
 def validate(fields, current):
@@ -251,7 +197,6 @@ class SchedulingSnapshot:
 
 def load_snapshot(connection, now=None):
     """Load shared scheduling state once for batch eligibility checks."""
-    from .runtime import settings
     now = now or datetime.now(timezone.utc)
     now_utc = _to_utc(now)
     now_iso = now.isoformat()
@@ -291,9 +236,24 @@ def load_snapshot(connection, now=None):
     )
 
 
+@dataclass(frozen=True)
+class Eligibility:
+    """Admission result with a stable machine-readable reason code."""
+    eligible: bool
+    reason: str
+    next_at: str | None
+    code: str
+
+    def __iter__(self):
+        # Existing callers may still unpack the original public three-field result.
+        return iter((self.eligible, self.reason, self.next_at))
+
+    def __getitem__(self, index):
+        return (self.eligible, self.reason, self.next_at)[index]
+
+
 def eligibility(connection, job_id, now=None, *, snapshot=None, job_row=None, resolved=None):
     """Return the same admission decision used by the worker and private views."""
-    from . import source_links
     if snapshot is None:
         snapshot = load_snapshot(connection, now)
     now = snapshot.now
@@ -306,17 +266,17 @@ def eligibility(connection, job_id, now=None, *, snapshot=None, job_row=None, re
             (job_id,),
         ).fetchone()
     if not job_row:
-        return False, 'Work not found', None
+        return Eligibility(False, 'Work not found', None, 'missing')
     item_id, status, retry, lease, attempts, error = job_row
     if status == 'proposed':
-        return False, 'Completed', None
+        return Eligibility(False, 'Completed', None, 'completed')
     if status == 'resolved' or (source_links.is_resolved(connection, item_id) if resolved is None else resolved):
-        return False, 'Linked to direct source; no further work on this capture', None
+        return Eligibility(False, 'Linked to direct source; no further work on this capture', None, 'resolved')
     if status == 'running' and lease and _parse_utc(lease) > now_utc:
-        return False, 'Running; an active call may finish after pause', lease
+        return Eligibility(False, 'Running; an active call may finish after pause', lease, 'running')
     if not policy['analysis_enabled']:
         reason = 'Background analysis paused in Settings; enable analysis to resume'
-        return False, ('Worker has not claimed this job; ' + reason if not attempts else reason), None
+        return Eligibility(False, ('Worker has not claimed this job; ' + reason if not attempts else reason), None, 'paused')
     pause = snapshot.provider_pause
     selected = job_id in snapshot.process_now_ids
     cap_reset = snapshot.cap_reset
@@ -342,32 +302,31 @@ def eligibility(connection, job_id, now=None, *, snapshot=None, job_row=None, re
         return instant.isoformat()
 
     if snapshot.auth_pause:
-        return False, snapshot.auth_pause + ' Owner action required for the entire backlog; reconnect or resolve eligibility, then Retry job.', None
+        return Eligibility(False, snapshot.auth_pause + ' Owner action required for the entire backlog; reconnect or resolve eligibility, then Retry job.', None, 'authentication')
     if status == 'needs_owner_action':
-        from .activity import redact_text
         diagnostic = redact_text(error) if error else 'Resolve the reported source/provider problem.'
-        return False, 'Owner action required: ' + diagnostic + ' Then Retry job; any observed provider reset still applies.', None
+        return Eligibility(False, 'Owner action required: ' + diagnostic + ' Then Retry job; any observed provider reset still applies.', None, 'owner_action')
     if pause:
-        return False, 'Provider pause: ' + pause[0], next_eligible(pause[1])
+        return Eligibility(False, 'Provider pause: ' + pause[0], next_eligible(pause[1]), 'provider_pause')
     if retry and _parse_utc(retry) > now_utc:
-        return False, 'Retry backoff; capacity unknown unless reported by provider', next_eligible(retry)
+        return Eligibility(False, 'Retry backoff; capacity unknown unless reported by provider', next_eligible(retry), 'retry')
     if snapshot.active_lease:
-        return False, 'Another job has an active lease; sequential processing', next_eligible(_parse_utc(snapshot.active_lease))
+        return Eligibility(False, 'Another job has an active lease; sequential processing', next_eligible(_parse_utc(snapshot.active_lease)), 'lease')
     if cap_reset:
-        return False, 'Workload cap reached (analysis admissions per rolling 24 hours)', next_eligible(cap_reset)
+        return Eligibility(False, 'Workload cap reached (analysis admissions per rolling 24 hours)', next_eligible(cap_reset), 'cap')
     if not selected and not snapshot.allowed_now:
-        return False, 'Scheduled wait (' + policy['hours_start'] + '–' + policy['hours_end'] + ' ' + policy['timezone'] + ')', next_eligible(now)
-    return True, ('Process now requested; hours bypassed once' if selected else 'Eligible for analysis') + '; provider capacity unknown', now.isoformat()
-
+        return Eligibility(False, 'Scheduled wait (' + policy['hours_start'] + '–' + policy['hours_end'] + ' ' + policy['timezone'] + ')', next_eligible(now), 'hours')
+    return Eligibility(True, ('Process now requested; hours bypassed once' if selected else 'Eligible for analysis') + '; provider capacity unknown', now.isoformat(), 'eligible')
 
 def description(connection, job_id, now=None, *, snapshot=None):
     if snapshot is None:
         snapshot = load_snapshot(connection, now)
-    _, reason, next_at = eligibility(connection, job_id, snapshot.now, snapshot=snapshot)
-    if reason == 'Completed':
+    decision = eligibility(connection, job_id, snapshot.now, snapshot=snapshot)
+    reason, next_at = decision.reason, decision.next_at
+    if decision.code == 'completed':
         return 'Completed; no further analysis queued'
-    if reason == 'Linked to direct source; no further work on this capture':
+    if decision.code == 'resolved':
         return reason
-    if reason.startswith('Running;'):
+    if decision.code == 'running':
         return reason + ' · Lease until: ' + format_time(next_at, snapshot.policy, tz=snapshot.tz)
     return reason + ' · Next eligible: ' + format_time(next_at, snapshot.policy, tz=snapshot.tz)
