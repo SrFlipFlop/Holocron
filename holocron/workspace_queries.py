@@ -1,12 +1,13 @@
 """Batched source-library metadata and search queries."""
 from collections import defaultdict
 from . import social, source_links
+from .scheduling import JobState
 
-LATEST_EDGES = (
-    'SELECT origin_item_id,target_item_id FROM source_associations sa '
-    f'WHERE relation IN {source_links.RELATIONS_SQL} AND id=(SELECT MAX(id) '
+LATEST_EDGE = (
+    f'sa.relation IN {source_links.RELATIONS_SQL} AND sa.id=(SELECT MAX(id) '
     f'FROM source_associations WHERE origin_item_id=sa.origin_item_id AND relation IN {source_links.RELATIONS_SQL})'
 )
+LATEST_EDGES = 'SELECT origin_item_id,target_item_id FROM source_associations sa WHERE ' + LATEST_EDGE
 ANCESTORS = (
     'WITH RECURSIVE latest_edges AS (' + LATEST_EDGES + '), '
     'ancestors(target,origin) AS (SELECT target_item_id,origin_item_id FROM latest_edges UNION '
@@ -58,7 +59,23 @@ def source_items(connection, *, item_ids=None, limit=None, offset=0):
     if not rows:
         return []
     ids = {row[0] for row in rows}
-    edges = dict(connection.execute(LATEST_EDGES))
+    placeholders = ','.join('?' for _ in ids)
+    # Walk only ancestors and successors of displayed sources. Keep the latest
+    # edge check inside each indexed step rather than hydrating the whole graph.
+    edges = dict(connection.execute(
+        'WITH RECURSIVE ancestors(origin,target) AS ('
+        'SELECT sa.origin_item_id,sa.target_item_id FROM source_associations sa WHERE ' + LATEST_EDGE +
+        f' AND sa.target_item_id IN ({placeholders}) UNION '
+        'SELECT sa.origin_item_id,sa.target_item_id FROM source_associations sa JOIN ancestors a '
+        'ON sa.target_item_id=a.origin WHERE ' + LATEST_EDGE + '), '
+        'successors(origin,target) AS ('
+        'SELECT sa.origin_item_id,sa.target_item_id FROM source_associations sa WHERE ' + LATEST_EDGE +
+        f' AND sa.origin_item_id IN ({placeholders}) UNION '
+        'SELECT sa.origin_item_id,sa.target_item_id FROM source_associations sa JOIN successors s '
+        'ON sa.origin_item_id=s.target WHERE ' + LATEST_EDGE + ') '
+        'SELECT origin,target FROM ancestors UNION SELECT origin,target FROM successors',
+        [*ids, *ids],
+    ))
     reverse = defaultdict(list)
     for origin, target in edges.items():
         reverse[target].append(origin)
@@ -99,7 +116,7 @@ def source_items(connection, *, item_ids=None, limit=None, offset=0):
         )}
     return [dict(
         id=i, title=t, original_url=url, status=status, job=job, job_id=jid, error=error,
-        job_row=(i,job,retry,lease,attempts,error), resolved=status == "resolved" or i in edges,
+        job_row=JobState(item_id=i, status=job, retry_at=retry, lease_until=lease, attempts=attempts, last_error=error), resolved=status == "resolved" or i in edges,
         resolved_target=targets.get(terminals.get(i)),
         needs_selection=bool(contexts.get(i, {}).get('resolution_state') == 'needs_selection' and contexts[i]['candidates']),
         notes=notes[i], linked_notes=[note for origin in origins[i] for note in notes[origin]],

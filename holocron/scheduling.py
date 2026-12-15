@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import re
+from typing import NamedTuple
 from . import source_links
 from .redaction import redact_text
 from .settings_store import settings
@@ -236,6 +237,16 @@ def load_snapshot(connection, now=None):
     )
 
 
+class JobState(NamedTuple):
+    """The durable job fields required to decide analysis admission."""
+    item_id: int
+    status: str
+    retry_at: str | None
+    lease_until: str | None
+    attempts: int
+    last_error: str | None
+
+
 @dataclass(frozen=True)
 class Eligibility:
     """Admission result with a stable machine-readable reason code."""
@@ -267,7 +278,8 @@ def eligibility(connection, job_id, now=None, *, snapshot=None, job_row=None, re
         ).fetchone()
     if not job_row:
         return Eligibility(False, 'Work not found', None, 'missing')
-    item_id, status, retry, lease, attempts, error = job_row
+    state = job_row if isinstance(job_row, JobState) else JobState(*job_row)
+    item_id, status, retry, lease, attempts, error = state
     if status == 'proposed':
         return Eligibility(False, 'Completed', None, 'completed')
     if status == 'resolved' or (source_links.is_resolved(connection, item_id) if resolved is None else resolved):

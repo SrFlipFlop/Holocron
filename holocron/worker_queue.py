@@ -57,7 +57,7 @@ def claim_next(connection, *, started, token, lease_until, acquire_only, app_man
                 candidate[0],
                 started,
                 snapshot=snapshot,
-                job_row=(candidate[1], candidate[4], candidate[5], candidate[6], candidate[7], candidate[8]),
+                job_row=scheduling.JobState(item_id=candidate[1], status=candidate[4], retry_at=candidate[5], lease_until=candidate[6], attempts=candidate[7], last_error=candidate[8]),
                 resolved=False,
             ).eligible
         ),

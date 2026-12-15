@@ -644,7 +644,7 @@ def render(connection, path, *, now=None):
             jid,
             now_dt,
             snapshot=snapshot,
-            job_row=(iid, status, retry, lease, attempts_count, error),
+            job_row=scheduling.JobState(item_id=iid, status=status, retry_at=retry, lease_until=lease, attempts=attempts_count, last_error=error),
             resolved=resolved,
         )
         reason = decision.reason
