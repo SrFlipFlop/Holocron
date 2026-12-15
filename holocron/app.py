@@ -533,6 +533,10 @@ def page(title, body, active=''):
 
 
 class CaptureHandler(BaseHTTPRequestHandler):
+    def setup(self):
+        self.request.settimeout(self.server.request_timeout)
+        super().setup()
+
     def authenticated(self):
         header = self.headers.get("Authorization", "")
         try:
@@ -862,12 +866,14 @@ class CaptureHandler(BaseHTTPRequestHandler):
         self.respond(303, "", {"Location": location})
 
 
-def create_server(host, port, database, password, *, credentials=Path("data/chatgpt-auth.json")):
+def create_server(host, port, database, password, *, credentials=Path("data/chatgpt-auth.json"), request_timeout=30):
     if not password:
         raise ValueError("Set a nonempty owner password.")
     database = Path(database)
     initialize(database)
     server = ThreadingHTTPServer((host, port), CaptureHandler)
+    server.daemon_threads = True
+    server.request_timeout = request_timeout
     server.database = database
     server.password = password
     server.credentials = Path(credentials)

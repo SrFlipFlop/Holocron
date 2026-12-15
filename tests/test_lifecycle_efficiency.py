@@ -34,3 +34,31 @@ class LifecycleEfficiencyTest(unittest.TestCase):
         app.initialize(self.database)
         with app.connect(self.database) as connection:
             self.assertEqual(connection.execute('SELECT COUNT(*) FROM source_items').fetchone()[0], 0)
+
+    def test_idle_supervisor_ticks_do_not_rewrite_unchanged_status(self):
+        with app.connect(self.database) as connection:
+            connection.execute('UPDATE runtime_settings SET analysis_enabled=1, discovery_enabled=1 WHERE id=1')
+        supervisor = runtime.Supervisor(self.database, Path(self.temp.name) / 'auth.json',
+                                        analyzer=lambda *args, **kwargs: 'idle', pollers=[lambda database: 'idle'])
+        self.assertEqual(supervisor.tick_analysis(), 'idle')
+        self.assertEqual(supervisor.tick_discovery(), 'idle')
+        with app.connect(self.database) as observer:
+            before = observer.execute('PRAGMA data_version').fetchone()[0]
+            self.assertEqual(supervisor.tick_analysis(), 'idle')
+            self.assertEqual(supervisor.tick_discovery(), 'idle')
+            self.assertEqual(observer.execute('PRAGMA data_version').fetchone()[0], before)
+
+    def test_idle_http_request_has_a_bounded_lifetime(self):
+        import socket
+        import threading
+        with app.create_server('127.0.0.1', 0, self.database, 'secret', request_timeout=0.05) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with socket.create_connection(server.server_address, timeout=1) as client:
+                    client.sendall(b'GET /inbox HTTP/1.1\r\n')
+                    self.assertEqual(client.recv(1024), b'')
+                self.assertTrue(server.daemon_threads)
+            finally:
+                server.shutdown()
+                thread.join(2)

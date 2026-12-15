@@ -338,9 +338,20 @@ def initialize_social(connection):
             else:
                 connection.execute("RELEASE SAVEPOINT social_commentary_coverage_migration")
 
+HN_SCHEMA = '''
+CREATE TABLE IF NOT EXISTS hn_sources (
+ source_id INTEGER PRIMARY KEY REFERENCES discovery_sources(id), story_limit INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS hn_stories (
+ source_id INTEGER NOT NULL REFERENCES discovery_sources(id), native_id TEXT NOT NULL,
+ story_url TEXT NOT NULL, linked_url TEXT, context TEXT NOT NULL,
+ PRIMARY KEY(source_id,native_id)
+);
+'''
+
 def initialize_connection(connection):
     connection.execute("PRAGMA journal_mode = WAL")
-    connection.executescript(CORE_SCHEMA + REVIEW_SCHEMA + DISCOVERY_SCHEMA + KEV_SCHEMA)
+    connection.executescript(CORE_SCHEMA + REVIEW_SCHEMA + DISCOVERY_SCHEMA + HN_SCHEMA + KEV_SCHEMA)
     initialize_runtime(connection)
     initialize_activity(connection)
     initialize_social(connection)
