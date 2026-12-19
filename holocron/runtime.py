@@ -245,7 +245,7 @@ def render(connection, credentials, supervisor=None, *, error=None):
         '<div class="rt-field">'
         '<label for="rt-depth">Explanation depth for new analyses</label>'
         f'<select id="rt-depth" name="explanation_depth">{depth_options}</select>'
-        '<p class="rt-muted">Modest: 200–300 words and two-sentence takeaways. Fuller (default): 300–500 words and 3–5 takeaways of 2–4 sentences. Deep: 700–1000 words and expanded takeaways. Brief summaries aim for 60–100 words. Soft targets depend on retained source material; thin sources may be shorter. Changes apply to future analyses; existing explanations stay as generated.</p>'
+        '<p class="rt-muted">Modest: 200–300 words and two-sentence takeaways. Fuller (default): 300–500 words and takeaways of 2–4 sentences. Deep: 700–1000 words and expanded takeaways. The source determines how many distinct takeaways are worth keeping. Depth controls how fully each is explained. Brief summaries aim for 60–100 words. Soft targets depend on retained source material; thin sources may be shorter. Changes apply to future analyses; existing explanations stay as generated.</p>'
         '</div><div class="rt-field">'
         '<label for="rt-hosts">Approved publisher hosts (comma-separated public DNS hostnames)</label>'
         f'<input id="rt-hosts" name="allowed_hosts" type="text" maxlength="2048" placeholder="example.com, docs.example.org" value="{html.escape(current["allowed_hosts"], quote=True)}">'

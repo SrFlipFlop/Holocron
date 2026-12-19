@@ -12,7 +12,7 @@ Status: agreed product direction, 2026-12-11. This realignment supersedes the ea
 | Social intake | X/LinkedIn posts usually introduce an underlying article or paper, but occasionally contain the substantive material themselves. Preserve discovery context and distinguish post commentary from the linked source. |
 | Link resolution | Process a clear accessible underlying source automatically; ask when several plausible targets exist. Repeated discovery paths retain provenance without duplicate source analysis. |
 | Access failure | Save the capture, explain the blocker immediately when known, and offer direct-source URL or pasted-text recovery. A stored URL does not imply its content was acquired. |
-| Source output | Readable retained content, brief and detailed summaries, bounded typed takeaways and supporting evidence. Source understanding comes before richer cross-source wiki compilation. |
+| Source output | Readable retained content, brief and detailed summaries, typed takeaways selected for their value without a fixed count and supporting evidence. Source understanding comes before richer cross-source wiki compilation. |
 | Organization | Automatic organization and clearly attributed AI drafts should reduce the owner's workload. Human corrections and personal notes remain distinct and protected. |
 | Wiki and map | Preserve source items and build revisable topic knowledge later. The map and agents navigate the same underlying relationships. |
 | Relationship meaning | Distinguish topic membership, source-supported relationships, and suggested connections/applications; expose explanation, evidence and origin. |

@@ -31,7 +31,7 @@ Processing & usage explains queue state, task history, allowed hours, provider/m
 13. As the owner, I want to know whether retained material is full, truncated, an abstract or an excerpt, so that I can judge the scope of its explanation.
 14. As the owner, I want readable acquired content alongside its original URL and metadata, so that the platform remains useful when inference is waiting.
 15. As the owner, I want brief and detailed summaries, so that I can choose how deeply to explore each source.
-16. As the owner, I want a bounded set of takeaways labeled as claims, interpretations or applications, so that their meaning is clear.
+16. As the owner, I want distinct, worthwhile takeaways labeled as claims, interpretations or applications. The source determines their number without a minimum or maximum. Explanation depth guides the detail of each takeaway.
 17. As the owner, I want supporting passages for generated source claims, so that I can inspect their basis and limitations.
 18. As the owner, I want source explanations available automatically after successful analysis, so that publication review does not become another reading backlog.
 19. As the owner, I want a simple source-library index, basic topic grouping and search over source titles and retained explanations, so that I can recover processed material before a full wiki exists.
