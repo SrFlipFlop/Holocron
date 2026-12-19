@@ -35,6 +35,11 @@ def _credentials_present(credentials):
         return False
 
 
+def credentials_configured(credentials):
+    """Return whether a ChatGPT credentials file exists without reading its contents."""
+    return _credentials_present(credentials)
+
+
 def _checkbox(fields, name):
     value = fields.get(name, "")
     if value not in ("", "yes", "no"):

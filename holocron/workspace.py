@@ -5,7 +5,7 @@ from pathlib import Path
 from functools import lru_cache
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from . import social, scheduling
+from . import explanation_depth, runtime, social, scheduling
 from .redaction import redact_text
 from .pagination import PAGE_SIZE, page_number, navigation
 from .workspace_queries import shell_summary, source_items, matching_source_ids, matching_page_ids
@@ -69,6 +69,30 @@ def _holocron_mark(spinning=False):
     )
 
 
+def _empty_usage():
+    return {
+        'total_attempts': 0,
+        'measured_attempts': 0,
+        'estimated_attempts': 0,
+        'unavailable_attempts': 0,
+        'no_inference_attempts': 0,
+        'partial_measured': 0,
+        'in_qty': None,
+        'in_known': 0,
+        'out_qty': None,
+        'out_known': 0,
+        'tot_qty': None,
+        'tot_known': 0,
+        'est_in': None,
+        'est_in_known': 0,
+        'est_out': None,
+        'est_out_known': 0,
+        'units': [],
+        'est_units': [],
+        'billing_modes': [],
+    }
+
+
 def _empty_shell():
     return {
         'total_items': 0,
@@ -80,16 +104,31 @@ def _empty_shell():
         'sources_count': 0,
         'topics': [],
         'analysis_enabled': False,
+        'discovery_enabled': False,
+        'auto_approve_personal_links': True,
+        'respect_personal_robots': False,
+        'explanation_depth': 'fuller',
+        'model': runtime.DEFAULT_MODEL,
+        'plan_consented_at': None,
+        'personal_approved_hosts': [],
+        'credentials_present': False,
         'workload_cap': None,
         'admitted_24h': 0,
         'has_pause': False,
+        'auth_pause': None,
+        'provider_pause': None,
+        'last_analysis_status': None,
+        'last_analysis_at': None,
+        'last_analysis_error': None,
+        'usage': _empty_usage(),
+        'current_path': '/',
         'status_filter': '',
         'topic_filter': '',
         'search_query': '',
     }
 
 
-def shell_context(connection, path=''):
+def shell_context(connection, path='', *, credentials=None):
     """Build bounded navigation, filter, and engine context for workspace.page."""
     data = shell_summary(connection)
     location = urlsplit(path) if path else urlsplit('/')
@@ -100,6 +139,8 @@ def shell_context(connection, path=''):
     topic_filter = fields.get('topic', [''])[0].strip() if location.path == '/' else ''
     search_query = fields.get('q', [''])[0].strip() if location.path in ('/library', '/search') else ''
     data.update(
+        credentials_present=runtime.credentials_configured(credentials),
+        current_path=path or '/',
         status_filter=status_filter,
         topic_filter=topic_filter,
         search_query=search_query,
@@ -109,6 +150,385 @@ def shell_context(connection, path=''):
 
 def _current_attr(is_active):
     return ' aria-current="page"' if is_active else ''
+
+
+def _engine_status_info(ctx):
+    has_pause = bool(ctx['has_pause'] or ctx.get('auth_pause') or ctx.get('provider_pause'))
+    analysis_enabled = bool(ctx['analysis_enabled'])
+    running = int(ctx['running_count'] or 0)
+    blocked = int(ctx['blocked_count'] or 0)
+    working = int(ctx['working_count'] or 0)
+    waiting = int(ctx['waiting_count'] or 0)
+    if has_pause:
+        info = {
+            'status_label': 'Paused',
+            'sidebar_label': 'Engine paused · alert',
+            'mob_label': 'Alert',
+            'dot_cls': 'paused',
+            'pill_cls': 'blocked',
+            'is_live': False,
+        }
+    elif not analysis_enabled:
+        info = {
+            'status_label': 'Paused',
+            'sidebar_label': 'Engine paused',
+            'mob_label': 'Paused',
+            'dot_cls': 'paused',
+            'pill_cls': 'neutral',
+            'is_live': False,
+        }
+    elif running > 0:
+        info = {
+            'status_label': 'Working',
+            'sidebar_label': 'Engine working',
+            'mob_label': f'{running} working',
+            'dot_cls': 'working',
+            'pill_cls': 'working',
+            'is_live': True,
+        }
+    elif blocked > 0:
+        label = f'{blocked} need 5s fix'
+        info = {
+            'status_label': label,
+            'sidebar_label': label,
+            'mob_label': label,
+            'dot_cls': 'blocked',
+            'pill_cls': 'blocked',
+            'is_live': True,
+        }
+    elif working > 0 or waiting > 0:
+        info = {
+            'status_label': 'Working',
+            'sidebar_label': 'Engine working',
+            'mob_label': 'Working',
+            'dot_cls': 'working',
+            'pill_cls': 'working',
+            'is_live': True,
+        }
+    else:
+        info = {
+            'status_label': 'Running',
+            'sidebar_label': 'Engine running',
+            'mob_label': 'Running',
+            'dot_cls': 'working',
+            'pill_cls': 'ready',
+            'is_live': True,
+        }
+    admitted = int(ctx['admitted_24h'] or 0)
+    cap = ctx['workload_cap']
+    info['admissions_text'] = f'{admitted} / {cap}' if cap else f'{admitted} / uncapped'
+    return info
+
+
+def _engine_return_url(current_path):
+    raw = current_path if isinstance(current_path, str) else '/'
+    if not raw.startswith('/') or raw.startswith('//') or '\\' in raw or '\r' in raw or '\n' in raw:
+        return '/?engine=1'
+    parsed = urlsplit(raw)
+    if parsed.scheme or parsed.netloc:
+        return '/?engine=1'
+    pairs = [(k, v) for k, vals in parse_qs(parsed.query, keep_blank_values=True).items() if k != 'engine' for v in vals]
+    pairs.append(('engine', '1'))
+    return f'{parsed.path or "/"}?{urlencode(pairs)}'
+
+
+def _hidden_settings_inputs(ctx, return_to, *, omit=()):
+    values = {
+        'analysis_enabled': 'yes' if ctx['analysis_enabled'] else 'no',
+        'discovery_enabled': 'yes' if ctx['discovery_enabled'] else 'no',
+        'auto_approve_personal_links': 'yes' if ctx['auto_approve_personal_links'] else 'no',
+        'respect_personal_robots': 'yes' if ctx['respect_personal_robots'] else 'no',
+        'explanation_depth': ctx['explanation_depth'] if ctx['explanation_depth'] in explanation_depth.PROFILES else 'fuller',
+        'personal_policy_submitted': 'yes',
+        'return_to': return_to,
+    }
+    return ''.join(
+        f'<input type="hidden" name="{_esc(key)}" value="{_esc(val)}">'
+        for key, val in values.items()
+        if key not in omit
+    )
+
+
+def _fmt_usage_qty(value, known, total, label, *, prefix=''):
+    if not known or value is None:
+        return f'unknown {label}'
+    text = f'{prefix}{value:,} {label}'
+    if known < total:
+        text += f' ({known}/{total} known)'
+    return text
+
+
+def _attempt_word(count):
+    return '1 attempt' if count == 1 else f'{count} attempts'
+
+
+def _render_engine_drawer(ctx, status_info):
+    return_to = _engine_return_url(ctx.get('current_path', '/'))
+    alerts = ''
+    if ctx.get('auth_pause'):
+        alerts += (
+            f'<div class="eng-alert danger" role="alert"><strong>Provider authentication pause:</strong> '
+            f'{_esc(ctx["auth_pause"])}. Reconnect or resolve eligibility, then retry the job in Queue.</div>'
+        )
+    if ctx.get('provider_pause'):
+        reason, retry_at = ctx['provider_pause']
+        reset_text = retry_at or 'not supplied; owner retry required'
+        alerts += (
+            f'<div class="eng-alert" role="alert"><strong>Provider pause:</strong> '
+            f'{_esc(reason)} · Observed reset (UTC): {_esc(reset_text)}.</div>'
+        )
+    if not ctx['analysis_enabled']:
+        alerts += (
+            '<div class="eng-notice"><strong>Background analysis is paused.</strong> '
+            'Links and notes are saved. Queued background work will resume when analysis is enabled. '
+            'An active analysis may finish.</div>'
+        )
+
+    blocked = int(ctx['blocked_count'] or 0)
+    ready = int(ctx['ready_count'] or 0)
+    working = int(ctx['working_count'] or 0)
+    waiting = int(ctx['waiting_count'] or 0)
+    running = int(ctx['running_count'] or 0)
+
+    # Background analysis control
+    if ctx['analysis_enabled']:
+        analysis_control = (
+            '<form class="eng-inline-form" method="post" action="/settings" data-form="analysis">'
+            + _hidden_settings_inputs(ctx, return_to, omit=('analysis_enabled',))
+            + '<input type="hidden" name="analysis_enabled" value="no">'
+            '<button class="switch ok" type="submit" aria-label="Pause background analysis">Running</button>'
+            '</form>'
+        )
+        analysis_extra = ''
+    elif ctx['credentials_present']:
+        analysis_control = '<span class="pill neutral">Paused</span>'
+        analysis_extra = (
+            '<form class="eng-consent-form" method="post" action="/settings" data-form="analysis">'
+            + _hidden_settings_inputs(ctx, return_to, omit=('analysis_enabled',))
+            + '<input type="hidden" name="analysis_enabled" value="yes">'
+            '<label class="eng-consent">'
+            '<input type="checkbox" name="plan_consent" value="yes" required>'
+            '<span>I authorize sending retained public source text to the selected ChatGPT model. '
+            'Private notes stay local.</span>'
+            '</label>'
+            '<button class="btn primary sm" type="submit">Resume analysis</button>'
+            '</form>'
+        )
+    else:
+        analysis_control = '<span class="pill neutral">Setup needed</span>'
+        analysis_extra = (
+            '<p class="muted eng-help">Connect ChatGPT first with '
+            '<code>python3 -m holocron.chatgpt_auth sign-in</code>, then return here or '
+            '<a href="/settings">open Settings</a> to enable analysis.</p>'
+        )
+
+    # Personal-capture policy controls (#38)
+    auto_on = bool(ctx['auto_approve_personal_links'])
+    auto_form = (
+        '<form class="eng-inline-form" method="post" action="/settings" data-form="auto-approve">'
+        + _hidden_settings_inputs(ctx, return_to, omit=('auto_approve_personal_links',))
+        + f'<input type="hidden" name="auto_approve_personal_links" value="{"no" if auto_on else "yes"}">'
+        f'<button class="switch{" on" if auto_on else ""}" type="submit">'
+        f'{"On" if auto_on else "Off"}</button></form>'
+    )
+    robots_on = bool(ctx['respect_personal_robots'])
+    robots_form = (
+        '<form class="eng-inline-form" method="post" action="/settings" data-form="robots">'
+        + _hidden_settings_inputs(ctx, return_to, omit=('respect_personal_robots',))
+        + f'<input type="hidden" name="respect_personal_robots" value="{"no" if robots_on else "yes"}">'
+        f'<button class="switch{" on" if robots_on else ""}" type="submit">'
+        f'{"Strict" if robots_on else "Off"}</button></form>'
+    )
+
+    # Explanation depth selector
+    depth_val = ctx['explanation_depth'] if ctx['explanation_depth'] in explanation_depth.PROFILES else 'fuller'
+    depth_options = ''.join(
+        f'<option value="{_esc(key)}"{" selected" if key == depth_val else ""}>{_esc(label)}</option>'
+        for key, (label, _) in explanation_depth.PROFILES.items()
+    )
+    depth_form = (
+        '<form class="eng-depth-form" method="post" action="/settings" data-form="depth">'
+        + _hidden_settings_inputs(ctx, return_to, omit=('explanation_depth',))
+        + '<label class="visually-hidden" for="engine-depth">Explanation depth</label>'
+        f'<select class="eng-select" id="engine-depth" name="explanation_depth">{depth_options}</select>'
+        '<button class="btn sm" type="submit">Save</button></form>'
+    )
+
+    # Approved personal hosts list & strict POST /hosts/revoke (host only)
+    personal_hosts = ctx.get('personal_approved_hosts') or []
+    if personal_hosts:
+        host_items = ''.join(
+            '<li class="eng-host-item">'
+            '<div class="eng-host-meta">'
+            f'<strong>{_esc(entry["host"])}</strong>'
+            f'<span class="muted">Approved {_esc(entry["approved_at"])}'
+            + (f' · {_esc(entry["reason"])}' if entry.get('reason') else '')
+            + '</span></div>'
+            '<form class="eng-inline-form" method="post" action="/hosts/revoke">'
+            f'<input type="hidden" name="host" value="{_esc(entry["host"])}">'
+            '<button class="btn ghost sm" type="submit">Revoke</button></form></li>'
+            for entry in personal_hosts
+        )
+        hosts_html = f'<ul class="eng-host-list">{host_items}</ul>'
+    else:
+        hosts_html = '<p class="muted eng-empty">No individual personal-capture hosts approved yet.</p>'
+
+    # Honest usage & provider summary
+    usage = {**_empty_usage(), **(ctx.get('usage') or {})}
+    if usage['measured_attempts']:
+        m = usage['measured_attempts']
+        unit = ', '.join(usage['units']) or 'tokens'
+        measured_text = (
+            f'{_fmt_usage_qty(usage["in_qty"], usage["in_known"], m, "in")} / '
+            f'{_fmt_usage_qty(usage["out_qty"], usage["out_known"], m, "out")} / '
+            f'{_fmt_usage_qty(usage["tot_qty"], usage["tot_known"], m, f"total {unit}")} '
+            f'({_attempt_word(m)})'
+        )
+    else:
+        measured_text = 'None yet'
+    if usage['estimated_attempts']:
+        e = usage['estimated_attempts']
+        est_unit = ', '.join(usage['est_units']) or 'est. tokens'
+        estimated_text = (
+            f'{_fmt_usage_qty(usage["est_in"], usage["est_in_known"], e, "in", prefix="~")} / '
+            f'{_fmt_usage_qty(usage["est_out"], usage["est_out_known"], e, "out", prefix="~")} '
+            f'{est_unit} ({_attempt_word(e)})'
+        )
+    else:
+        estimated_text = 'None'
+    if usage['unavailable_attempts']:
+        unavailable_text = _attempt_word(usage['unavailable_attempts'])
+        if usage['partial_measured']:
+            unavailable_text += f' (+{usage["partial_measured"]} partial measured)'
+    elif usage['partial_measured']:
+        unavailable_text = f'{usage["partial_measured"]} partial measured'
+    else:
+        unavailable_text = 'None'
+
+    cred_label = 'Connected' if ctx['credentials_present'] else 'Not configured'
+    last_err_html = ''
+    if ctx.get('last_analysis_error'):
+        last_err_html = (
+            f'<p class="eng-alert" role="alert"><strong>Last analysis issue:</strong> '
+            f'{_esc(ctx["last_analysis_error"])}</p>'
+        )
+
+    no_inf_row = ''
+    if usage['no_inference_attempts']:
+        no_inf_row = (
+            '<div class="eng-usage-row"><dt>Local steps (no inference)</dt>'
+            f'<dd>{_esc(_attempt_word(usage["no_inference_attempts"]))}</dd></div>'
+        )
+
+    return (
+        '<div class="overlay right engine-drawer-overlay" id="engine-drawer" hidden '
+        'role="dialog" aria-modal="true" aria-labelledby="engine-drawer-title">'
+        '<aside class="sheet-panel engine-sheet">'
+        '<div class="sheet-head">'
+        '<div><div class="sheet-eyebrow">Engine &amp; Settings</div>'
+        '<h2 id="engine-drawer-title">Background Engine</h2></div>'
+        '<div class="sheet-head-actions">'
+        f'<span class="pill {status_info["pill_cls"]}">'
+        f'<span class="dot {status_info["dot_cls"]}" aria-hidden="true"></span>'
+        f'{_esc(status_info["status_label"])}</span>'
+        '<button type="button" class="btn ghost sm" data-close-engine aria-label="Close engine drawer">✕ Close</button>'
+        '</div></div>'
+        f'{alerts}'
+        '<div class="stat-row" aria-label="Queue summary">'
+        f'<a class="stat-tile" href="/?status=ready"><small>Ready</small><strong>{ready}</strong></a>'
+        f'<a class="stat-tile" href="/?status=working"><small>Working</small>'
+        f'<strong class="stat-kyber">{working}</strong></a>'
+        f'<a class="stat-tile" href="/?status=blocked"><small>Needs 5s fix</small>'
+        f'<strong class="{"stat-gold" if blocked else ""}">{blocked}</strong></a>'
+        '</div>'
+        f'<p class="eng-admissions muted">Daily admissions (24h): '
+        f'<strong>{_esc(status_info["admissions_text"])}</strong> · '
+        f'{waiting} waiting · {running} running</p>'
+        '<section class="eng-section" aria-label="Quick controls">'
+        '<div class="set-row-wrap">'
+        '<div class="set-row">'
+        '<div><strong>Background analysis</strong>'
+        '<p>Processes queued sources one at a time. Source capture continues even when paused.</p></div>'
+        f'{analysis_control}</div>'
+        f'{analysis_extra}'
+        '</div>'
+        '<div class="set-row">'
+        '<div><strong>Explanation depth</strong>'
+        '<p>Summary &amp; takeaway detail for future analyses.</p></div>'
+        f'{depth_form}</div>'
+        '<div class="set-row">'
+        '<div><strong>Auto-approve personal links</strong>'
+        '<p>Ordinary public HTTPS hosts on port 443 fetch per request without allowlisting.</p></div>'
+        f'{auto_form}</div>'
+        '<div class="set-row">'
+        '<div><strong>Respect robots.txt (personal)</strong>'
+        '<p>Off skips robots checks for personal captures. Strict enforces checks at every hop.</p></div>'
+        f'{robots_form}</div>'
+        '<p class="muted eng-policy-note">Changes apply on the next worker claim and never replay blocked jobs. '
+        'Scheduled discovery always requires approved hosts and strict robots checks.</p>'
+        '</section>'
+        '<section class="eng-section" aria-label="Approved personal hosts">'
+        '<h3>Approved personal hosts</h3>'
+        f'{hosts_html}'
+        '</section>'
+        '<section class="eng-section eng-usage-card" aria-label="Usage and provider summary">'
+        '<h3>Usage &amp; provider summary</h3>'
+        f'{last_err_html}'
+        '<dl class="eng-usage-list">'
+        f'<div class="eng-usage-row"><dt>Model</dt><dd>{_esc(ctx["model"])}</dd></div>'
+        f'<div class="eng-usage-row"><dt>ChatGPT credentials</dt><dd>{_esc(cred_label)}</dd></div>'
+        f'<div class="eng-usage-row"><dt>Daily admissions (24h)</dt>'
+        f'<dd>{_esc(status_info["admissions_text"])} (workload cap, not provider allowance)</dd></div>'
+        f'<div class="eng-usage-row"><dt>Measured (provider-reported)</dt><dd>{_esc(measured_text)}</dd></div>'
+        f'<div class="eng-usage-row"><dt>Local estimate (unmeasured)</dt><dd>{_esc(estimated_text)}</dd></div>'
+        f'<div class="eng-usage-row"><dt>Unavailable / unknown</dt><dd>{_esc(unavailable_text)}</dd></div>'
+        f'{no_inf_row}'
+        '</dl>'
+        '<p class="muted eng-policy-note">Private notes stay on this device and are never sent to the model.</p>'
+        '<div class="eng-links">'
+        '<a class="btn sm" href="/processing">Processing &amp; usage →</a>'
+        '<a class="btn ghost sm" href="/settings">Full Settings →</a>'
+        '</div>'
+        '</section>'
+        '</aside></div>'
+    )
+
+
+def _render_first_run_setup(credentials_present, model):
+    step1_cls = 'setup-step done' if credentials_present else 'setup-step'
+    step1_badge = '<span class="pill ready">Connected</span>' if credentials_present else '<span class="pill neutral">Step 1</span>'
+    step1_body = (
+        '<p class="muted">ChatGPT credential file detected. You are ready to enable background processing.</p>'
+        if credentials_present
+        else (
+            '<p class="muted">Sign in once locally to connect your ChatGPT plan (no API key required):</p>'
+            '<code class="setup-code">python3 -m holocron.chatgpt_auth sign-in</code>'
+            '<code class="setup-code">python3 -m holocron.chatgpt_auth models</code>'
+        )
+    )
+    return (
+        '<section class="setup-card" id="first-run-setup-card" aria-label="First-run setup">'
+        '<div class="setup-head">'
+        '<div><p class="eyebrow">FIRST-RUN SETUP</p>'
+        '<h2>Connect analysis in two calm steps</h2>'
+        '<p class="muted">You can drop links and save private notes right now — they stay safely in your archive while setup waits.</p></div>'
+        '<button type="button" class="btn ghost sm" data-dismiss-setup>Dismiss</button>'
+        '</div>'
+        '<div class="setup-steps">'
+        f'<article class="{step1_cls}">'
+        f'<div class="setup-step-top"><span class="setup-num">1</span><strong>Connect ChatGPT</strong>{step1_badge}</div>'
+        f'{step1_body}'
+        '</article>'
+        '<article class="setup-step">'
+        '<div class="setup-step-top"><span class="setup-num">2</span><strong>Enable background processing</strong><span class="pill neutral">Step 2</span></div>'
+        f'<p class="muted">Review your consent and turn on background analysis (default model: <code>{_esc(model)}</code>). You can pause anytime.</p>'
+        '<div class="setup-actions">'
+        '<a class="btn primary sm" href="/settings" data-open-engine aria-controls="engine-drawer" aria-expanded="false">Open Engine drawer</a>'
+        '<a class="btn ghost sm" href="/settings">Open Settings</a>'
+        '</div>'
+        '</article>'
+        '</div></section>'
+    )
 
 
 def page(title, body, active='', *, shell=None, include_script=True):
@@ -131,17 +551,13 @@ def page(title, body, active='', *, shell=None, include_script=True):
     css = _stylesheet()
 
     # Engine live state
-    is_live = bool(ctx['analysis_enabled'] and not ctx['has_pause'])
-    dot_cls = 'working' if is_live else 'paused'
-    engine_label = 'Engine running' if is_live else ('Engine paused · alert' if ctx['has_pause'] else 'Engine paused')
-    if is_live:
-        mob_status = f"{ctx['running_count']} working" if ctx['running_count'] else (
-            f"{ctx['waiting_count']} queued" if ctx['waiting_count'] else 'Live'
-        )
-    else:
-        mob_status = 'Alert' if ctx['has_pause'] else 'Paused'
+    status_info = _engine_status_info(ctx)
+    is_live = status_info['is_live']
+    dot_cls = status_info['dot_cls']
+    engine_label = status_info['sidebar_label']
+    mob_status = status_info['mob_label']
     if ctx['workload_cap']:
-        usage_line = f"{ctx['admitted_24h']}/{ctx['workload_cap']} today"
+        usage_line = f"{ctx['admitted_24h']} / {ctx['workload_cap']} today"
     elif ctx['admitted_24h']:
         usage_line = f"{ctx['admitted_24h']} today"
     elif ctx['waiting_count']:
@@ -201,12 +617,13 @@ def page(title, body, active='', *, shell=None, include_script=True):
         '<div class="side-group">Topics</div>'
         f'<div class="side-topics">{topics_html}</div>'
         '</nav>'
-        f'<a class="engine-card{" active" if eng_active else ""}" href="/backlog"{_current_attr(eng_active)} '
-        f'title="Engine &amp; Settings ({_esc(usage_line)})">'
+        f'<a class="engine-card{" active" if eng_active else ""}" id="sidebar-engine-trigger" '
+        f'href="/backlog"{_current_attr(eng_active)} data-open-engine aria-controls="engine-drawer" aria-expanded="false" '
+        f'title="Engine &amp; Settings ({_esc(status_info["admissions_text"])})">'
         f'<span class="engine-rail-icon">{_ICONS["engine"]}<span class="dot {dot_cls}" aria-hidden="true"></span></span>'
         f'<span class="engine-text"><span class="engine-title"><span class="dot {dot_cls}" aria-hidden="true"></span>'
         f'{_esc(engine_label)}</span>'
-        f'<span class="muted engine-sub">{_esc(usage_line)} · Queue &amp; activity →</span></span></a>'
+        f'<span class="muted engine-sub">{_esc(usage_line)} · Queue &amp; settings →</span></span></a>'
         '</aside>'
     )
 
@@ -214,7 +631,8 @@ def page(title, body, active='', *, shell=None, include_script=True):
         '<header class="mob-header mobile-only">'
         f'<div class="mob-header-left">{_holocron_mark(is_live and bool(ctx["running_count"]))}'
         f'<strong class="mob-header-title">{_esc(title)}</strong></div>'
-        f'<a class="btn sm mob-status-pill" href="/backlog">'
+        f'<a class="btn sm mob-status-pill" id="mob-engine-pill" href="/backlog" '
+        'data-open-engine aria-controls="engine-drawer" aria-expanded="false">'
         f'<span class="dot {dot_cls}" aria-hidden="true"></span><span>{_esc(mob_status)}</span></a>'
         '</header>'
     )
@@ -248,7 +666,8 @@ def page(title, body, active='', *, shell=None, include_script=True):
         f'{_ICONS["library"]}<span>Library</span></a>'
         f'<a class="{"active" if src_active else ""}" href="/sources"{_current_attr(src_active)}>'
         f'{_ICONS["sources"]}<span>Sources</span></a>'
-        f'<a class="{"active" if eng_active else ""}" href="/backlog"{_current_attr(eng_active)}>'
+        f'<a class="{"active" if eng_active else ""}" id="mob-engine-tab" href="/backlog"{_current_attr(eng_active)} '
+        'data-open-engine aria-controls="engine-drawer" aria-expanded="false">'
         f'{_ICONS["engine"]}<span>Engine</span></a>'
         '</nav>'
     )
@@ -275,6 +694,7 @@ def page(title, body, active='', *, shell=None, include_script=True):
         '</div></form></div></div>'
     )
 
+    engine_drawer = _render_engine_drawer(ctx, status_info) if include_script else ''
     script_tag = '<script src="/assets/workspace-shell.js" defer></script>' if include_script else ''
     return (
         f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
@@ -284,7 +704,7 @@ def page(title, body, active='', *, shell=None, include_script=True):
         f'<div class="app-layout" id="app-layout">{sidebar}'
         f'<div class="main-area">{mob_header}{drop_header}'
         f'<main id="content" class="content-pad">{body}</main></div></div>'
-        f'{mob_nav}{capture_sheet}{script_tag}</body></html>'
+        f'{mob_nav}{capture_sheet}{engine_drawer}{script_tag}</body></html>'
     )
 
 
@@ -536,7 +956,7 @@ def _topic(connection, name, proposals, pages, items):
     return name, body
 
 
-def render(connection, path):
+def render(connection, path, *, credentials=None):
     """Return (title, body) for workspace routes; other readers return None."""
     location = urlsplit(path)
     if location.path not in ('/', '/inbox', '/topics', '/library', '/search'):
@@ -635,13 +1055,17 @@ def render(connection, path):
             '<a href="/review">Review</a> · <a href="/settings">Settings</a></p>'
             '</div>'
         )
-        if not snapshot.policy['analysis_enabled']:
-            body += (
-                '<p class="warning"><strong>Background analysis is paused.</strong> '
-                'Links and notes are saved. Queued background work will resume when analysis is enabled. '
-                'An active analysis may finish. '
-                '<a href="/settings">Enable analysis in Settings</a>.</p>'
+        credentials_present = runtime.credentials_configured(credentials)
+        show_first_run = (
+            not status_filter
+            and not topic_filter
+            and (
+                not credentials_present
+                or (not snapshot.policy['analysis_enabled'] and not snapshot.policy['plan_consented_at'])
             )
+        )
+        if show_first_run:
+            body += _render_first_run_setup(credentials_present, snapshot.policy['model'])
         body += '<h2>Source items</h2>' + _source_list(items) + pager
         if not status_filter and not topic_filter and (proposals or pages):
             body += (
