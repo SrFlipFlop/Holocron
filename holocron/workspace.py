@@ -120,7 +120,7 @@ def _empty_shell():
         'discovery_enabled': False,
         'auto_approve_personal_links': True,
         'respect_personal_robots': False,
-        'explanation_depth': 'fuller',
+        'explanation_depth': explanation_depth.DEFAULT,
         'model': runtime.DEFAULT_MODEL,
         'plan_consented_at': None,
         'personal_approved_hosts': [],
@@ -398,10 +398,10 @@ def _render_engine_drawer(ctx, status_info):
     )
 
     # Explanation depth selector
-    depth_val = ctx['explanation_depth'] if ctx['explanation_depth'] in explanation_depth.PROFILES else 'fuller'
+    depth_val = explanation_depth.normalize(ctx['explanation_depth'])
     depth_options = ''.join(
-        f'<option value="{_esc(key)}"{" selected" if key == depth_val else ""}>{_esc(label)}</option>'
-        for key, (label, _) in explanation_depth.PROFILES.items()
+        f'<option value="{_esc(opt.key)}"{" selected" if opt.key == depth_val else ""}>{_esc(opt.label)}</option>'
+        for opt in explanation_depth.options()
     )
     depth_form = (
         '<form class="eng-depth-form" method="post" action="/settings" data-form="depth">'
