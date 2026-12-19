@@ -62,7 +62,11 @@ class ReviewFlowTest(unittest.TestCase):
         self.assertEqual(self.request('/proposals/2/review', data={'decision': 'reject'})[0], 200)
         self.stop_server()
         self.start_server()
-        self.assertEqual(self.request('/pages/1')[1], published)
+        import re
+        self.assertEqual(
+            re.sub(r'name="csrf_token" value="[^"]+"', 'name="csrf_token" value="TOKEN"', self.request('/pages/1')[1]),
+            re.sub(r'name="csrf_token" value="[^"]+"', 'name="csrf_token" value="TOKEN"', published),
+        )
         audit = self.request('/proposals/2')[1]
         self.assertIn('Reviewed example: defer', audit)
         self.assertIn('Reviewed example: reject', audit)
@@ -196,7 +200,11 @@ class ReviewFlowTest(unittest.TestCase):
         self.assertNotIn('Worker issue:', item)
         self.assertIn('Status: accept', self.request('/proposals/1')[1])
         self.assertEqual(self.request('/proposals/2')[0], 404)
-        self.assertEqual(self.request('/pages/1')[1], published)
+        import re
+        self.assertEqual(
+            re.sub(r'name="csrf_token" value="[^"]+"', 'name="csrf_token" value="TOKEN"', self.request('/pages/1')[1]),
+            re.sub(r'name="csrf_token" value="[^"]+"', 'name="csrf_token" value="TOKEN"', published),
+        )
         # Legitimate revised source still triggers inference and creates a new proposal.
         self.assertEqual(self.request('/items/1/refresh', data={})[0], 200)
         self.assertEqual(process_next(self.database, lambda _: {

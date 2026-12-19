@@ -1,6 +1,7 @@
 """Batched source-library metadata and search queries."""
 from collections import defaultdict
-from . import recovery, social, source_links
+from datetime import datetime, timedelta, timezone
+from . import recovery, scheduling, social, source_links
 from .scheduling import JobState
 
 LATEST_EDGE = (
@@ -15,6 +16,96 @@ ANCESTORS = (
 )
 TITLE = ('COALESCE((SELECT title FROM source_versions WHERE item_id=i.id ORDER BY id DESC LIMIT 1),'
          '(SELECT title FROM discoveries WHERE item_id=i.id ORDER BY id LIMIT 1),i.original_url)')
+
+_RESOLVED_SQL = (
+    "(i.status = 'resolved' OR EXISTS("
+    "SELECT 1 FROM source_associations sa WHERE sa.origin_item_id = i.id "
+    f"AND sa.relation IN {source_links.RELATIONS_SQL}))"
+)
+_BLOCKED_SQL = (
+    f"(NOT {_RESOLVED_SQL} AND ("
+    "i.status IN ('needs_owner_action','retry_at') "
+    "OR j.status IN ('needs_owner_action','retry_at') "
+    "OR EXISTS(SELECT 1 FROM recovery_drafts rd WHERE rd.item_id = i.id AND rd.active = 1) "
+    "OR EXISTS(SELECT 1 FROM social_post_contexts spc WHERE spc.item_id = i.id AND spc.resolution_state = 'needs_selection')"
+    "))"
+)
+_READY_SQL = (
+    f"(NOT {_RESOLVED_SQL} AND NOT {_BLOCKED_SQL} AND ("
+    "i.status = 'proposed' OR j.status = 'proposed'"
+    "))"
+)
+_WORKING_SQL = (
+    f"(NOT {_RESOLVED_SQL} AND NOT {_BLOCKED_SQL} AND NOT {_READY_SQL} AND ("
+    "i.status IN ('captured','preparing','waiting_for_inference','analyzing') "
+    "OR j.status IN ('waiting','preparing','running')"
+    "))"
+)
+_STATUS_SQL = {
+    'blocked': _BLOCKED_SQL,
+    'ready': _READY_SQL,
+    'working': _WORKING_SQL,
+}
+_EFFECTIVE_TOPIC_SQL = (
+    "COALESCE((SELECT topic FROM review_decisions WHERE proposal_id = p.id ORDER BY id DESC LIMIT 1), p.topic)"
+)
+_TOPIC_ITEMS_SQL = (
+    f"SELECT {_EFFECTIVE_TOPIC_SQL} AS topic, v.item_id "
+    "FROM proposals p JOIN analyses a ON a.id = p.analysis_id "
+    "JOIN source_versions v ON v.id = a.version_id "
+    "UNION "
+    "SELECT kp.topic AS topic, sv.item_id "
+    "FROM knowledge_pages kp "
+    "JOIN page_versions pv ON pv.id = (SELECT id FROM page_versions WHERE page_id = kp.id ORDER BY id DESC LIMIT 1) "
+    "JOIN json_each(pv.citations) c "
+    "JOIN source_versions sv ON sv.id = json_extract(c.value, '$.version')"
+)
+
+
+def shell_summary(connection, *, now=None):
+    """Return bounded aggregate counts, topics, and engine status for the workspace shell."""
+    now_dt = now or datetime.now(timezone.utc)
+    total_items, blocked_count, ready_count, working_count = connection.execute(
+        f"SELECT COUNT(*), "
+        f"COALESCE(SUM(CASE WHEN {_BLOCKED_SQL} THEN 1 ELSE 0 END), 0), "
+        f"COALESCE(SUM(CASE WHEN {_READY_SQL} THEN 1 ELSE 0 END), 0), "
+        f"COALESCE(SUM(CASE WHEN {_WORKING_SQL} THEN 1 ELSE 0 END), 0) "
+        "FROM source_items i LEFT JOIN jobs j ON j.item_id = i.id"
+    ).fetchone()
+    waiting_count, running_count = connection.execute(
+        "SELECT "
+        "COALESCE(SUM(CASE WHEN status = 'waiting' THEN 1 ELSE 0 END), 0), "
+        "COALESCE(SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END), 0) "
+        "FROM jobs"
+    ).fetchone()
+    sources_count = connection.execute("SELECT COUNT(*) FROM discovery_sources").fetchone()[0]
+    topic_rows = connection.execute(
+        f"WITH topic_items(topic, item_id) AS ({_TOPIC_ITEMS_SQL}) "
+        "SELECT topic, COUNT(DISTINCT item_id) FROM topic_items "
+        "WHERE TRIM(topic) <> '' "
+        "GROUP BY topic ORDER BY LOWER(topic), topic LIMIT 20"
+    ).fetchall()
+    snapshot = scheduling.load_snapshot(connection, now_dt)
+    policy = snapshot.policy
+    cutoff = (now_dt - timedelta(hours=24)).isoformat()
+    admitted_24h = connection.execute(
+        "SELECT COUNT(*) FROM analysis_admissions WHERE admitted_at > ?",
+        (cutoff,),
+    ).fetchone()[0]
+    return {
+        "total_items": total_items,
+        "blocked_count": blocked_count,
+        "ready_count": ready_count,
+        "working_count": working_count,
+        "waiting_count": waiting_count,
+        "running_count": running_count,
+        "sources_count": sources_count,
+        "topics": [(topic, count) for topic, count in topic_rows],
+        "analysis_enabled": bool(policy["analysis_enabled"]),
+        "workload_cap": policy["workload_cap"],
+        "admitted_24h": admitted_24h,
+        "has_pause": bool(snapshot.auth_pause or snapshot.provider_pause),
+    }
 
 
 def matching_source_ids(connection, query, *, limit=None, offset=0):
@@ -41,13 +132,21 @@ def matching_source_ids(connection, query, *, limit=None, offset=0):
     )]
 
 
-def source_items(connection, *, item_ids=None, limit=None, offset=0):
-    where, params = '', []
+def source_items(connection, *, item_ids=None, status_filter=None, topic_filter=None, limit=None, offset=0):
+    clauses, params = [], []
     if item_ids is not None:
         if not item_ids:
             return []
-        where = ' WHERE i.id IN (' + ','.join('?' for _ in item_ids) + ')'
+        clauses.append('i.id IN (' + ','.join('?' for _ in item_ids) + ')')
         params.extend(item_ids)
+    if status_filter in _STATUS_SQL:
+        clauses.append(_STATUS_SQL[status_filter])
+    if topic_filter:
+        clauses.append(
+            f'EXISTS(SELECT 1 FROM ({_TOPIC_ITEMS_SQL}) ti WHERE ti.item_id = i.id AND ti.topic = ?)'
+        )
+        params.append(topic_filter)
+    where = (' WHERE ' + ' AND '.join(clauses)) if clauses else ''
     tail = ' ORDER BY i.id DESC'
     if limit is not None:
         tail += ' LIMIT ? OFFSET ?'
