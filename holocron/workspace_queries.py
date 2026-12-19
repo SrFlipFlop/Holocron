@@ -24,27 +24,42 @@ _RESOLVED_SQL = (
     "SELECT 1 FROM source_associations sa WHERE sa.origin_item_id = i.id "
     f"AND sa.relation IN {source_links.RELATIONS_SQL}))"
 )
-_BLOCKED_SQL = (
+# Match recovery.explain_acquisition_failure, using the job index for the
+# latest attempt and retained-source diagnostics for pre-attempt history.
+_FAILED_SQL = (
+    "(i.status IN ('needs_owner_action','retry_at') "
+    "OR COALESCE(j.status IN ('needs_owner_action','retry_at'), 0))"
+)
+ANALYSIS_FAILURE_SQL = (
+    f"(CASE WHEN {_FAILED_SQL} THEN ("
+    "COALESCE((SELECT a.task_type='source_analysis' OR a.stage IN ('inference','authenticate') "
+    "FROM processing_attempts a WHERE a.job_id=j.id ORDER BY a.id DESC LIMIT 1), 0) "
+    "OR (COALESCE(j.last_error,'') GLOB 'Provider HTTP*' "
+    "OR COALESCE(j.last_error,'') GLOB 'Provider pause*' "
+    "OR COALESCE(j.last_error,'') GLOB 'Automatic retry limit*') "
+    "AND EXISTS(SELECT 1 FROM source_versions v WHERE v.item_id=i.id)"
+    ") ELSE 0 END)"
+)
+BLOCKED_SQL = (
     f"(NOT {_RESOLVED_SQL} AND ("
-    "i.status IN ('needs_owner_action','retry_at') "
-    "OR j.status IN ('needs_owner_action','retry_at') "
+    f"({_FAILED_SQL} AND NOT {ANALYSIS_FAILURE_SQL}) "
     "OR EXISTS(SELECT 1 FROM recovery_drafts rd WHERE rd.item_id = i.id AND rd.active = 1) "
     "OR EXISTS(SELECT 1 FROM social_post_contexts spc WHERE spc.item_id = i.id AND spc.resolution_state = 'needs_selection')"
     "))"
 )
 _READY_SQL = (
-    f"(NOT {_RESOLVED_SQL} AND NOT {_BLOCKED_SQL} AND ("
+    f"(NOT {_RESOLVED_SQL} AND NOT {BLOCKED_SQL} AND ("
     "i.status = 'proposed' OR j.status = 'proposed'"
     "))"
 )
 _WORKING_SQL = (
-    f"(NOT {_RESOLVED_SQL} AND NOT {_BLOCKED_SQL} AND NOT {_READY_SQL} AND ("
+    f"(NOT {_RESOLVED_SQL} AND NOT {BLOCKED_SQL} AND NOT {_READY_SQL} AND ("
     "i.status IN ('captured','preparing','waiting_for_inference','analyzing') "
     "OR j.status IN ('waiting','preparing','running')"
     "))"
 )
 _STATUS_SQL = {
-    'blocked': _BLOCKED_SQL,
+    'blocked': BLOCKED_SQL,
     'ready': _READY_SQL,
     'working': _WORKING_SQL,
 }
@@ -122,7 +137,7 @@ def shell_summary(connection, *, now=None):
     now_iso = now_dt.isoformat()
     total_items, blocked_count, ready_count, working_count = connection.execute(
         f"SELECT COUNT(*), "
-        f"COALESCE(SUM(CASE WHEN {_BLOCKED_SQL} THEN 1 ELSE 0 END), 0), "
+        f"COALESCE(SUM(CASE WHEN {BLOCKED_SQL} THEN 1 ELSE 0 END), 0), "
         f"COALESCE(SUM(CASE WHEN {_READY_SQL} THEN 1 ELSE 0 END), 0), "
         f"COALESCE(SUM(CASE WHEN {_WORKING_SQL} THEN 1 ELSE 0 END), 0) "
         "FROM source_items i LEFT JOIN jobs j ON j.item_id = i.id"
@@ -232,6 +247,8 @@ def card_status(item):
     """Classify a source item into one calm display status key and label."""
     if item.get('resolved'):
         return 'resolved', 'Resolved'
+    if item.get('analysis_failure') and not (item.get('has_recovery_draft') or item.get('needs_selection')):
+        return 'analysis', 'Retry scheduled' if item['job'] == 'retry_at' else 'Analysis paused'
     if (
         item['status'] in ('needs_owner_action', 'retry_at')
         or item['job'] in ('needs_owner_action', 'retry_at')
@@ -239,6 +256,8 @@ def card_status(item):
         or item.get('needs_selection')
     ):
         return 'blocked', '5s fix'
+    if item['status'] == 'discovered' and not item['job']:
+        return 'discovered', 'Discovered'
     if item['status'] == 'proposed' or item['job'] == 'proposed':
         return 'ready', 'Ready'
     return 'working', 'Working'
@@ -298,8 +317,18 @@ def plain_blocker(item):
     return "Holocron couldn't read this source automatically — open it to add a direct link or paste text."
 
 
+def analysis_failure_summary(job_status):
+    if job_status == 'retry_at':
+        return 'Analysis will retry automatically when eligible. The source is already retained.'
+    return 'Analysis stopped. Check Processing & usage, then retry the job from the source item.'
+
+
 def working_summary(item):
-    """Return calm human copy describing background processing status."""
+    """Describe processing or the next action for a non-ready source."""
+    if item.get('analysis_failure'):
+        return analysis_failure_summary(item['job'])
+    if item['status'] == 'discovered' and not item['job']:
+        return 'Open the full source item and choose Promote for analysis to start reading it.'
     if item['status'] == 'preparing':
         return 'Acquiring readable source content in the background…'
     if item['status'] == 'analyzing' or item['job'] == 'running':
@@ -342,7 +371,8 @@ def source_items(
         'SELECT i.id,' + TITLE + ',i.original_url,i.status,i.created_at,'
         'j.status,j.last_error,j.id,j.retry_at,j.lease_until,j.attempts,'
         'j.blocked_host,j.blocked_host_reason,'
-        "(j.status='needs_owner_action' AND j.acquisition_scope='personal' AND j.blocked_host_approvable) "
+        "(j.status='needs_owner_action' AND j.acquisition_scope='personal' AND j.blocked_host_approvable), "
+        f'{ANALYSIS_FAILURE_SQL} '
         'FROM source_items i LEFT JOIN jobs j ON j.item_id=i.id' + where + tail, params,
     ).fetchall()
     if not rows:
@@ -499,6 +529,7 @@ def source_items(
         blocked_host,
         blocked_host_reason,
         blocked_host_approvable,
+        analysis_failure,
     ) in rows:
         meta = meta_by_item.get(i, {})
         analysis_id = meta.get('analysis_id')
@@ -511,6 +542,7 @@ def source_items(
             id=i, title=t, original_url=url, status=status, created_at=created_at,
             job=job, job_id=jid, error=error,
             job_row=JobState(item_id=i, status=job, retry_at=retry, lease_until=lease, attempts=attempts, last_error=error),
+            analysis_failure=bool(analysis_failure),
             blocked_host=blocked_host, blocked_host_reason=blocked_host_reason,
             blocked_host_approvable=bool(blocked_host_approvable),
             resolved=status == "resolved" or i in edges,

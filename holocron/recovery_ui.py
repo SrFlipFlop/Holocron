@@ -5,7 +5,7 @@ import html
 from pathlib import Path
 import sqlite3
 
-from . import acquisition_policy, recovery, social, source_links
+from . import acquisition_policy, recovery, social, source_links, workspace_queries
 
 CSS = ''
 _UNSET = object()
@@ -272,23 +272,13 @@ def render_smart_unblock_card(
 
 def render_home_unblock_strip(connection, *, limit=5, offset=0, blocked_count=0, reader_items=()):
     """Render the inline 5-second smart unblock strip at the top of Home using batched queries."""
-    resolved_sql = (
-        "(i.status = 'resolved' OR EXISTS("
-        "SELECT 1 FROM source_associations sa WHERE sa.origin_item_id = i.id "
-        f"AND sa.relation IN {source_links.RELATIONS_SQL}))"
-    )
     rows = connection.execute(
         "SELECT i.id, i.original_url, i.status, "
         "COALESCE((SELECT title FROM source_versions WHERE item_id = i.id ORDER BY id DESC LIMIT 1), "
         "(SELECT title FROM discoveries WHERE item_id = i.id ORDER BY id LIMIT 1), i.original_url), "
         "j.status, j.last_error, j.retry_at "
         "FROM source_items i LEFT JOIN jobs j ON j.item_id = i.id "
-        f"WHERE NOT {resolved_sql} AND ("
-        "i.status IN ('needs_owner_action','retry_at') "
-        "OR j.status IN ('needs_owner_action','retry_at') "
-        "OR EXISTS(SELECT 1 FROM recovery_drafts rd WHERE rd.item_id = i.id AND rd.active = 1) "
-        "OR EXISTS(SELECT 1 FROM social_post_contexts spc WHERE spc.item_id = i.id AND spc.resolution_state = 'needs_selection')"
-        ") ORDER BY i.id DESC LIMIT ? OFFSET ?", (max(50, limit), offset),
+        f"WHERE {workspace_queries.BLOCKED_SQL} ORDER BY i.id DESC LIMIT ? OFFSET ?", (max(50, limit), offset),
     ).fetchall() if limit else []
     # Combine the Home strip and this page's blocked cards before batching.
     # Reader-only forms stay hidden until the sheet borrows their DOM nodes.

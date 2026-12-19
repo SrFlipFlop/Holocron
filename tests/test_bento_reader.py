@@ -7,8 +7,9 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from urllib.error import HTTPError
 
-from holocron import app, recovery, review, workspace, workspace_queries
+from holocron import app, reader_ui, recovery, review, workspace, workspace_queries
 from holocron.worker import process_next
 
 
@@ -226,6 +227,76 @@ class BentoGridRenderTest(unittest.TestCase):
             },
         )
         return item_id
+
+    def test_provider_retry_is_not_a_publisher_block(self):
+        item_id = app.capture(self.database, "https://example.com/provider", "")
+
+        def unavailable(_):
+            raise HTTPError("https://provider.example", 429, "Busy", {"Retry-After": "600"}, None)
+
+        with self.assertRaises(HTTPError):
+            process_next(self.database, fetcher=lambda _: {
+                "publisher": "Publisher", "coverage": "full",
+                "title": "Already retained", "text": "Evidence from the publisher. " * 20,
+            }, analyzer=unavailable)
+        with app.connect(self.database) as conn:
+            self.assertEqual(workspace_queries.shell_summary(conn)["blocked_count"], 0)
+            self.assertNotIn("Already retained", workspace.render(conn, "/?status=blocked")[1])
+            for path in ("/", "/library"):
+                body = workspace.render(conn, path)[1]
+                self.assertIn("Analysis will retry", body)
+                self.assertNotIn("publisher asked", body)
+                self.assertNotIn("data-su-card", body)
+            payload = reader_ui.reader_payload(conn, item_id)
+            self.assertIn("Analysis will retry", payload["working_summary"])
+            self.assertEqual(payload["blocker_summary"], "")
+            self.assertNotIn("data-su-card", reader_ui.render(conn, f"/items/{item_id}")[1])
+
+    def test_publisher_retry_and_analysis_auth_failure_have_distinct_actions(self):
+        publisher = app.capture(self.database, "https://example.com/busy", "")
+
+        def busy(url):
+            raise HTTPError(url, 429, "Busy", {"Retry-After": "600"}, None)
+
+        with self.assertRaises(HTTPError):
+            process_next(self.database, fetcher=busy, analyzer=lambda _: self.fail("unexpected analysis"))
+
+        provider = app.capture(self.database, "https://example.com/auth", "")
+
+        def unauthorized(_):
+            raise HTTPError("https://provider.example", 401, "Unauthorized", {}, None)
+
+        with self.assertRaises(HTTPError):
+            process_next(self.database, fetcher=lambda _: {
+                "publisher": "Publisher", "coverage": "full",
+                "title": "Already retained", "text": "Evidence from the publisher. " * 20,
+            }, analyzer=unauthorized)
+
+        with app.connect(self.database) as conn:
+            self.assertEqual(workspace_queries.shell_summary(conn)["blocked_count"], 1)
+            blocked = workspace.render(conn, "/?status=blocked")[1]
+            self.assertIn(f'data-su-card="{publisher}"', blocked)
+            self.assertNotIn(f'data-item-id="{provider}"', blocked)
+            self.assertIn("publisher asked", reader_ui.reader_payload(conn, publisher)["blocker_summary"])
+            payload = reader_ui.reader_payload(conn, provider)
+            self.assertEqual(payload["status_label"], "Analysis paused")
+            self.assertIn("retry the job", payload["working_summary"])
+            self.assertNotIn("data-su-card", reader_ui.render(conn, f"/items/{provider}")[1])
+
+    def test_unpromoted_discovery_is_not_waiting_for_analysis(self):
+        with app.connect(self.database) as conn:
+            item_id = conn.execute(
+                "INSERT INTO source_items (canonical_url,original_url,status,created_at) "
+                "VALUES ('https://example.com/new','https://example.com/new','discovered','2026-01-01')"
+            ).lastrowid
+            self.assertEqual(workspace_queries.shell_summary(conn)["working_count"], 0)
+            for path in ("/", "/library"):
+                body = workspace.render(conn, path)[1]
+                self.assertIn("Promote for analysis", body)
+                self.assertNotIn("Waiting for analysis", body)
+            payload = reader_ui.reader_payload(conn, item_id)
+            self.assertEqual(payload["status_label"], "Discovered")
+            self.assertIn("Promote for analysis", payload["working_summary"])
 
     def test_home_and_library_render_bento_cards_without_backend_jargon_while_inbox_keeps_list(self):
         ready_id = self._seed_ready(

@@ -842,7 +842,7 @@ def _bento_grid(items):
         if status_key == 'blocked':
             body_text = _plain_blocker(item)
             foot_right = 'Open to unblock →'
-        elif status_key == 'working':
+        elif status_key in ('working', 'analysis', 'discovered'):
             body_text = _working_summary(item)
             foot_right = 'Inspect →'
         elif status_key == 'resolved':
@@ -929,7 +929,7 @@ def _source_list(items):
                          f'<a href="/items/{item["id"]}#select-source">Choose underlying source link</a> · '
                          f'<a href="/items/{item["id"]}#smart-unblock">5s unblock</a> · '
                          f'{guide_link}</p>')
-            elif has_draft or blocked or unsupported_social:
+            elif has_draft or ((blocked or unsupported_social) and not item.get('analysis_failure')):
                 body += (f'<p class="meta">Recovery actions: '
                          f'<a href="/items/{item["id"]}#smart-unblock">5s unblock</a> · '
                          f'{guide_link}</p>')
