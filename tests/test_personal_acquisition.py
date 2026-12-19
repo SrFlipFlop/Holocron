@@ -75,6 +75,71 @@ class PersonalAcquisitionTest(unittest.TestCase):
             self.server.credentials = creds
         return runtime.Supervisor(self.database, creds)
 
+    def test_discovery_promotion_rejects_running_personal_capture(self):
+        url = "https://shared.example/story"
+        self.request("/sources/register", data={
+            "name": "Shared", "url": "https://shared.example/feed",
+            "terms_url": "https://shared.example/terms", "interval": "3600",
+            "keywords": "", "approved": "yes",
+        })
+        rss = f"<rss><channel><item><guid>s1</guid><link>{url}</link><title>Shared</title></item></channel></rss>"
+        self.assertEqual(discovery.poll_next(self.database, fetcher=lambda *_: (200, {}, rss.encode())), "polled")
+        self.request("/capture", data={"url": url})
+        promotions = []
+
+        def read_during_promotion(url, _limit, *, html_only=True):
+            promotions.append(self._raw_post("/items/1/promote", {})[0])
+            return _article_html("Shared", "The active lease still finishes normally. " * 6)
+
+        with patch("holocron.worker._read_public", side_effect=read_during_promotion):
+            self.assertEqual(self._supervisor().tick_analysis(), "disabled")
+        self.assertEqual(promotions, [400])
+        self.assertEqual(self._raw_post("/items/1/promote", {})[0], 303)
+
+    def test_social_resolution_preserves_strictest_target_policy(self):
+        for index, (origin, target, expected) in enumerate((
+            ("discovery", "personal", "discovery"),
+            ("restricted", "personal", "restricted"),
+            ("personal", "discovery", "discovery"),
+            ("discovery", "restricted", "discovery"),
+        )):
+            with self.subTest(origin=origin, target=target):
+                target_url = f"http://publisher.example/{index}"
+                target_id = app.capture(self.database, target_url, "")
+                origin_id = app.capture(self.database, f"https://x.com/author/status/{index}", "")
+                with app.connect(self.database) as connection:
+                    connection.execute(
+                        "UPDATE jobs SET status='needs_owner_action', blocked_host='publisher.example', "
+                        "blocked_host_reason='plain_http', blocked_host_approvable=?, acquisition_scope=? WHERE item_id=?",
+                        (target == "personal", target, target_id),
+                    )
+                    connection.execute("UPDATE jobs SET acquisition_scope=? WHERE item_id=?", (origin, origin_id))
+                source = {"resolution": "resolved_link", "target_url": target_url, "platform": "X"}
+                self.assertEqual(worker.process_next(self.database, fetcher=lambda _: source, acquire_only=True), "resolved")
+                with app.connect(self.database) as connection:
+                    approval = acquisition_policy.blocked_host_summary(connection, target_id)
+                self.assertEqual(approval["scope"], expected)
+                self.assertFalse(approval["approvable"])
+
+    def test_owner_selected_social_link_inherits_discovery_restrictions(self):
+        origin_id = app.capture(self.database, "https://x.com/author/status/42", "")
+        with app.connect(self.database) as connection:
+            connection.execute("UPDATE jobs SET acquisition_scope='discovery' WHERE item_id=?", (origin_id,))
+        url = "https://publisher.example/selected"
+        source = {
+            "resolution": "needs_selection", "platform": "X",
+            "candidates": [{"url": url}, {"url": "https://other.example/alternative"}],
+        }
+        self.assertEqual(worker.process_next(self.database, fetcher=lambda _: source, acquire_only=True), "needs_owner_action")
+        status, headers, _ = self._raw_post(f"/items/{origin_id}/select-source", {"url": url})
+        self.assertEqual(status, 303)
+        with patch("holocron.worker._read_public") as read:
+            self._supervisor().tick_analysis()
+            read.assert_not_called()
+        with app.connect(self.database) as connection:
+            approval = acquisition_policy.blocked_host_summary(connection, int(headers["Location"].split("/")[-1]))
+        self.assertEqual(approval["scope"], "discovery")
+
     def test_fresh_db_auto_approves_https_with_empty_hosts_and_paused_analysis(self):
         with app.connect(self.database) as connection:
             current = runtime.settings(connection)

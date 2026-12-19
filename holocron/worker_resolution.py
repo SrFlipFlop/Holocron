@@ -6,7 +6,7 @@ from .urls import canonical_url
 from .worker_persistence import owns_lease
 
 
-def resolve_source(database, attempt, source, *, url, now, clock, acquisition_scope="personal"):
+def resolve_source(database, attempt, source, *, url, now, clock, acquisition_scope=None):
     """Return a terminal resolution status, or None when source preparation continues."""
     job_id, item_id, attempt_id = attempt.job_id, attempt.item_id, attempt.attempt_id
     resolution = source.get("resolution")

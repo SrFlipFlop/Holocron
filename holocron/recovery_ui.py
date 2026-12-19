@@ -206,7 +206,7 @@ def render_smart_unblock_card(
     summary_text = (failure or {}).get("plain_summary") or "Holocron couldn't read this page automatically."
     script_tag = '<script src="/assets/smart-unblock.js" defer></script>' if include_script else ""
 
-    return (
+    header = (
         f'<section class="inline-unblock" id="{section_id}" data-su-card="{item_id}" aria-label="5-second smart unblock">'
         '<div class="inline-unblock-top">'
         '<div class="su-headline">'
@@ -220,7 +220,17 @@ def render_smart_unblock_card(
         '</div>'
         f'{error_html}'
         f'{_host_approval_html(item_id, host_approval)}'
-        f'<form id="su-form-{item_id}" class="su-form" method="post" action="/items/{item_id}/recover/smart" '
+    )
+    # A guided draft may quote a URL on its first line without linking a new source.
+    if draft and form_values is None and parsed["target_url"] != draft["target_url"].strip():
+        return (
+            header
+            + '<p>Keep the source URL and pasted text separate in guided recovery.</p>'
+            f'<a class="su-guide-link" href="/items/{item_id}/recover">{guide_label}</a></section>'
+        )
+    return (
+        header
+        + f'<form id="su-form-{item_id}" class="su-form" method="post" action="/items/{item_id}/recover/smart" '
         f'data-su-form data-detected-mode="{parsed["kind"]}" '
         f'data-draft-url="/items/{item_id}/recover/draft" data-item-id="{item_id}" '
         f'data-draft-revision="{draft_revision}" data-draft-client-token="{_esc(draft_client_token)}" '

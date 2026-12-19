@@ -367,6 +367,13 @@
       if (sameRevision || newerSameSession) {
         var restoredAny = false;
         var backupSmart = composeSmartInput(backup.fields.target_url, backup.fields.source_text);
+        // Let the guided editor restore separate fields when combining them changes the URL.
+        if (parseSmartInput(backupSmart).target_url !== (backup.fields.target_url || "").trim()) {
+          var guide = form.querySelector(".su-guide-link");
+          guide.textContent = "Continue guided recovery to keep the URL and pasted text separate";
+          form.replaceWith(guide);
+          return null;
+        }
         if (smartInput.value !== backupSmart) {
           smartInput.value = backupSmart;
           restoredAny = true;
