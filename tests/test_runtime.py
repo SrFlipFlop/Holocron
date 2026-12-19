@@ -352,13 +352,17 @@ class SupervisorRuntimeTest(unittest.TestCase):
             analyzer=spy_analyzer,
             pollers=[spy_poller],
         )
-        self.assertEqual(supervisor.tick_analysis(), "disabled")
-        self.assertEqual(supervisor.tick_discovery(), "disabled")
-        supervisor.start()
-        try:
-            threading.Event().wait(0.08)
-        finally:
-            supervisor.stop()
+        with patch(
+            "holocron.worker._read_public",
+            return_value="<html><head><title>Paused</title></head><body><p>" + ("Saved public text. " * 6) + "</p></body></html>",
+        ):
+            self.assertEqual(supervisor.tick_analysis(), "disabled")
+            self.assertEqual(supervisor.tick_discovery(), "disabled")
+            supervisor.start()
+            try:
+                threading.Event().wait(0.08)
+            finally:
+                supervisor.stop()
         self.assertEqual(analysis_calls, [])
         self.assertEqual(discovery_calls, [])
 

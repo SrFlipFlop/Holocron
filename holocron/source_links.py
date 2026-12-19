@@ -99,7 +99,8 @@ def finalize_resolved_origin(connection, origin_item_id, *, now):
     connection.execute(
         "INSERT INTO jobs (item_id, status, created_at) VALUES (?, 'resolved', ?) "
         "ON CONFLICT(item_id) DO UPDATE SET status = 'resolved', lease_until = NULL, claim_token = NULL, "
-        "retry_at = NULL, last_error = NULL, refresh_requested = 0",
+        "retry_at = NULL, last_error = NULL, refresh_requested = 0, "
+        "blocked_host = NULL, blocked_host_reason = NULL, blocked_host_approvable = 0",
         (origin_item_id, now),
     )
     return had_process_now

@@ -16,6 +16,9 @@ _FORM_FIELDS = frozenset({
     "allowed_hosts",
     "analysis_enabled",
     "discovery_enabled",
+    "auto_approve_personal_links",
+    "respect_personal_robots",
+    "personal_policy_submitted",
     "plan_consent",
     "hosts_consent",
 })
@@ -98,6 +101,19 @@ def save(connection, fields, credentials):
         policy = scheduling.validate(fields, current)
         analysis_enabled = _checkbox(fields, "analysis_enabled")
         discovery_enabled = _checkbox(fields, "discovery_enabled")
+        personal_policy_submitted = _checkbox(fields, "personal_policy_submitted")
+        if "auto_approve_personal_links" in fields:
+            auto_approve_personal_links = _checkbox(fields, "auto_approve_personal_links")
+        elif personal_policy_submitted:
+            auto_approve_personal_links = False
+        else:
+            auto_approve_personal_links = bool(current["auto_approve_personal_links"])
+        if "respect_personal_robots" in fields:
+            respect_personal_robots = _checkbox(fields, "respect_personal_robots")
+        elif personal_policy_submitted:
+            respect_personal_robots = False
+        else:
+            respect_personal_robots = bool(current["respect_personal_robots"])
         plan_consent = _checkbox(fields, "plan_consent")
         hosts_consent = _checkbox(fields, "hosts_consent")
         model = _validate_model(fields["model"] if "model" in fields else current["model"])
@@ -120,11 +136,15 @@ def save(connection, fields, credentials):
         hosts_approved_at = now if (allowed_hosts and hosts_consent) else current["hosts_approved_at"]
 
         connection.execute(
-            "UPDATE runtime_settings SET analysis_enabled = ?, discovery_enabled = ?, model = ?, explanation_depth = ?, "
+            "UPDATE runtime_settings SET analysis_enabled = ?, discovery_enabled = ?, "
+            "auto_approve_personal_links = ?, respect_personal_robots = ?, "
+            "model = ?, explanation_depth = ?, "
             "allowed_hosts = ?, plan_consented_at = ?, hosts_approved_at = ?, updated_at = ? WHERE id = 1",
             (
                 int(analysis_enabled),
                 int(discovery_enabled),
+                int(auto_approve_personal_links),
+                int(respect_personal_robots),
                 model,
                 depth,
                 allowed_hosts,
@@ -164,6 +184,26 @@ def render(connection, credentials, supervisor=None, *, error=None):
 
     analysis_checked = " checked" if current["analysis_enabled"] else ""
     discovery_checked = " checked" if current["discovery_enabled"] else ""
+    auto_approve_checked = " checked" if current["auto_approve_personal_links"] else ""
+    respect_robots_checked = " checked" if current["respect_personal_robots"] else ""
+    personal_hosts = current.get("personal_approved_hosts") or []
+    if personal_hosts:
+        personal_host_rows = "".join(
+            '<li>'
+            f'<strong>{html.escape(entry["host"])}</strong> '
+            f'<span class="rt-muted">approved {html.escape(entry["approved_at"])}'
+            + (f' · {html.escape(entry["reason"])}' if entry.get("reason") else "")
+            + '</span> '
+            '<form method="post" action="/hosts/revoke" style="display:inline">'
+            f'<input type="hidden" name="host" value="{html.escape(entry["host"], quote=True)}">'
+            '<button type="submit">Revoke</button>'
+            '</form>'
+            '</li>'
+            for entry in personal_hosts
+        )
+        personal_hosts_body = f"<ul>{personal_host_rows}</ul>"
+    else:
+        personal_hosts_body = '<p class="rt-muted">No individual personal-capture hosts approved yet.</p>'
 
     error_banner = (
         f'<p class="rt-alert" role="alert">{html.escape(str(error))}</p>'
@@ -266,6 +306,16 @@ def render(connection, credentials, supervisor=None, *, error=None):
         f'<input type="checkbox" name="discovery_enabled" value="yes"{discovery_checked}>'
         "<span>Enable independent scheduled discovery for already-approved feed, arXiv, CISA KEV, and Hacker News sources.</span>"
         "</label>"
+        '<input type="hidden" name="personal_policy_submitted" value="yes">'
+        '<label class="rt-check">'
+        f'<input type="checkbox" name="auto_approve_personal_links" value="yes"{auto_approve_checked}>'
+        "<span>Auto-approve personal links (default on). Ordinary public HTTPS DNS hostnames on port 443 are acquired for that request only without pre-listing them. Plain HTTP hosts, public IP literals, internationalized names (including punycode), and uncertain hosts still ask for approval. Scheduled discovery and promoted discoveries always require approved hosts above.</span>"
+        "</label>"
+        '<label class="rt-check">'
+        f'<input type="checkbox" name="respect_personal_robots" value="yes"{respect_robots_checked}>'
+        "<span>Respect robots.txt for personal captures (default off). When off, personal captures skip robots.txt requests and cached decisions. When on, strict robots checks apply at every hop. Neither mode grants copyright or local retention permission. Scheduled discovery always enforces strict robots checks.</span>"
+        "</label>"
+        '<p class="rt-muted">Access and local retention: approving a host lets Holocron fetch public pages and retain extracted text locally. A public response or missing robots.txt does not establish retention rights. Changing policy settings applies to the next worker claim and does not replay blocked jobs.</p>'
         '<label>Timezone (IANA name)<input name="timezone" required value="' + html.escape(current['timezone'], quote=True) + '"></label>'
         '<label>Allowed hours start<input type="time" name="hours_start" required value="' + current['hours_start'] + '"></label>'
         '<label>Allowed hours end<input type="time" name="hours_end" required value="' + current['hours_end'] + '"></label>'
@@ -274,6 +324,11 @@ def render(connection, credentials, supervisor=None, *, error=None):
         '<p>Maximum analysis admissions in any rolling 24 hours, including retries. Blank means uncapped. This is your workload setting, not a provider allowance. Process now bypasses hours only, once on the next admission.</p>'
         '<button type="submit">Save runtime settings</button>'
         "</form>"
+        "</div>"
+        '<div class="rt-card">'
+        "<h2>Approved hosts for personal captures</h2>"
+        '<p class="rt-muted">Exact-host approvals remembered from one-click unblock actions. They apply only to personal captures (never subdomains, sibling hosts, or discovery jobs) and never override URL, port, DNS, private-network, TLS, downgrade, time, or size safety checks.</p>'
+        f"{personal_hosts_body}"
         "</div>"
         "</section>"
     )

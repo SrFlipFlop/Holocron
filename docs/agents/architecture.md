@@ -7,7 +7,8 @@ Use these boundaries when extending the ingestion slice:
   cleanup, and a bounded initialization cache keyed by database path, file identity
   and SQLite schema version. Database replacement or schema changes invalidate
   the cached result. Every connection context commits or rolls back and closes.
-- `urls` and `redaction` own public identity/address policy and diagnostic cleanup.
+- `urls`, `acquisition_policy` and `redaction` own public identity/address policy,
+  deterministic personal-capture host decisions, and diagnostic cleanup.
   They do not import transports, workers, accounting or views.
 - `capture`, `discovery_store`, `source_versions`, `social` and the scheduling and
   usage modules own durable source operations. `settings_store` reads policy

@@ -420,6 +420,7 @@ class BatchCaptureAndRecoveryTest(unittest.TestCase):
                 "hosts_consent": "yes",
                 "analysis_enabled": "yes",
                 "plan_consent": "yes",
+                "auto_approve_personal_links": "no",
             },
         )
 

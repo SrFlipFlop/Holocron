@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import review, discovery, kev, source_links, activity, workspace, reader_ui, runtime, recovery, recovery_ui
+from . import acquisition_policy, review, discovery, kev, source_links, activity, workspace, reader_ui, runtime, recovery, recovery_ui, scheduling
 from .workspace import page
 from .supervisor import Supervisor
 from .db import connect, initialize
@@ -100,12 +100,14 @@ def _apply_owner_retry_or_refresh(
     if retry_at is not None:
         if refresh_requested:
             connection.execute(
-                "UPDATE jobs SET status = 'retry_at', retry_at = ?, refresh_requested = 1 WHERE id = ?",
+                "UPDATE jobs SET status = 'retry_at', retry_at = ?, refresh_requested = 1, "
+                "blocked_host = NULL, blocked_host_reason = NULL, blocked_host_approvable = 0 WHERE id = ?",
                 (retry_at, job_id),
             )
         else:
             connection.execute(
-                "UPDATE jobs SET status = 'retry_at', retry_at = ? WHERE id = ?",
+                "UPDATE jobs SET status = 'retry_at', retry_at = ?, "
+                "blocked_host = NULL, blocked_host_reason = NULL, blocked_host_approvable = 0 WHERE id = ?",
                 (retry_at, job_id),
             )
         connection.execute(
@@ -115,13 +117,15 @@ def _apply_owner_retry_or_refresh(
     else:
         if refresh_requested:
             connection.execute(
-                "UPDATE jobs SET status = 'waiting', retry_at = NULL, last_error = NULL, refresh_requested = 1 WHERE id = ?",
+                "UPDATE jobs SET status = 'waiting', retry_at = NULL, last_error = NULL, refresh_requested = 1, "
+                "blocked_host = NULL, blocked_host_reason = NULL, blocked_host_approvable = 0 WHERE id = ?",
                 (job_id,),
             )
             item_status = "captured"
         else:
             connection.execute(
-                "UPDATE jobs SET status = 'waiting', retry_at = NULL, last_error = NULL WHERE id = ?",
+                "UPDATE jobs SET status = 'waiting', retry_at = NULL, last_error = NULL, "
+                "blocked_host = NULL, blocked_host_reason = NULL, blocked_host_approvable = 0 WHERE id = ?",
                 (job_id,),
             )
             item_status = _waiting_item_status(connection, item_id)
@@ -130,6 +134,109 @@ def _apply_owner_retry_or_refresh(
             (item_status, item_id),
         )
     return retry_at
+
+
+def _maybe_upgrade_restricted_scope(connection, job_id, item_id):
+    """Promote pre-upgrade manual captures to 'personal' on explicit retry/refresh; never widen discovery."""
+    row = connection.execute(
+        "SELECT acquisition_scope FROM jobs WHERE id = ?",
+        (job_id,),
+    ).fetchone()
+    if not row or row[0] != "restricted":
+        return
+    is_discovery = connection.execute(
+        "SELECT 1 FROM discoveries WHERE item_id = ? LIMIT 1",
+        (item_id,),
+    ).fetchone() is not None
+    if is_discovery:
+        return
+    is_manual = connection.execute(
+        f"SELECT 1 FROM captures WHERE item_id = ? AND provenance IN {scheduling.MANUAL_PROVENANCES_SQL} LIMIT 1",
+        (item_id,),
+    ).fetchone() is not None
+    if is_manual:
+        connection.execute(
+            "UPDATE jobs SET acquisition_scope = 'personal' WHERE id = ?",
+            (job_id,),
+        )
+
+
+def approve_personal_host(connection, raw_host, *, job_id=None, reason="", now=None):
+    """Durably approve one exact normalized host for personal captures and resume eligible jobs."""
+    host = acquisition_policy.normalize_personal_host(raw_host)
+    if job_id is not None:
+        job_row = connection.execute(
+            "SELECT acquisition_scope FROM jobs WHERE id = ?",
+            (int(job_id),),
+        ).fetchone()
+        if not job_row:
+            raise ValueError("Job not found.")
+        if job_row[0] != "personal":
+            raise ValueError(
+                "Personal host approval applies only to personal captures, not discovery or pre-upgrade restricted work."
+            )
+    if not isinstance(reason, str):
+        raise ValueError("Host approval reason must be text.")
+    clean_reason = reason.strip()[:200]
+    now_dt = datetime.now(timezone.utc) if now is None else now
+    now_iso = now_dt.isoformat()
+    connection.execute(
+        "INSERT INTO personal_approved_hosts (host, approved_at, reason) VALUES (?, ?, ?) "
+        "ON CONFLICT(host) DO UPDATE SET approved_at = excluded.approved_at, "
+        "reason = CASE WHEN excluded.reason <> '' THEN excluded.reason ELSE personal_approved_hosts.reason END",
+        (host, now_iso, clean_reason),
+    )
+    eligible_rows = connection.execute(
+        "SELECT j.id, j.item_id, j.refresh_requested FROM jobs j "
+        "JOIN source_items i ON i.id = j.item_id "
+        "WHERE j.status = 'needs_owner_action' "
+        "AND j.acquisition_scope = 'personal' "
+        "AND j.blocked_host = ? "
+        "AND j.blocked_host_approvable = 1 "
+        "AND i.status <> 'resolved' "
+        "AND NOT EXISTS (SELECT 1 FROM source_associations sa "
+        f"WHERE sa.origin_item_id = i.id AND sa.relation IN {source_links.RELATIONS_SQL}) "
+        "ORDER BY j.id",
+        (host,),
+    ).fetchall()
+    resumed = []
+    deferred = []
+    for jid, iid, refresh_req in eligible_rows:
+        retry_at = _apply_owner_retry_or_refresh(
+            connection,
+            jid,
+            iid,
+            refresh_requested=False,
+            existing_refresh_requested=bool(refresh_req),
+            now=now_dt,
+        )
+        if retry_at is not None:
+            deferred.append(jid)
+        else:
+            resumed.append(jid)
+    return {
+        "approved": True,
+        "host": host,
+        "scope": "personal",
+        "reason": clean_reason,
+        "retention_notice": acquisition_policy.retention_notice(host),
+        "resumed_job_ids": resumed,
+        "deferred_job_ids": deferred,
+    }
+
+
+def revoke_personal_host(connection, raw_host):
+    """Revoke one exact normalized personal-capture host approval without replaying jobs."""
+    host = acquisition_policy.normalize_personal_host(raw_host)
+    deleted = connection.execute(
+        "DELETE FROM personal_approved_hosts WHERE host = ?",
+        (host,),
+    ).rowcount
+    return {
+        "revoked": bool(deleted),
+        "host": host,
+        "scope": "personal",
+    }
 
 
 class CaptureHandler(BaseHTTPRequestHandler):
@@ -309,7 +416,14 @@ class CaptureHandler(BaseHTTPRequestHandler):
             and not review_post
             and not refresh_post
             and not control
-            and self.path not in ("/sources/register", "/sources/arxiv", "/sources/kev/register", "/settings")
+            and self.path not in (
+                "/sources/register",
+                "/sources/arxiv",
+                "/sources/kev/register",
+                "/settings",
+                "/hosts/approve",
+                "/hosts/revoke",
+            )
             and not promote_post
             and not recover_link_post
             and not recover_text_post
@@ -390,7 +504,66 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 if any(len(values) != 1 for values in fields.values()):
                     raise ValueError("Submit each setting once.")
                 with connect(self.server.database) as connection:
-                    runtime.save(connection, {key: values[0] for key, values in fields.items()}, self.server.credentials)
+                    saved = runtime.save(connection, {key: values[0] for key, values in fields.items()}, self.server.credentials)
+                if wants_json:
+                    self.respond(
+                        200,
+                        json.dumps(saved),
+                        content_type="application/json; charset=utf-8",
+                        csp="default-src 'none'",
+                    )
+                    return
+                self.respond(303, "", {"Location": "/settings"})
+                return
+            if self.path == "/hosts/approve":
+                if set(fields) - {"host", "item_id", "job_id", "reason"} or any(len(values) != 1 for values in fields.values()):
+                    raise ValueError("Submit one host and optional item_id, job_id, or reason.")
+                if "host" not in fields:
+                    raise ValueError("Enter an exact public hostname or public IP address.")
+                raw_host = fields["host"][0]
+                reason = fields.get("reason", [""])[0]
+                raw_job_id = fields.get("job_id", [""])[0].strip()
+                raw_item_id = fields.get("item_id", [""])[0].strip()
+                job_id = None
+                if raw_job_id:
+                    if not raw_job_id.isascii() or not raw_job_id.isdigit():
+                        raise ValueError("Invalid job_id.")
+                    job_id = int(raw_job_id)
+                item_id = None
+                if raw_item_id:
+                    if not raw_item_id.isascii() or not raw_item_id.isdigit():
+                        raise ValueError("Invalid item_id.")
+                    item_id = int(raw_item_id)
+                with connect(self.server.database) as connection:
+                    connection.execute("BEGIN IMMEDIATE")
+                    if item_id is not None:
+                        if not connection.execute("SELECT 1 FROM source_items WHERE id = ?", (item_id,)).fetchone():
+                            raise ValueError("Source item not found.")
+                    result = approve_personal_host(connection, raw_host, job_id=job_id, reason=reason)
+                if wants_json:
+                    self.respond(
+                        200,
+                        json.dumps(result),
+                        content_type="application/json; charset=utf-8",
+                        csp="default-src 'none'",
+                    )
+                    return
+                self.respond(303, "", {"Location": f"/items/{item_id}" if item_id is not None else "/settings"})
+                return
+            if self.path == "/hosts/revoke":
+                if set(fields) != {"host"} or len(fields["host"]) != 1:
+                    raise ValueError("Submit one host to revoke.")
+                with connect(self.server.database) as connection:
+                    connection.execute("BEGIN IMMEDIATE")
+                    result = revoke_personal_host(connection, fields["host"][0])
+                if wants_json:
+                    self.respond(
+                        200,
+                        json.dumps(result),
+                        content_type="application/json; charset=utf-8",
+                        csp="default-src 'none'",
+                    )
+                    return
                 self.respond(303, "", {"Location": "/settings"})
                 return
             with connect(self.server.database) as connection:
@@ -561,7 +734,14 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     if source_links.is_resolved(connection, item_id):
                         raise ValueError("This capture is already linked to a direct source item; analyze the linked source instead.")
                     now = datetime.now(timezone.utc).isoformat()
-                    connection.execute("INSERT OR IGNORE INTO jobs (item_id,created_at) VALUES (?,?)", (item_id,now))
+                    connection.execute(
+                        "INSERT OR IGNORE INTO jobs (item_id, created_at, acquisition_scope) VALUES (?, ?, 'discovery')",
+                        (item_id, now),
+                    )
+                    connection.execute(
+                        "UPDATE jobs SET acquisition_scope='discovery' WHERE item_id=? AND status<>'running'",
+                        (item_id,),
+                    )
                     connection.execute("UPDATE jobs SET status='waiting' WHERE item_id=? AND status='proposed' AND EXISTS (SELECT 1 FROM source_versions v WHERE v.item_id=? AND v.id=(SELECT MAX(id) FROM source_versions WHERE item_id=v.item_id) AND NOT EXISTS (SELECT 1 FROM analyses a WHERE a.version_id=v.id))", (item_id,item_id))
                     connection.execute(
                         "UPDATE source_items SET status=? WHERE id=? AND EXISTS (SELECT 1 FROM jobs WHERE item_id=? AND status='waiting')",
@@ -606,6 +786,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         connection.execute("DELETE FROM provider_auth_pause")
                         connection.execute("DELETE FROM provider_pause WHERE retry_at IS NULL")
                         connection.execute("DELETE FROM automatic_failures WHERE job_id=?", (job_id,))
+                        _maybe_upgrade_restricted_scope(connection, job_id, job[0])
                         # Only the latest valid attempt may impose a publisher wait;
                         # owner retry can clear our default transient-failure delay.
                         _apply_owner_retry_or_refresh(
@@ -638,6 +819,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         orig = connection.execute("SELECT original_url FROM source_items WHERE id=?", (item_id,)).fetchone()
                         if (latest_prov and latest_prov[0] == "owner-supplied") or not (orig and orig[0].startswith(("http://", "https://"))):
                             raise ValueError("Owner-supplied source text cannot be refreshed from an external URL; submit updated pasted text or link a direct source URL instead.")
+                        _maybe_upgrade_restricted_scope(connection, job[1], item_id)
                         _apply_owner_retry_or_refresh(connection, job[1], item_id, refresh_requested=True)
                         location = f"/items/{item_id}"
                 self.respond(303, "", {"Location": location})
@@ -745,9 +927,25 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     self.respond(400, page(*rendered, active="/inbox"), csp=csp)
                     return
             if self.path == "/settings":
+                if wants_json:
+                    self.respond(
+                        400,
+                        json.dumps({"error": str(error)}),
+                        content_type="application/json; charset=utf-8",
+                        csp="default-src 'none'",
+                    )
+                    return
                 with connect(self.server.database) as connection:
                     body = runtime.render(connection, self.server.credentials, getattr(self.server, "supervisor", None))
                 self.respond(400, page("Settings", f'<p class="error" role="alert">{html.escape(str(error))}</p>' + body))
+                return
+            if self.path in ("/hosts/approve", "/hosts/revoke") and wants_json:
+                self.respond(
+                    400,
+                    json.dumps({"error": str(error)}),
+                    content_type="application/json; charset=utf-8",
+                    csp="default-src 'none'",
+                )
                 return
             self.respond(400, page("Invalid capture", f'<p>{html.escape(str(error))}</p><p><a href="/">Back to inbox</a></p>'))
             return
