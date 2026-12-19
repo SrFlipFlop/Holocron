@@ -554,6 +554,9 @@ def fetch_public_document(
         if acquisition_scope is not None
         else ("restricted" if managed else "unmanaged")
     )
+    if effective_scope != "personal":
+        auto_approve = False
+        respect_robots = True
     if read_hop is not None:
         reader = read_hop
     else:
@@ -583,6 +586,7 @@ def fetch_public_document(
             frozenset(allowed),
             tuple(sorted(allowed_ports)),
             managed,
+            effective_scope,
             bool(auto_approve),
         )
         if read_hop is None:

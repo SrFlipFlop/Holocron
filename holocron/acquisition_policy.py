@@ -14,6 +14,7 @@ from .urls import canonical_url, is_public_ip
 VALID_SCOPES = ("personal", "discovery", "restricted")
 
 _ORDINARY_LABEL_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+_REVIEW_LABEL_RE = re.compile(r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?")
 _SPECIAL_USE_TLDS = frozenset({
     "local",
     "localhost",
@@ -110,7 +111,7 @@ def normalize_host(raw_host):
         raise ValueError("Enter a valid public hostname or IP address.")
     if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in raw):
         raise ValueError("Enter a valid public hostname without whitespace or control characters.")
-    if any(ch in raw for ch in ("/", "@", "*", "?", "#", ",")):
+    if any(ch in raw for ch in ("/", "@", "*", "?", "#", ",", "%")):
         raise ValueError("Enter an exact public hostname without URLs, wildcards, or paths.")
 
     # IP literal check (supports raw IPv6 or bracketed IPv6 without port).
@@ -120,7 +121,7 @@ def normalize_host(raw_host):
     try:
         ip = ipaddress.ip_address(candidate_ip)
     except ValueError:
-        if ":" in raw:
+        if ":" in raw or "[" in raw or "]" in raw:
             raise ValueError("Enter an exact public hostname without a port or scheme.") from None
     else:
         normalized_ip = str(ip)
@@ -168,6 +169,13 @@ def normalize_host(raw_host):
         if not is_public_ip(normalized_ip):
             raise ValueError("Private, loopback, link-local, or reserved IP addresses are not allowed.")
         return normalized_ip, HostKind(is_ip=True, is_idn=False, is_ordinary_dns=False)
+
+    # Some resolvers interpret shortened, octal or hex components as IPv4.
+    # Require canonical IP spelling. Underscores remain review-only hosts.
+    if all(re.fullmatch(r"(?:[0-9]+|0x[0-9a-f]+)", label) for label in labels):
+        raise ValueError("Enter a public IP address in canonical form.")
+    if any(not _REVIEW_LABEL_RE.fullmatch(label) for label in labels):
+        raise ValueError("Enter a valid public hostname.")
 
     tld = labels[-1]
     is_ordinary_dns = (

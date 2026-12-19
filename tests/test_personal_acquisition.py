@@ -187,7 +187,11 @@ class PersonalAcquisitionTest(unittest.TestCase):
                 self.assertEqual(status, 403)
 
         # Reject unsafe/invalid host approvals.
-        for bad_host in ("127.0.0.1", "localhost", "*.legacy.example", "https://legacy.example", "legacy.example:80", "a.com,b.com"):
+        for bad_host in (
+            "127.0.0.1", "localhost", "*.legacy.example", "https://legacy.example", "legacy.example:80",
+            "a.com,b.com", "127.1", "0177.0.0.1", "0x7f.0.0.1", "10.1", "2001:4860:4860::8888%eth0",
+            "bad$host.example", "-bad-.example", "foo'bar.example", "a;b.example", "[example.com]",
+        ):
             with self.subTest(bad_host=bad_host):
                 status, _, payload = self._json_post("/hosts/approve", {"host": bad_host})
                 self.assertEqual(status, 400)
@@ -354,6 +358,18 @@ class PersonalAcquisitionTest(unittest.TestCase):
                 acquisition_scope="personal",
                 read_hop=lambda *_a, **_k: (_ for _ in ()).throw(ssl.SSLCertVerificationError("bad cert")),
             )
+
+    def test_only_personal_scope_can_disable_robots(self):
+        def deny(url, *_args, **_kwargs):
+            self.assertTrue(url.endswith("/robots.txt"), "article requested despite robots policy")
+            return "User-agent: *\nDisallow: /"
+
+        for scope in ("discovery", "restricted"):
+            with self.subTest(scope=scope), self.assertRaisesRegex(ValueError, "robots rules disallow"):
+                pf.fetch_public_document(
+                    "https://strict.example/doc", allowed_hosts={"strict.example"},
+                    acquisition_scope=scope, auto_approve=True, respect_robots=False, read_hop=deny,
+                )
 
     def test_robots_off_skips_requests_and_cached_denials_while_strict_mode_preserves_23(self):
         supervisor = self._supervisor(credentials_exists=False)

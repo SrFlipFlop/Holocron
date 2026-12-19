@@ -45,7 +45,9 @@ Omission rules for partial updates:
 - If omitted and `personal_policy_submitted="yes"` (used by HTML checkbox forms such as `/settings`), omitted switches become `False`.
 - If omitted and `personal_policy_submitted` is not `"yes"`, existing persisted values for those two switches are preserved.
 
-> **Important for #34 Engine drawer:** `analysis_enabled` and `discovery_enabled` still treat omission as `False` (`_checkbox()`), and re-enabling `analysis_enabled` from `False` → `True` still requires `plan_consent="yes"` plus configured credentials. When the drawer toggles only one personal-policy switch, send the current state of `analysis_enabled` / `discovery_enabled` (and `plan_consent="yes"` if enabling analysis) so you do not inadvertently pause background work.
+The Engine drawer submits `engine_setting` naming exactly one of `analysis_enabled`, `auto_approve_personal_links`, `respect_personal_robots` or `explanation_depth`, together with that setting’s new value. The server reads current settings inside the write transaction and preserves every other setting. Enabling analysis requires credentials and `plan_consent="yes"`. Extra settings are rejected. The HTTP handler accepts an optional same-origin relative `return_to` for the HTML redirect.
+
+Regular Settings forms omit `engine_setting`. On those forms, omitted `analysis_enabled` and `discovery_enabled` checkboxes mean false.
 
 Responses:
 - HTML: `303 See Other` → `/settings` (or `400` re-rendered `/settings` on error).
