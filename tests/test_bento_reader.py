@@ -293,7 +293,7 @@ class BentoGridRenderTest(unittest.TestCase):
         self.assertIn('class="source-list"', inbox_body)
         self.assertNotIn('class="bento-grid"', inbox_body)
 
-    def test_empty_library_query_renders_bento_cards_without_takeaways_claims_or_detailed_summary_sql(self):
+    def test_empty_library_query_renders_bento_cards_without_takeaway_text_claims_or_detailed_summary_sql(self):
         self._seed_ready(
             "https://example.com/sql-check",
             "SQL Scalability Paper",
@@ -312,7 +312,9 @@ class BentoGridRenderTest(unittest.TestCase):
         joined = "\n".join(queries).lower()
         self.assertIn('class="bento-grid"', body)
         self.assertIn("SQL Scalability Paper", body)
-        self.assertNotIn("from takeaways", joined)
+        self.assertIn("1 takeaway", body)
+        self.assertEqual(joined.count("from takeaways"), 1)
+        self.assertIn("select analysis_id, count(*) from takeaways where analysis_id in (", joined)
         self.assertNotIn("from claims", joined)
         self.assertNotIn("detailed_summary", joined)
 
@@ -399,6 +401,28 @@ class SlideOverReaderEndpointTest(unittest.TestCase):
             },
         )
         return item_id
+
+    def test_linked_reader_notes_loaded_in_batch(self):
+        target = self._seed_analyzed("https://example.com/direct", "Direct")
+        origins = [app.capture(self.database, f"https://example.com/{n}", f"Note {n}") for n in range(4)]
+        with app.connect(self.database) as conn:
+            conn.executemany(
+                "INSERT INTO source_associations (origin_item_id, target_item_id, relation, note, created_at) "
+                "VALUES (?, ?, 'direct_source_recovery', '', '2026-12-19T12:00:00+00:00')",
+                [(origin, target) for origin in origins],
+            )
+            queries = []
+            conn.set_trace_callback(queries.append)
+            payload = app.reader_ui.reader_payload(conn, target)
+            conn.set_trace_callback(None)
+        self.assertEqual([note["origin_id"] for note in payload["personal_notes"]], [None, *origins])
+        self.assertLessEqual(sum("from captures" in q.lower() for q in queries), 2)
+
+    def test_reader_out_of_range_returns_json_not_found(self):
+        for value in ("9223372036854775808", "9" * 5000):
+            status, _, body = self._raw_get(f"/items/{value}/reader")
+            self.assertEqual(status, 404)
+            self.assertEqual(json.loads(body), {"error": "Not found"})
 
     def test_reader_json_endpoint_auth_not_found_and_security_headers(self):
         item_id = self._seed_analyzed("https://arxiv.org/html/2601.04812v1", "Slide-Over Paper")
@@ -499,7 +523,10 @@ class SlideOverReaderEndpointTest(unittest.TestCase):
         self.assertEqual(r_data["personal_notes"][0]["text"], "Origin note")
 
     def test_reader_js_asset_auth_csp_and_shell_boundaries(self):
-        self.assertEqual(self._raw_get("/assets/workspace-reader.js", password=None)[0], 401)
+        for name in ("workspace-reader", "workspace-shell", "recovery-draft"):
+            status, headers, _ = self._raw_get(f"/assets/{name}.js", password=None)
+            self.assertEqual(status, 401)
+            self.assertEqual(headers["Content-Security-Policy"], "default-src 'none'")
         st, hdrs, js = self._raw_get("/assets/workspace-reader.js")
         self.assertEqual(st, 200)
         self.assertIn("application/javascript", hdrs.get("Content-Type", ""))
@@ -507,7 +534,7 @@ class SlideOverReaderEndpointTest(unittest.TestCase):
         self.assertIn("holocron:reader-width", js)
         self.assertNotIn("innerHTML", js)
 
-        item_id = self._seed_analyzed("https://example.com/csp-reader", "CSP Reader Paper")
+        item_id = self._seed_analyzed("https://example.com/csp-reader", "CSP Reader Paper", note="/assets/workspace-reader.js")
         reader_csp = (
             "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; "
             "connect-src 'self'; form-action 'self'; base-uri 'none'"
@@ -533,7 +560,7 @@ class SlideOverReaderEndpointTest(unittest.TestCase):
                 s_st, s_hdrs, s_body = self._raw_get(route)
                 self.assertEqual(s_st, 200)
                 self.assertEqual(s_hdrs.get("Content-Security-Policy"), shell_csp)
-                self.assertNotIn("/assets/workspace-reader.js", s_body)
+                self.assertNotIn('src="/assets/workspace-reader.js"', s_body)
                 self.assertNotIn("connect-src", s_hdrs.get("Content-Security-Policy", ""))
 
 

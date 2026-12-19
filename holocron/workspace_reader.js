@@ -285,6 +285,21 @@
       })(tabDefs[t]);
     }
 
+    tabs.addEventListener("keydown", function (event) {
+      var index = Array.prototype.indexOf.call(tabs.children, event.target);
+      if (index < 0) return;
+      var count = tabDefs.length;
+      switch (event.key) {
+        case "ArrowRight": index = (index + 1) % count; break;
+        case "ArrowLeft": index = (index + count - 1) % count; break;
+        case "Home": index = 0; break;
+        case "End": index = count - 1; break;
+        default: return;
+      }
+      event.preventDefault();
+      activateTab(tabDefs[index].key);
+      tabs.children[index].focus();
+    });
     primary.appendChild(tabs);
     primary.appendChild(panelHost);
     activateTab(state.activeTab);

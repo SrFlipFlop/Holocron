@@ -665,19 +665,19 @@ def reader_payload(connection, item_id):
         (item_id,),
     ):
         personal_notes.append({'text': note_text, 'origin_id': None, 'origin_label': None})
-    for origin_id, origin_url, _assoc_note, _assoc_at in linked_origins:
-        origin_label = origin_url
-        if not origin_label:
-            origin_ver = connection.execute(
-                'SELECT title FROM source_versions WHERE item_id=? ORDER BY id DESC LIMIT 1',
-                (origin_id,),
-            ).fetchone()
-            origin_label = (origin_ver[0] if origin_ver else '') or f'Source item #{origin_id}'
-        for (onote,) in connection.execute(
-            "SELECT note FROM captures WHERE item_id=? AND note<>'' ORDER BY id",
-            (origin_id,),
+    if linked_origins:
+        origin_ids = [row[0] for row in linked_origins]
+        for origin_id, onote, label in connection.execute(
+            "SELECT c.item_id, c.note, COALESCE(NULLIF(i.original_url, ''), "
+            "(SELECT title FROM source_versions WHERE item_id=c.item_id ORDER BY id DESC LIMIT 1)) "
+            "FROM captures c JOIN source_items i ON i.id=c.item_id "
+            "JOIN json_each(?) origins ON origins.value=c.item_id "
+            "WHERE c.note<>'' ORDER BY origins.key, c.id",
+            (json.dumps(origin_ids),),
         ):
-            personal_notes.append({'text': onote, 'origin_id': origin_id, 'origin_label': origin_label})
+            personal_notes.append({
+                'text': onote, 'origin_id': origin_id, 'origin_label': label or f'Source item #{origin_id}',
+            })
 
     return {
         'id': item_id,

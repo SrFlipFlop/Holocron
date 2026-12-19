@@ -219,7 +219,9 @@ def _run_desktop_viewport(browser, viewport: dict[str, int], label: str) -> None
             assert passage_href and "/sources/" in passage_href and "#passage-" in passage_href, passage_href
 
             # 4. Tab switching: Brief -> Fuller -> Retained Text
-            page.click("#reader-tab-full")
+            page.focus("#reader-tab-brief")
+            page.keyboard.press("ArrowRight")
+            assert page.locator("#reader-tab-full:focus").count() == 1
             assert "Separating immutable observation logs" in page.inner_text("#reader-tabpanel-full")
             page.click("#reader-tab-original")
             assert "Second retained passage: Immutable observation logs" in page.inner_text("#reader-tabpanel-original")

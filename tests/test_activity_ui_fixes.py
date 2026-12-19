@@ -684,7 +684,7 @@ class ActivityUIFixesTest(unittest.TestCase):
         # Spoofed host should NOT trigger social recovery actions.
         self.assertNotIn(f'href="/items/{spoof_id}#recover-link"', inbox_body)
 
-    def test_workspace_library_empty_query_skips_takeaways_claims_and_detailed_summary_queries(self):
+    def test_workspace_library_empty_query_skips_takeaway_text_claims_and_detailed_summary_queries(self):
         with app.connect(self.database) as connection:
             item_id, _ = self._insert_item(
                 connection,
@@ -724,7 +724,8 @@ class ActivityUIFixesTest(unittest.TestCase):
 
             joined_empty = "\n".join(empty_queries).lower()
             self.assertIn("Deep Systems Paper", empty_body)
-            self.assertNotIn("from takeaways", joined_empty)
+            self.assertEqual(joined_empty.count("from takeaways"), 1)
+            self.assertIn("select analysis_id, count(*) from takeaways where analysis_id in (", joined_empty)
             self.assertNotIn("from claims", joined_empty)
             self.assertNotIn("detailed_summary", joined_empty)
 

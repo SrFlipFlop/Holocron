@@ -416,7 +416,7 @@ def _card_meta(item, status_key):
     return ' · '.join(parts)
 
 
-def _bento_grid(items, *, show_takeaway_counts=True):
+def _bento_grid(items):
     if not items:
         return (
             '<div class="empty"><h3>No source items yet.</h3>'
@@ -445,7 +445,7 @@ def _bento_grid(items, *, show_takeaway_counts=True):
         else:
             body_text = item.get('brief_summary') or 'Retained source ready to read.'
             tk = item.get('takeaway_count')
-            if show_takeaway_counts and tk is not None:
+            if tk is not None:
                 foot_right = f'{tk} {"takeaway" if tk == 1 else "takeaways"}'
             elif item.get('coverage'):
                 foot_right = item['coverage'].replace('-', ' ').capitalize()
@@ -676,7 +676,7 @@ def render(connection, path):
         limit=PAGE_SIZE + 1 if bounded else None,
         offset=start if bounded and matching is None else 0,
         include_card_metadata=(is_home or library),
-        include_takeaway_counts=(is_home or (library and bool(query))),
+        include_takeaway_counts=(is_home or library),
     )
     has_more_sources = len(items) > PAGE_SIZE if bounded else False
     if bounded:
@@ -701,7 +701,7 @@ def render(connection, path):
                    '<p>No published pages found. Try a topic, source title, or words from a personal note.</p><a href="/library">Show all pages</a></div>')
         results = (
             '<h2>Source library</h2><p>Retained sources and explanations; no page publication required.</p>'
-            + _bento_grid(source_results, show_takeaway_counts=bool(query))
+            + _bento_grid(source_results)
             + '<h2>Knowledge pages</h2>' + results
         )
         return 'Knowledge library', ('<p class="eyebrow">SOURCES AND REVIEWED KNOWLEDGE</p><h1>Your library</h1>'
@@ -758,7 +758,7 @@ def render(connection, path):
                 'An active analysis may finish. '
                 '<a href="/settings">Enable analysis in Settings</a>.</p>'
             )
-        body += '<h2>Source items</h2>' + _bento_grid(items, show_takeaway_counts=True) + pager
+        body += '<h2>Source items</h2>' + _bento_grid(items) + pager
         if not status_filter and not topic_filter and (proposals or pages):
             body += (
                 '<h2>Topics in your archive</h2>'
