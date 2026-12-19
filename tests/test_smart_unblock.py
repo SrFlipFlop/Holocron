@@ -972,7 +972,13 @@ const doc = Object.assign(makeEmitter(), {
 const win = Object.assign(makeEmitter(), { setTimeout, clearTimeout, localStorage: localStorageMock });
 
 let failMode = null;
+let saves = 0;
+let rejectPending;
 async function liveFetch(url, opts) {
+  if (url === `/items/${id1}/recover/draft`) {
+    saves++;
+    if (failMode === "pending") return new Promise((_, reject) => { rejectPending = reject; });
+  }
   if (failMode === "offline") throw new Error("Simulated offline");
   if (failMode === "stale") {
     return {
@@ -1046,9 +1052,20 @@ async function waitFor(pred, label, timeoutMs = 4000) {
   doc.emit("visibilitychange");
   await waitFor(() => form1.statusEl.getAttribute("data-draft-state") === "saved", "form1 flushed on hidden");
 
-  // 6. Discard clears local backup.
-  storageMap.set(`holocron:recovery-draft:${id1}`, "{}");
+  // 6. A pending save, a newer unsaved edit and pagehide cannot revive a discarded note.
+  failMode = "pending";
+  form1.fields.note.value = "Discard this";
+  form1.fields.note.emit("change");
+  form1.fields.note.value = "And this";
+  form1.fields.note.emit("input");
+  const beforeDiscard = saves;
   discard1.emit("submit");
+  win.emit("pagehide");
+  assert.strictEqual(saves, beforeDiscard);
+  rejectPending(new Error("Late failure"));
+  await new Promise(resolve => setTimeout(resolve, 600));
+  win.emit("pagehide");
+  assert.strictEqual(saves, beforeDiscard);
   assert.ok(!storageMap.has(`holocron:recovery-draft:${id1}`));
 })().catch(err => { console.error(err); process.exit(1); });
 """

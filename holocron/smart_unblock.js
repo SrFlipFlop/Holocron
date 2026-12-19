@@ -96,6 +96,7 @@
     var submitPending = false;
     var debounceTimer = null;
     var requestSeq = 0;
+    var discardedThrough = 0;
     var latestEditSeq = initialDirty ? 1 : 0;
 
     function readFields() {
@@ -293,6 +294,7 @@
           });
         })
         .then(function (parsed) {
+          if (reqId <= discardedThrough) return;
           saving = false;
           updateHiddenTokens(parsed.revision, parsed.confirm_token);
           if (reqId < requestSeq || latestEditSeq > editSnapshot) {
@@ -316,6 +318,7 @@
           }
         })
         .catch(function (err) {
+          if (reqId <= discardedThrough) return;
           saving = false;
           if (err && err.stale && reqId < requestSeq) {
             return;
@@ -455,6 +458,16 @@
       var discardForm = document.querySelector('[data-su-discard="' + itemId + '"]');
       if (discardForm) {
         discardForm.addEventListener("submit", function () {
+          // Ignore outstanding replies even if navigation is delayed.
+          discardedThrough = requestSeq;
+          dirty = false;
+          saving = false;
+          pendingFlush = false;
+          submitPending = false;
+          if (debounceTimer !== null) {
+            window.clearTimeout(debounceTimer);
+            debounceTimer = null;
+          }
           clearLocalBackup();
         });
       }
