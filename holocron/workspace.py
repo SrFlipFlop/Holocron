@@ -5,7 +5,7 @@ from pathlib import Path
 from functools import lru_cache
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from . import social, scheduling
+from . import recovery_ui, social, scheduling
 from .redaction import redact_text
 from .pagination import PAGE_SIZE, page_number, navigation
 from .workspace_queries import shell_summary, source_items, matching_source_ids, matching_page_ids
@@ -409,14 +409,12 @@ def _source_list(items):
             if item.get('needs_selection'):
                 body += (f'<p class="meta">Action needed: '
                          f'<a href="/items/{item["id"]}#select-source">Choose underlying source link</a> · '
-                         f'{guide_link} · '
-                         f'<a href="/items/{item["id"]}#recover-link">Add direct source link</a> · '
-                         f'<a href="/items/{item["id"]}#recover-text">Paste source text</a></p>')
+                         f'<a href="/items/{item["id"]}#smart-unblock">5s unblock</a> · '
+                         f'{guide_link}</p>')
             elif has_draft or blocked or unsupported_social:
                 body += (f'<p class="meta">Recovery actions: '
-                         f'{guide_link} · '
-                         f'<a href="/items/{item["id"]}#recover-link">Add direct source link</a> · '
-                         f'<a href="/items/{item["id"]}#recover-text">Paste source text</a></p>')
+                         f'<a href="/items/{item["id"]}#smart-unblock">5s unblock</a> · '
+                         f'{guide_link}</p>')
         body += ''.join(f'<p class="personal-note"><span>Your note</span> {_esc(note)}</p>' for (note,) in item['notes'])
         body += '</div></article>'
     return body + '</div>'
@@ -641,6 +639,12 @@ def render(connection, path):
                 'Links and notes are saved. Queued background work will resume when analysis is enabled. '
                 'An active analysis may finish. '
                 '<a href="/settings">Enable analysis in Settings</a>.</p>'
+            )
+        if not topic_filter and status_filter in ('', 'blocked'):
+            body += recovery_ui.render_home_unblock_strip(
+                connection,
+                limit=PAGE_SIZE if status_filter == 'blocked' else 5,
+                show_all_link=(status_filter != 'blocked'),
             )
         body += '<h2>Source items</h2>' + _source_list(items) + pager
         if not status_filter and not topic_filter and (proposals or pages):

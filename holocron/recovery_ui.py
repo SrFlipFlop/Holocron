@@ -3,10 +3,12 @@
 from functools import lru_cache
 import html
 from pathlib import Path
+import sqlite3
 
-from . import recovery, social, source_links
+from . import acquisition_policy, recovery, social, source_links
 
 CSS = ''
+_UNSET = object()
 
 
 def _esc(value):
@@ -16,6 +18,361 @@ def _esc(value):
 @lru_cache(maxsize=1)
 def draft_script():
     return Path(__file__).with_name("recovery_draft.js").read_text(encoding="utf-8")
+
+
+@lru_cache(maxsize=1)
+def smart_unblock_script():
+    return Path(__file__).with_name("smart_unblock.js").read_text(encoding="utf-8")
+
+
+def _smart_detect_label(kind, text_len=0):
+    if kind == "url":
+        return "Detected: Direct article URL · links and queues acquisition"
+    if kind == "url_and_text":
+        return f"Detected: Article URL + pasted text ({text_len} chars)"
+    if kind == "text":
+        return f"Detected: Pasted text ({text_len} chars) · kept on this source"
+    return "Paste a direct URL, URL + text, or copied post text — auto-detected & autosaved"
+
+
+def _host_approval_html(item_id, host_approval):
+    if not host_approval:
+        return ""
+    if host_approval.get("approvable"):
+        host = host_approval["host"]
+        reason_code = host_approval.get("reason_code", "")
+        reason = host_approval.get("reason", "")
+        notice = host_approval.get("retention_notice", "")
+        return (
+            '<div class="su-approve-banner">'
+            '<div class="su-approve-copy">'
+            f'<strong>Approve {_esc(host)} for personal captures</strong>'
+            f'<span class="su-approve-reason">{_esc(reason)} {_esc(notice)}</span>'
+            '</div>'
+            '<form class="su-approve-form" method="post" action="/hosts/approve">'
+            f'<input type="hidden" name="host" value="{_esc(host)}">'
+            f'<input type="hidden" name="item_id" value="{item_id}">'
+            f'<input type="hidden" name="reason" value="{_esc(reason_code)}">'
+            f'<button type="submit" class="btn primary sm">Approve {_esc(host)}</button>'
+            '</form>'
+            '</div>'
+        )
+    return (
+        f'<p class="su-policy-hint">{_esc(host_approval.get("reason", ""))} '
+        '<a href="/settings">Manage approved hosts in Settings →</a></p>'
+    )
+
+
+def render_smart_unblock_card(
+    connection,
+    item_id,
+    *,
+    item_row=None,
+    display_title=None,
+    failure=None,
+    host_approval=_UNSET,
+    draft=_UNSET,
+    draft_state=_UNSET,
+    context="item",
+    form_values=None,
+    error=None,
+    stale_conflict=False,
+    revision_override=None,
+    include_script=False,
+    expand_details=False,
+):
+    """Render the reusable inline 5-second smart unblock card."""
+    if item_row is None:
+        item_row = connection.execute(
+            "SELECT original_url, status FROM source_items WHERE id = ?",
+            (item_id,),
+        ).fetchone()
+    if item_row is None:
+        return ""
+    original_url, _item_status = item_row[0], item_row[1]
+    if display_title is None:
+        title_row = connection.execute(
+            "SELECT COALESCE((SELECT title FROM source_versions WHERE item_id = ? ORDER BY id DESC LIMIT 1), "
+            "(SELECT title FROM discoveries WHERE item_id = ? ORDER BY id LIMIT 1), ?)",
+            (item_id, item_id, original_url or f"Source item #{item_id}"),
+        ).fetchone()
+        display_title = title_row[0] if title_row else (original_url or f"Source item #{item_id}")
+
+    if host_approval is _UNSET:
+        host_approval = acquisition_policy.blocked_host_summary(connection, item_id)
+    if failure is None:
+        failure = recovery.explain_acquisition_failure(
+            connection,
+            item_id,
+            item_row=item_row,
+            host_approval_override=host_approval,
+        )
+    if draft is _UNSET:
+        draft = recovery.get_draft(connection, item_id)
+    if draft_state is _UNSET:
+        draft_state = recovery.get_draft_state(connection, item_id)
+
+    draft_revision = (
+        int(revision_override)
+        if revision_override is not None
+        else (draft["revision"] if draft else draft_state["revision"])
+    )
+    draft_client_token = draft_state["client_token"] if draft_state["active"] else ""
+    draft_client_seq = draft_state["client_seq"] if draft_state["active"] else 0
+    confirm_token = (
+        (form_values.get("confirm_token") if form_values else None)
+        or (draft["confirm_token"] if draft else "")
+        or ""
+    )
+
+    if form_values is not None:
+        smart_value = form_values.get("smart_input", "")
+        title_val = form_values.get("title", "")
+        attr_val = form_values.get("attribution", "")
+        cov_val = form_values.get("coverage", "excerpt")
+        note_val = form_values.get("note", "")
+    elif draft:
+        smart_value = recovery.compose_smart_input(draft["target_url"], draft["source_text"])
+        title_val = draft["title"]
+        attr_val = draft["attribution"]
+        cov_val = draft["coverage"]
+        note_val = draft["note"]
+    else:
+        smart_value = ""
+        title_val = ""
+        attr_val = ""
+        cov_val = "excerpt"
+        note_val = ""
+
+    cov_val = cov_val if cov_val in recovery.VALID_COVERAGES else "excerpt"
+    parsed = recovery.parse_smart_input(smart_value)
+    detect_label = _smart_detect_label(parsed["kind"], len(parsed["source_text"]))
+    is_unsaved = bool(not stale_conflict and error and form_values is not None)
+
+    if stale_conflict:
+        status_text = "Draft out of date — reload before editing."
+        status_state = "error"
+        status_cls = "su-draft-status su-draft-error"
+        status_role = 'role="alert" aria-live="assertive"'
+    elif is_unsaved:
+        status_text = "Edits not saved yet"
+        status_state = "error"
+        status_cls = "su-draft-status su-draft-error"
+        status_role = 'role="alert" aria-live="assertive"'
+    elif draft:
+        status_text = "Draft saved"
+        status_state = "saved"
+        status_cls = "su-draft-status su-draft-ok"
+        status_role = 'role="status" aria-live="polite"'
+    else:
+        status_text = "Autosaves locally"
+        status_state = "idle"
+        status_cls = "su-draft-status"
+        status_role = 'role="status" aria-live="polite"'
+
+    open_btn = ""
+    if original_url.startswith(("http://", "https://")):
+        open_btn = (
+            f'<a class="btn sm su-open-btn" href="{_esc(original_url)}" '
+            'target="_blank" rel="noopener noreferrer">1. Open ↗</a>'
+        )
+
+    cov_options = "".join(
+        f'<option value="{opt}"{" selected" if cov_val == opt else ""}>{label}</option>'
+        for opt, label in (
+            ("excerpt", "Excerpt"),
+            ("full", "Full post / article"),
+            ("abstract-only", "Abstract only"),
+        )
+    )
+
+    section_id = "smart-unblock" if context == "item" else f"smart-unblock-{item_id}"
+    item_link_html = (
+        f'<a class="su-item-link" href="/items/{item_id}">{_esc(display_title)}</a>'
+        if context == "home"
+        else ""
+    )
+    error_html = f'<div class="hr-recover-error su-error" role="alert">{_esc(error)}</div>' if error else ""
+    details_open = " open" if (expand_details or (error and form_values is not None and any((title_val, attr_val, note_val)))) else ""
+    stage_note = ""
+    if failure and failure.get("is_acquisition_failure"):
+        stage_note = (
+            f'<span class="muted">Failed stage: {_esc(failure["stage"])} · '
+            f'{_esc(failure["category"])}</span>'
+        )
+    guide_label = "Continue guided recovery draft →" if draft else "Full review &amp; recovery guide →"
+    dirty_attr = ' data-draft-dirty="1"' if is_unsaved else ""
+    expanded_cls = " expanded" if parsed["kind"] != "empty" else ""
+    summary_text = (failure or {}).get("plain_summary") or "Holocron couldn't read this page automatically."
+    script_tag = '<script src="/assets/smart-unblock.js" defer></script>' if include_script else ""
+
+    return (
+        f'<section class="inline-unblock" id="{section_id}" data-su-card="{item_id}" aria-label="5-second smart unblock">'
+        '<div class="inline-unblock-top">'
+        '<div class="su-headline">'
+        '<span class="pill blocked"><span class="dot blocked" aria-hidden="true"></span>5s unblock</span>'
+        f'<strong class="su-summary">{_esc(summary_text)}</strong>'
+        '</div>'
+        '<div class="su-top-meta">'
+        f'{item_link_html}'
+        f'<span class="{status_cls}" data-su-status {status_role} data-draft-state="{status_state}">{_esc(status_text)}</span>'
+        '</div>'
+        '</div>'
+        f'{error_html}'
+        f'{_host_approval_html(item_id, host_approval)}'
+        f'<form id="su-form-{item_id}" class="su-form" method="post" action="/items/{item_id}/recover/smart" '
+        f'data-su-form data-detected-mode="{parsed["kind"]}" '
+        f'data-draft-url="/items/{item_id}/recover/draft" data-item-id="{item_id}" '
+        f'data-draft-revision="{draft_revision}" data-draft-client-token="{_esc(draft_client_token)}" '
+        f'data-draft-client-seq="{draft_client_seq}"{dirty_attr}>'
+        f'<input type="hidden" name="draft_revision" value="{draft_revision}">'
+        f'<input type="hidden" name="confirm_token" value="{_esc(confirm_token)}">'
+        '<div class="inline-unblock-row">'
+        f'{open_btn}'
+        f'<textarea id="su-input-{item_id}" class="inline-unblock-input{expanded_cls}" '
+        'name="smart_input" data-su-input rows="2" maxlength="42050" '
+        'aria-label="Direct article URL or pasted source text" '
+        'placeholder="2. Paste the real article URL, URL + copied text, or post text here…">'
+        f'{_esc(smart_value)}</textarea>'
+        '<button type="submit" class="btn gold su-submit-btn">Unblock &amp; analyze</button>'
+        '</div>'
+        '<div class="su-meta-row">'
+        f'<span class="su-detect-label" data-su-detect>{_esc(detect_label)}</span>'
+        '<span class="su-boundary-note">Pasted source text is sent for analysis only when you click '
+        'Unblock &amp; analyze. Private notes stay local and are never sent.</span>'
+        '</div>'
+        f'<details class="su-more-details"{details_open}>'
+        '<summary>More details</summary>'
+        '<div class="su-more-grid">'
+        f'<div><label for="su-title-{item_id}">Title (optional)</label>'
+        f'<input id="su-title-{item_id}" class="field-input" name="title" type="text" maxlength="300" '
+        f'value="{_esc(title_val)}" placeholder="Leave blank to keep existing title"></div>'
+        f'<div><label for="su-attr-{item_id}">Author / attribution (optional)</label>'
+        f'<input id="su-attr-{item_id}" class="field-input" name="attribution" type="text" maxlength="200" '
+        f'value="{_esc(attr_val)}" placeholder="Author or publisher"></div>'
+        f'<div><label for="su-cov-{item_id}">Coverage</label>'
+        f'<select id="su-cov-{item_id}" class="field-input" name="coverage">{cov_options}</select></div>'
+        f'<div><label for="su-note-{item_id}">Private note (never sent)</label>'
+        f'<input id="su-note-{item_id}" class="field-input" name="note" type="text" maxlength="4096" '
+        f'value="{_esc(note_val)}" placeholder="Optional private note"></div>'
+        '</div>'
+        '<div class="su-more-footer">'
+        f'{stage_note}'
+        f'<a class="su-guide-link" href="/items/{item_id}/recover">{guide_label}</a>'
+        f'<button type="submit" form="su-discard-form-{item_id}" class="btn danger sm">Discard draft</button>'
+        '</div>'
+        '</details>'
+        '</form>'
+        f'<form id="su-discard-form-{item_id}" class="su-discard-form" method="post" '
+        f'action="/items/{item_id}/recover/discard" data-su-discard="{item_id}"></form>'
+        '</section>'
+        f'{script_tag}'
+    )
+
+
+def render_home_unblock_strip(connection, *, limit=5, show_all_link=True):
+    """Render the inline 5-second smart unblock strip at the top of Home using batched queries."""
+    resolved_sql = (
+        "(i.status = 'resolved' OR EXISTS("
+        "SELECT 1 FROM source_associations sa WHERE sa.origin_item_id = i.id "
+        f"AND sa.relation IN {source_links.RELATIONS_SQL}))"
+    )
+    rows = connection.execute(
+        "SELECT i.id, i.original_url, i.status, "
+        "COALESCE((SELECT title FROM source_versions WHERE item_id = i.id ORDER BY id DESC LIMIT 1), "
+        "(SELECT title FROM discoveries WHERE item_id = i.id ORDER BY id LIMIT 1), i.original_url), "
+        "j.status, j.last_error, j.retry_at "
+        "FROM source_items i LEFT JOIN jobs j ON j.item_id = i.id "
+        f"WHERE NOT {resolved_sql} AND ("
+        "i.status IN ('needs_owner_action','retry_at') "
+        "OR j.status IN ('needs_owner_action','retry_at') "
+        "OR EXISTS(SELECT 1 FROM recovery_drafts rd WHERE rd.item_id = i.id AND rd.active = 1) "
+        "OR EXISTS(SELECT 1 FROM social_post_contexts spc WHERE spc.item_id = i.id AND spc.resolution_state = 'needs_selection')"
+        ") ORDER BY i.id DESC LIMIT 50"
+    ).fetchall()
+    if not rows:
+        return ""
+
+    ids = [r[0] for r in rows]
+    placeholders = ",".join("?" for _ in ids)
+    host_summaries = acquisition_policy.blocked_host_summaries(connection, ids)
+    drafts = recovery.drafts_for_items(connection, ids)
+    draft_states = recovery.draft_states_for_items(connection, ids)
+    social_ctxs = social.linked_contexts(connection, ids)
+    has_version_ids = {
+        r[0]
+        for r in connection.execute(
+            f"SELECT DISTINCT item_id FROM source_versions WHERE item_id IN ({placeholders})",
+            tuple(ids),
+        )
+    }
+    latest_attempts = {}
+    try:
+        for att_row in connection.execute(
+            "SELECT item_id, task_type, stage, status, outcome FROM processing_attempts "
+            f"WHERE id IN (SELECT MAX(id) FROM processing_attempts WHERE item_id IN ({placeholders}) GROUP BY item_id)",
+            tuple(ids),
+        ):
+            latest_attempts[att_row[0]] = att_row[1:]
+    except sqlite3.OperationalError:
+        pass
+
+    eligible = []
+    for item_id, orig_url, item_status, title, job_status, last_error, retry_at in rows:
+        needs_selection = bool(
+            social_ctxs.get(item_id, {}).get("resolution_state") == "needs_selection"
+            and social_ctxs[item_id].get("candidates")
+        )
+        host_approval = host_summaries.get(item_id)
+        failure = recovery.explain_acquisition_failure(
+            connection,
+            item_id,
+            item_row=(orig_url, item_status),
+            job_row=(job_status, last_error, retry_at) if job_status is not None else None,
+            host_approval_override=host_approval,
+            attempt_override=latest_attempts.get(item_id),
+            has_version_override=(item_id in has_version_ids),
+            needs_selection=needs_selection,
+        )
+        has_draft = item_id in drafts
+        if failure and (failure["is_acquisition_failure"] or has_draft or needs_selection):
+            eligible.append((item_id, orig_url, item_status, title, failure, host_approval))
+
+    if not eligible:
+        return ""
+
+    shown = eligible[:limit]
+    cards = "".join(
+        render_smart_unblock_card(
+            connection,
+            item_id,
+            item_row=(orig_url, item_status),
+            display_title=title,
+            failure=failure,
+            host_approval=host_approval,
+            draft=drafts.get(item_id),
+            draft_state=draft_states.get(
+                item_id,
+                {"revision": 0, "active": False, "client_token": "", "client_seq": 0},
+            ),
+            context="home",
+            include_script=False,
+        )
+        for item_id, orig_url, item_status, title, failure, host_approval in shown
+    )
+    more_link = ""
+    if show_all_link and len(eligible) > len(shown):
+        more_link = (
+            f'<p class="su-more-count"><a href="/?status=blocked">'
+            f'View all {len(eligible)} blocked items →</a></p>'
+        )
+    return (
+        '<section class="inline-unblock-strip" aria-label="Needs 5-second unblock">'
+        + cards
+        + more_link
+        + '</section>'
+        '<script src="/assets/smart-unblock.js" defer></script>'
+    )
 
 
 def _origin_context_html(connection, item_id, original_url):
@@ -209,6 +566,13 @@ def render_guide(
         )
     )
 
+    host_approval = failure.get("host_approval") if failure else None
+    plain_summary_html = (
+        f'<p class="su-guide-summary"><strong>{_esc(failure["plain_summary"])}</strong></p>'
+        if failure and failure.get("plain_summary")
+        else ""
+    )
+
     body = (
         CSS
         + '<div class="hr-recover"><article class="hr-recover-card">'
@@ -216,9 +580,11 @@ def render_guide(
         f'<h1>Recover: {_esc(display_title)}</h1>'
         f'<p><a href="/items/{item_id}">← Back to source item #{item_id}</a> · Captured {_esc(captured_at)}</p>'
         + error_html
+        + _host_approval_html(item_id, host_approval)
         + '<section class="hr-recover-box" aria-label="Acquisition failure details">'
         '<h2>1. Why acquisition stopped</h2>'
-        '<dl class="hr-recover-dl">'
+        + plain_summary_html
+        + '<dl class="hr-recover-dl">'
         f'<dt>Failed stage</dt><dd>{_esc(failure["stage"])}</dd>'
         f'<dt>Failure type</dt><dd>{_esc(failure["category"])}</dd>'
         + detail_html

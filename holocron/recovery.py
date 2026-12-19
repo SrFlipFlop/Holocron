@@ -6,6 +6,8 @@ import re
 import sqlite3
 import uuid
 
+from urllib.parse import urlsplit
+
 from . import acquisition_policy, social, source_links, source_versions
 from .db import connect
 from .redaction import redact_text
@@ -33,6 +35,142 @@ _STAGE_PREFIXES = (
     ("Article fetch:", "Article fetch"),
 )
 _HTTP_CODE_RE = re.compile(r"\bHTTP(?:\s+Error)?\s+(\d{3})\b", re.IGNORECASE)
+_SINGLE_URL_RE = re.compile(r"^https?://\S+$", re.IGNORECASE)
+_UNSET = object()
+
+
+def parse_smart_input(raw_text):
+    """Auto-detect single URL, URL + pasted text, or text-only from one smart input."""
+    if not isinstance(raw_text, str):
+        return {"kind": "empty", "target_url": "", "source_text": ""}
+    normalized = raw_text.replace("\r\n", "\n").replace("\r", "\n")
+    lines = normalized.split("\n")
+    first_idx = None
+    for idx, line in enumerate(lines):
+        if line.strip():
+            first_idx = idx
+            break
+    if first_idx is None:
+        return {"kind": "empty", "target_url": "", "source_text": ""}
+    first = lines[first_idx].strip()
+    rest = "\n".join(lines[first_idx + 1:]).strip()
+    if _SINGLE_URL_RE.match(first):
+        if not rest:
+            return {"kind": "url", "target_url": first, "source_text": ""}
+        return {"kind": "url_and_text", "target_url": first, "source_text": rest}
+    return {"kind": "text", "target_url": "", "source_text": normalized.strip()}
+
+
+def compose_smart_input(target_url, source_text):
+    """Compose target URL and pasted source text back into one smart input string."""
+    url = (target_url or "").strip()
+    text = (source_text or "").strip()
+    if url and text:
+        return f"{url}\n{text}"
+    return url or text
+
+
+def _plain_host_label(url):
+    if not url or not isinstance(url, str):
+        return "This site"
+    try:
+        host = (urlsplit(url).hostname or "").strip().lower().rstrip(".")
+    except ValueError:
+        return "This site"
+    if not host:
+        return "This site"
+    if host == "lnkd.in" or host == "linkedin.com" or host.endswith(".linkedin.com"):
+        return "LinkedIn"
+    if host == "x.com" or host.endswith(".x.com") or host == "twitter.com" or host.endswith(".twitter.com"):
+        return "X"
+    if host.startswith("www."):
+        host = host[4:]
+    return host or "This site"
+
+
+def _plain_failure_summary(
+    *,
+    original_url,
+    stage,
+    category,
+    detail,
+    host_approval,
+    is_acquisition_failure,
+    needs_selection=False,
+):
+    """Return one crisp plain-English sentence explaining why acquisition stopped."""
+    host_label = _plain_host_label(original_url)
+    if category == "Already resolved":
+        return "This capture is already linked to its direct source."
+    if needs_selection and not is_acquisition_failure:
+        return f"This {host_label} post mentions several links, so pick the one you want to read."
+    if not is_acquisition_failure:
+        if category == "Social post discovery":
+            return f"Open this {host_label} post to grab the direct article link or copy the post text."
+        return "Paste a direct article URL or the source text below whenever you want to replace or supply it manually."
+
+    lowered = (detail or "").lower()
+    if host_approval is not None:
+        host = host_approval["host"]
+        code = host_approval.get("reason_code", "")
+        if code == "plain_http":
+            return f"{host} uses plain HTTP, so approve this exact host before Holocron fetches it."
+        if code == "public_ip_literal":
+            return f"{host} is a direct public IP address, so approve this exact host before Holocron fetches it."
+        if code == "internationalized_host":
+            return f"{host} is an internationalized hostname, so approve this exact host before Holocron fetches it."
+        if code == "non_standard_port":
+            return f"{host} uses a non-standard port, so approve this exact host before Holocron fetches it."
+        if code == "auto_approve_disabled":
+            return f"Auto-approval for personal links is off, so approve {host} before Holocron fetches it."
+        if code == "discovery_host_not_approved":
+            return f"{host} comes from scheduled discovery, so add it to approved publisher hosts in Settings first."
+        if code == "restricted_host_not_approved":
+            return f"{host} is still under previous host restrictions, so approve it in Settings or retry this item first."
+        return f"{host} needs explicit approval before Holocron can fetch it."
+
+    if category == "Robots disallow":
+        return f"{host_label}'s robots.txt blocks automated fetching, so open it in your browser and paste the link or text."
+
+    if category == "Authentication or access denied":
+        return f"{host_label} requires sign-in or blocks automated access, so Holocron couldn't read this page automatically."
+
+    if category == "Host approval or access policy":
+        if "private address" in lowered:
+            return "Holocron stopped this fetch for safety because it pointed to a private or local address."
+        if "port is not allowed" in lowered:
+            return "Holocron stopped this fetch because that network port is not allowed."
+        if "downgrade from https to http" in lowered:
+            return "Holocron stopped this fetch because a redirect tried to downgrade HTTPS to plain HTTP."
+        return f"Holocron's host safety policy stopped fetching from {host_label}."
+
+    if category == "Oversized or unsupported content":
+        if "exceeds the configured size limit" in lowered:
+            return f"This page from {host_label} is too large to fetch automatically."
+        if "must be an html page" in lowered or ".pdf" in lowered:
+            return f"This link on {host_label} isn't a supported HTML page, so paste the text or a direct HTML link instead."
+        if "too little extractable text" in lowered or "no source text was extracted" in lowered:
+            return f"Holocron couldn't extract enough readable text from {host_label}, so paste the text you want kept."
+        return f"Holocron couldn't read this unsupported content from {host_label}."
+
+    if category == "Source unavailable or transport failure":
+        http_match = _HTTP_CODE_RE.search(detail or "")
+        http_code = int(http_match.group(1)) if http_match else None
+        if http_code == 429 or "rate limit" in lowered:
+            return f"{host_label} is rate-limiting automated requests right now, so wait for a retry or paste the text."
+        if http_code in (404, 410):
+            return f"{host_label} returned HTTP {http_code} and couldn't find this page."
+        if http_code is not None and http_code >= 500:
+            return f"{host_label} returned a temporary server error (HTTP {http_code}), so retry later or paste the text."
+        if "time budget" in lowered or "timeout" in lowered or http_code == 408:
+            return f"Fetching from {host_label} timed out before finishing, so retry later or paste the text."
+        if "hostname could not be resolved" in lowered:
+            return f"Holocron couldn't find the address for {host_label}, so check the link or paste the text."
+        if "ssl" in lowered or "tls" in lowered or "certificate" in lowered:
+            return f"Holocron couldn't verify a secure connection to {host_label}."
+        return f"{host_label} couldn't be reached right now, so retry later or paste the link or text."
+
+    return f"Holocron couldn't automatically read this page from {host_label}, so paste the direct link or text below."
 
 
 def _normalize_text(source_text):
@@ -60,7 +198,17 @@ def _latest_attempt(connection, item_id):
         return None
 
 
-def explain_acquisition_failure(connection, item_id, *, item_row=None, job_row=None):
+def explain_acquisition_failure(
+    connection,
+    item_id,
+    *,
+    item_row=None,
+    job_row=None,
+    host_approval_override=_UNSET,
+    attempt_override=_UNSET,
+    has_version_override=_UNSET,
+    needs_selection=False,
+):
     """Classify the actual failed acquisition stage and actionable recovery guidance."""
     if item_row is None:
         item_row = connection.execute(
@@ -86,7 +234,11 @@ def explain_acquisition_failure(connection, item_id, *, item_row=None, job_row=N
                 "SELECT status, last_error, retry_at FROM jobs WHERE item_id = ?",
                 (item_id,),
             ).fetchone()
-    elif len(job_row) == 3 and job_row[0] == "needs_owner_action":
+    elif (
+        host_approval_override is _UNSET
+        and len(job_row) == 3
+        and job_row[0] == "needs_owner_action"
+    ):
         try:
             extra = connection.execute(
                 "SELECT blocked_host, blocked_host_reason, blocked_host_approvable, acquisition_scope "
@@ -106,16 +258,19 @@ def explain_acquisition_failure(connection, item_id, *, item_row=None, job_row=N
         blocked_host, blocked_host_reason, blocked_host_approvable, acquisition_scope = (
             job_row[3], job_row[4], bool(job_row[5]), job_row[6]
         )
-    host_approval = (
-        acquisition_policy.describe_host_block(
-            host=blocked_host,
-            reason_code=blocked_host_reason,
-            approvable=blocked_host_approvable,
-            scope=acquisition_scope,
+    if host_approval_override is not _UNSET:
+        host_approval = host_approval_override
+    else:
+        host_approval = (
+            acquisition_policy.describe_host_block(
+                host=blocked_host,
+                reason_code=blocked_host_reason,
+                approvable=blocked_host_approvable,
+                scope=acquisition_scope,
+            )
+            if job_status == "needs_owner_action" and blocked_host
+            else None
         )
-        if job_status == "needs_owner_action" and blocked_host
-        else None
-    )
 
     if item_status == "resolved" or job_status == "resolved" or source_links.is_resolved(connection, item_id):
         return {
@@ -124,15 +279,26 @@ def explain_acquisition_failure(connection, item_id, *, item_row=None, job_row=N
             "category": "Already resolved",
             "detail": "",
             "action_summary": "This capture is already linked to a direct source item.",
+            "plain_summary": _plain_failure_summary(
+                original_url=original_url,
+                stage="Resolved",
+                category="Already resolved",
+                detail="",
+                host_approval=None,
+                is_acquisition_failure=False,
+            ),
             "retry_at": None,
             "host_approval": None,
         }
 
-    attempt = _latest_attempt(connection, item_id)
-    has_version = connection.execute(
-        "SELECT 1 FROM source_versions WHERE item_id = ? LIMIT 1",
-        (item_id,),
-    ).fetchone() is not None
+    attempt = _latest_attempt(connection, item_id) if attempt_override is _UNSET else attempt_override
+    if has_version_override is _UNSET:
+        has_version = connection.execute(
+            "SELECT 1 FROM source_versions WHERE item_id = ? LIMIT 1",
+            (item_id,),
+        ).fetchone() is not None
+    else:
+        has_version = bool(has_version_override)
 
     detail = redact_text(raw_error or "", max_len=500) or ""
     if not detail and attempt and attempt[3] and attempt[2] in ("needs_owner_action", "retry_at"):
@@ -160,6 +326,15 @@ def explain_acquisition_failure(connection, item_id, *, item_row=None, job_row=N
                     "Open the original social post in your browser to find the intended article or paper "
                     "(including links in comments) or copy the post text you want retained."
                 ),
+                "plain_summary": _plain_failure_summary(
+                    original_url=original_url,
+                    stage="Source acquisition",
+                    category="Social post discovery",
+                    detail=detail,
+                    host_approval=None,
+                    is_acquisition_failure=False,
+                    needs_selection=needs_selection,
+                ),
                 "retry_at": retry_at,
                 "host_approval": None,
             }
@@ -171,6 +346,15 @@ def explain_acquisition_failure(connection, item_id, *, item_row=None, job_row=N
             "action_summary": (
                 "You can link a direct source URL or paste source text here whenever you want to supply "
                 "or replace source material manually."
+            ),
+            "plain_summary": _plain_failure_summary(
+                original_url=original_url,
+                stage="Manual recovery",
+                category="Optional manual recovery",
+                detail=detail,
+                host_approval=None,
+                is_acquisition_failure=False,
+                needs_selection=needs_selection,
             ),
             "retry_at": retry_at,
             "host_approval": None,
@@ -309,6 +493,15 @@ def explain_acquisition_failure(connection, item_id, *, item_row=None, job_row=N
         "category": category,
         "detail": detail,
         "action_summary": action_summary,
+        "plain_summary": _plain_failure_summary(
+            original_url=original_url,
+            stage=stage,
+            category=category,
+            detail=detail,
+            host_approval=host_approval,
+            is_acquisition_failure=True,
+            needs_selection=needs_selection,
+        ),
         "retry_at": retry_at,
         "host_approval": host_approval,
     }
@@ -379,6 +572,63 @@ def draft_item_ids(connection, item_ids):
         }
     except sqlite3.OperationalError:
         return set()
+
+
+def drafts_for_items(connection, item_ids):
+    """Batch-fetch active recovery drafts keyed by item_id."""
+    ids = [int(i) for i in item_ids]
+    if not ids:
+        return {}
+    placeholders = ",".join("?" for _ in ids)
+    try:
+        rows = connection.execute(
+            "SELECT item_id, target_url, title, attribution, coverage, source_text, note, "
+            f"updated_at, revision, confirm_token FROM recovery_drafts "
+            f"WHERE active = 1 AND item_id IN ({placeholders})",
+            tuple(ids),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return {}
+    return {
+        row[0]: {
+            "item_id": row[0],
+            "target_url": row[1],
+            "title": row[2],
+            "attribution": row[3],
+            "coverage": row[4],
+            "source_text": row[5],
+            "note": row[6],
+            "updated_at": row[7],
+            "revision": int(row[8]),
+            "confirm_token": row[9] or "",
+        }
+        for row in rows
+    }
+
+
+def draft_states_for_items(connection, item_ids):
+    """Batch-fetch draft fencing metadata keyed by item_id."""
+    ids = [int(i) for i in item_ids]
+    if not ids:
+        return {}
+    placeholders = ",".join("?" for _ in ids)
+    try:
+        rows = connection.execute(
+            "SELECT item_id, revision, active, client_token, client_seq FROM recovery_drafts "
+            f"WHERE item_id IN ({placeholders})",
+            tuple(ids),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return {}
+    return {
+        row[0]: {
+            "revision": int(row[1]),
+            "active": bool(row[2]),
+            "client_token": row[3] or "",
+            "client_seq": int(row[4] or 0),
+        }
+        for row in rows
+    }
 
 
 def _deactivate_draft_in_tx(connection, item_id, *, now):
@@ -552,7 +802,7 @@ def save_draft(
             raise ValueError("Source item not found.")
         if origin[1] == "resolved" or source_links.is_resolved(connection, item_id):
             raise ValueError("This capture is already linked to a direct source item.")
-        revision, _confirm = _upsert_draft_in_tx(
+        revision, confirm_token = _upsert_draft_in_tx(
             connection,
             item_id,
             target_url=target_url,
@@ -566,7 +816,12 @@ def save_draft(
             client_token=client_token,
             client_seq=client_seq,
         )
-    return {"saved": True, "updated_at": now, "revision": revision}
+    return {
+        "saved": True,
+        "updated_at": now,
+        "revision": revision,
+        "confirm_token": confirm_token,
+    }
 
 
 def discard_draft(database, item_id):
