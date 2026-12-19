@@ -46,6 +46,6 @@ The owner evaluated 3 rounds of live interactive browser prototypes on both desk
 - **Floating `+` action button** opening a bottom-sheet capture modal for effortless one-thumb URL/note submission.
 - Tapping any card opens a full-screen slide-over reader or 5-second unblock sheet.
 
-## Open policy decision (tracked as HITL issue)
+## Personal capture policy
 
-During UX alignment, the owner expressed wanting captured links to *"work like if I was accessing it in a regular browser"* without manual per-domain allowlist friction or `robots.txt` handicaps. Because changing domain allowlist and `robots.txt` rules alters settled policy in `docs/grill.md`, `docs/specs/0002-ingestion-and-source-understanding.md`, and `#23`, that policy change is tracked as an explicit HITL decision issue before modifying fetch-policy code.
+[Decision #30](../grill.md#acquisition-of-personal-captures-30) defines the Engine controls and acquisition behavior for production. The prototype only simulates these settings. Automatic approval uses local rules, uncertain hosts require a decision, and personal captures skip robots checks by default. Scheduled discovery keeps its existing policy.
