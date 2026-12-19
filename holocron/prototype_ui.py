@@ -166,9 +166,10 @@ body:not(.phone-preview) #viewport {
   border-radius: 999px;
 }
 #proto-switcher .ps-reset:hover { color: #fff; background: rgba(255,255,255,0.1); }
-@media (max-width: 720px) {
-  #proto-switcher { bottom: 76px; }
-  #proto-switcher .ps-tag, #proto-switcher .ps-device-wrap { display: none; }
+body:has(.overlay) #proto-switcher { display: none; }
+@media (max-width: 860px) {
+  #proto-switcher { bottom: 76px; left: 12px; transform: none; }
+  #proto-switcher > :not(.ps-reset) { display: none !important; }
 }
 
 #proto-toast {
@@ -556,6 +557,7 @@ body:not(.phone-preview) #viewport {
   bottom: 0;
   width: 10px;
   cursor: ew-resize;
+  touch-action: none;
   z-index: 20;
   display: flex;
   align-items: center;
@@ -764,7 +766,7 @@ body.resizing-sheet { user-select: none; cursor: ew-resize; }
   .focus-cols { grid-template-columns: 1fr; }
   .overlay { align-items: flex-end; padding: 0; }
   .modal-card, .focus-modal { border-radius: 20px 20px 0 0; padding: 20px 18px 28px; max-height: 92vh; }
-  .sheet-panel { width: 100%; border-left: 0; padding: 18px 16px 96px; }
+  .sheet-panel { width: 100%; min-width: 0; max-width: 100%; border-left: 0; padding: 18px 16px 96px; }
 }
 body.phone-preview .desktop-only { display: none !important; }
 body.phone-preview .mobile-only { display: block !important; }
@@ -776,7 +778,7 @@ body:not(.phone-preview) .mob-scroll { padding: 14px 14px 144px; }
 body.phone-preview .focus-cols { grid-template-columns: 1fr; }
 body.phone-preview .overlay { align-items: flex-end; padding: 0; }
 body.phone-preview .modal-card, body.phone-preview .focus-modal { border-radius: 20px 20px 0 0; padding: 20px 18px 28px; max-height: 90%; }
-body.phone-preview .sheet-panel { width: 100%; border-left: 0; padding: 18px 16px 86px; }
+body.phone-preview .sheet-panel { width: 100%; min-width: 0; max-width: 100%; border-left: 0; padding: 18px 16px 86px; }
 </style>
 </head>
 <body>
@@ -948,8 +950,35 @@ body.phone-preview .sheet-panel { width: 100%; border-left: 0; padding: 18px 16p
     u.searchParams.set("variant", currentVariant);
     if (currentDevice === "phone") u.searchParams.set("device", "phone");
     else u.searchParams.delete("device");
-    history.replaceState(null, "", u.toString());
+    history.replaceState(history.state, "", u.toString());
   }
+
+  // Keep the panel in browser history so Back returns to the current workspace.
+  function setPanel(panel) {
+    state.activeItemId = panel?.itemId ?? null;
+    state.engineOpen = panel?.kind === "engine";
+    state.captureModalOpen = panel?.kind === "capture";
+  }
+
+  function openPanel(kind, itemId = null) {
+    const panel = { kind, itemId };
+    history.pushState({ panel }, "");
+    setPanel(panel);
+    state.readerTab = "brief";
+    saveState();
+    render();
+  }
+
+  function closePanel() {
+    if (history.state?.panel) history.back();
+  }
+
+  window.addEventListener("popstate", event => {
+    setPanel(event.state?.panel);
+    saveState();
+    render();
+  });
+  setPanel(history.state?.panel);
 
   let toastTimer = null;
   function toast(msg) {
@@ -1061,10 +1090,10 @@ body.phone-preview .sheet-panel { width: 100%; border-left: 0; padding: 18px 16p
         }, 2000);
       }
     });
-    state.captureModalOpen = false;
     saveState();
     toast(lines.length > 1 ? `Captured ${lines.length} links — working quietly.` : "Captured — handling in background.");
-    render();
+    if (state.captureModalOpen) closePanel();
+    else render();
   }
 
   function submitUnblock(id) {
@@ -1096,10 +1125,10 @@ body.phone-preview .sheet-panel { width: 100%; border-left: 0; padding: 18px 16p
     item.originalText = det.text || `Retained content from ${targetUrl}.`;
     if (draft.note.trim()) item.note = draft.note.trim();
     delete state.drafts[id];
-    state.activeItemId = id;
     state.settings.usedToday += 1;
-    saveState();
     toast("Unblocked & summarized!");
+    if (!state.activeItemId) return openPanel("reader", id);
+    saveState();
     render();
   }
 
@@ -1230,8 +1259,8 @@ body.phone-preview .sheet-panel { width: 100%; border-left: 0; padding: 18px 16p
     const widthStyle = isDesktop ? `style="--sheet-width:${Math.round(state.sheetWidth || 640)}px;"` : "";
     const twoCol = isDesktop && (state.sheetWidth || 640) >= 820;
     return `
-      <div class="overlay right" data-action="close-overlays">
-        <aside class="sheet-panel" id="reader-sheet" ${widthStyle} onclick="event.stopPropagation()">
+      <div class="overlay right">
+        <aside class="sheet-panel" id="reader-sheet" ${widthStyle}>
           ${isDesktop ? `<div class="sheet-resizer" id="sheet-resizer" title="Drag to resize reader (double-click to reset)"></div>` : ""}
           <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px;">
             <button class="btn ghost sm" data-action="close-overlays">← Back</button>
@@ -1315,8 +1344,8 @@ body.phone-preview .sheet-panel { width: 100%; border-left: 0; padding: 18px 16p
     const working = state.items.filter(i => i.status === "working").length;
     const blocked = state.items.filter(i => i.status === "blocked").length;
     return `
-      <div class="overlay right" data-action="close-overlays">
-        <aside class="sheet-panel" style="width:min(460px,100%);" onclick="event.stopPropagation()">
+      <div class="overlay right">
+        <aside class="sheet-panel" style="width:min(460px,100%);">
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:18px;">
             <div>
               <div class="muted" style="text-transform:uppercase;letter-spacing:0.1em;font-size:10.5px;color:var(--kyber);">Engine &amp; Settings</div>
@@ -1360,8 +1389,8 @@ body.phone-preview .sheet-panel { width: 100%; border-left: 0; padding: 18px 16p
   function renderCaptureModal() {
     if (!state.captureModalOpen) return "";
     return `
-      <div class="overlay" data-action="close-overlays">
-        <div class="modal-card" onclick="event.stopPropagation()">
+      <div class="overlay">
+        <div class="modal-card">
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
             <div><h3 style="font-size:17px;">Send to Holocron</h3><div class="muted">Paste URL(s) or a snippet — handled quietly in background</div></div>
             <button class="btn ghost sm" data-action="close-overlays">✕</button>
@@ -1619,7 +1648,7 @@ body.phone-preview .sheet-panel { width: 100%; border-left: 0; padding: 18px 16p
       const id = Number(rawBox.getAttribute("data-draft-raw"));
       updateDraft(id, { raw: rawBox.value });
       rawBox.classList.toggle("expanded", Boolean(rawBox.value));
-      const lbl = document.querySelector(`[data-detect-label="${id}"]`);
+      const lbl = rawBox.closest(".inline-unblock").querySelector(`[data-detect-label="${id}"]`);
       if (lbl) lbl.textContent = detectSmart(rawBox.value).label;
       return;
     }
@@ -1644,6 +1673,7 @@ body.phone-preview .sheet-panel { width: 100%; border-left: 0; padding: 18px 16p
   });
 
   document.addEventListener("click", e => {
+    if (e.target.matches(".overlay")) return closePanel();
     const el = e.target.closest("[data-action]");
     if (!el) return;
     const action = el.getAttribute("data-action");
@@ -1651,11 +1681,11 @@ body.phone-preview .sheet-panel { width: 100%; border-left: 0; padding: 18px 16p
     else if (action === "c-nav") { state.tab = el.getAttribute("data-tab"); state.filter = el.getAttribute("data-filter") || "all"; state.topicFilter = ""; state.activeItemId = null; saveState(); render(); }
     else if (action === "c-topic") { state.tab = "home"; state.filter = "all"; state.topicFilter = el.getAttribute("data-topic") || ""; saveState(); render(); }
     else if (action === "set-filter") { state.filter = el.getAttribute("data-filter"); saveState(); render(); }
-    else if (action === "open-item") { state.activeItemId = Number(el.getAttribute("data-id")); state.readerTab = "brief"; saveState(); render(); }
+    else if (action === "open-item") openPanel("reader", Number(el.dataset.id));
     else if (action === "reader-tab") { state.readerTab = el.getAttribute("data-rtab"); saveState(); render(); }
-    else if (action === "open-capture") { state.captureModalOpen = true; render(); }
-    else if (action === "open-engine") { state.engineOpen = true; render(); }
-    else if (action === "close-overlays") { state.captureModalOpen = false; state.engineOpen = false; state.activeItemId = null; saveState(); render(); }
+    else if (action === "open-capture") openPanel("capture");
+    else if (action === "open-engine") openPanel("engine");
+    else if (action === "close-overlays") closePanel();
     else if (action === "toggle-sidebar") { state.sidebarCollapsed = !state.sidebarCollapsed; saveState(); render(); }
     else if (action === "toggle-magic") { state.settings.magicEnabled = !state.settings.magicEnabled; saveState(); toast(state.settings.magicEnabled ? "Background magic running." : "Paused."); render(); }
     else if (action === "toggle-autofetch") { state.settings.autoFetchSubmitted = !state.settings.autoFetchSubmitted; saveState(); render(); }
@@ -1683,30 +1713,37 @@ body.phone-preview .sheet-panel { width: 100%; border-left: 0; padding: 18px 16p
   document.getElementById("ps-reset").addEventListener("click", () => { state = initialData(); saveState(); toast("Demo state reset."); render(); });
 
   // Drag-to-resize Slide-Over Reader
-  let resizing = false;
+  let resizeStart = null;
   document.addEventListener("pointerdown", e => {
     const handle = e.target.closest("#sheet-resizer");
-    if (!handle) return;
+    if (!handle || e.button !== 0) return;
     e.preventDefault();
-    resizing = true;
+    resizeStart = { x: e.clientX, width: state.sheetWidth };
+    handle.setPointerCapture(e.pointerId);
     document.body.classList.add("resizing-sheet");
   });
   document.addEventListener("pointermove", e => {
-    if (!resizing) return;
+    if (!resizeStart) return;
     const minW = 380;
     const maxW = Math.floor(window.innerWidth * 0.94);
-    const nextW = Math.max(minW, Math.min(maxW, window.innerWidth - e.clientX));
+    const nextW = Math.max(minW, Math.min(maxW, resizeStart.width + resizeStart.x - e.clientX));
     state.sheetWidth = nextW;
     const sheet = document.getElementById("reader-sheet");
     if (sheet) sheet.style.setProperty("--sheet-width", `${Math.round(nextW)}px`);
   });
-  document.addEventListener("pointerup", () => {
-    if (!resizing) return;
-    resizing = false;
+  function finishResize() {
+    if (!resizeStart) return;
+    const changed = state.sheetWidth !== resizeStart.width;
+    resizeStart = null;
     document.body.classList.remove("resizing-sheet");
-    saveState();
-    render();
-  });
+    // Preserve the handle between clicks so double-click can reset the width.
+    if (changed) {
+      saveState();
+      render();
+    }
+  }
+  document.addEventListener("pointerup", finishResize);
+  document.addEventListener("pointercancel", finishResize);
   document.addEventListener("dblclick", e => {
     if (!e.target.closest("#sheet-resizer")) return;
     state.sheetWidth = 640;
@@ -1715,16 +1752,15 @@ body.phone-preview .sheet-panel { width: 100%; border-left: 0; padding: 18px 16p
   });
 
   document.addEventListener("keydown", e => {
+    if (e.key === "Escape" && !e.isComposing && history.state?.panel) {
+      closePanel();
+      return;
+    }
     const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : "";
     if (tag === "input" || tag === "textarea" || tag === "select" || (e.target && e.target.isContentEditable)) return;
     if (e.key === "[") { e.preventDefault(); state.sidebarCollapsed = !state.sidebarCollapsed; saveState(); render(); }
     else if (e.key === "ArrowLeft") { e.preventDefault(); cycle(-1); }
     else if (e.key === "ArrowRight") { e.preventDefault(); cycle(1); }
-    else if (e.key === "Escape") {
-      if (state.captureModalOpen || state.engineOpen || state.activeItemId) {
-        state.captureModalOpen = false; state.engineOpen = false; state.activeItemId = null; render();
-      }
-    }
   });
 
   render();
