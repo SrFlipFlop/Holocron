@@ -24,7 +24,7 @@ def _citation(c):
 def _analysis(connection, aid, version_id):
     analysis = connection.execute('SELECT brief_summary,detailed_summary,explanation_depth FROM analyses WHERE id=?', (aid,)).fetchone()
     brief, detailed, depth = analysis
-    label = explanation_depth.PROFILES[depth][0] if depth in explanation_depth.PROFILES else 'Unknown (legacy analysis)'
+    label = explanation_depth.reader_label(depth)
     body = f'<p class="hr-byline">Requested explanation depth: {esc(label)}</p>'
     body += f'<h2>Brief summary</h2><p class="hr-brief">{esc(brief)}</p>'
     body += '<h2>Takeaways</h2><ol class="hr-takeaways">'
@@ -563,11 +563,7 @@ def reader_payload(connection, item_id):
 
     if analysis:
         aid, brief_summary, detailed_summary, depth = analysis
-        depth_label = (
-            explanation_depth.PROFILES[depth][0]
-            if depth in explanation_depth.PROFILES
-            else 'Unknown (legacy analysis)'
-        )
+        depth_label = explanation_depth.reader_label(depth)
         raw_claims = connection.execute(
             'SELECT c.text,p.id,p.text FROM claims c LEFT JOIN passages p ON p.version_id=? '
             'AND p.ordinal=c.passage_ordinal WHERE c.analysis_id=? ORDER BY c.id',
