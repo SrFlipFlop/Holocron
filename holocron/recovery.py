@@ -6,7 +6,7 @@ import re
 import sqlite3
 import uuid
 
-from . import social, source_links, source_versions
+from . import acquisition_policy, social, source_links, source_versions
 from .db import connect
 from .redaction import redact_text
 from .urls import canonical_url
@@ -70,14 +70,52 @@ def explain_acquisition_failure(connection, item_id, *, item_row=None, job_row=N
     if item_row is None:
         return None
     original_url, item_status = item_row[0], item_row[1]
+    blocked_host = None
+    blocked_host_reason = None
+    blocked_host_approvable = False
+    acquisition_scope = None
     if job_row is None:
-        job_row = connection.execute(
-            "SELECT status, last_error, retry_at FROM jobs WHERE item_id = ?",
-            (item_id,),
-        ).fetchone()
+        try:
+            job_row = connection.execute(
+                "SELECT status, last_error, retry_at, blocked_host, blocked_host_reason, "
+                "blocked_host_approvable, acquisition_scope FROM jobs WHERE item_id = ?",
+                (item_id,),
+            ).fetchone()
+        except sqlite3.OperationalError:
+            job_row = connection.execute(
+                "SELECT status, last_error, retry_at FROM jobs WHERE item_id = ?",
+                (item_id,),
+            ).fetchone()
+    elif len(job_row) == 3 and job_row[0] == "needs_owner_action":
+        try:
+            extra = connection.execute(
+                "SELECT blocked_host, blocked_host_reason, blocked_host_approvable, acquisition_scope "
+                "FROM jobs WHERE item_id = ?",
+                (item_id,),
+            ).fetchone()
+        except sqlite3.OperationalError:
+            extra = None
+        if extra:
+            blocked_host, blocked_host_reason, blocked_host_approvable, acquisition_scope = (
+                extra[0], extra[1], bool(extra[2]), extra[3]
+            )
     job_status = job_row[0] if job_row else None
     raw_error = job_row[1] if job_row else ""
     retry_at = job_row[2] if job_row else None
+    if job_row and len(job_row) >= 7:
+        blocked_host, blocked_host_reason, blocked_host_approvable, acquisition_scope = (
+            job_row[3], job_row[4], bool(job_row[5]), job_row[6]
+        )
+    host_approval = (
+        acquisition_policy.describe_host_block(
+            host=blocked_host,
+            reason_code=blocked_host_reason,
+            approvable=blocked_host_approvable,
+            scope=acquisition_scope,
+        )
+        if job_status == "needs_owner_action" and blocked_host
+        else None
+    )
 
     if item_status == "resolved" or job_status == "resolved" or source_links.is_resolved(connection, item_id):
         return {
@@ -87,6 +125,7 @@ def explain_acquisition_failure(connection, item_id, *, item_row=None, job_row=N
             "detail": "",
             "action_summary": "This capture is already linked to a direct source item.",
             "retry_at": None,
+            "host_approval": None,
         }
 
     attempt = _latest_attempt(connection, item_id)
@@ -122,6 +161,7 @@ def explain_acquisition_failure(connection, item_id, *, item_row=None, job_row=N
                     "(including links in comments) or copy the post text you want retained."
                 ),
                 "retry_at": retry_at,
+                "host_approval": None,
             }
         return {
             "is_acquisition_failure": False,
@@ -133,41 +173,51 @@ def explain_acquisition_failure(connection, item_id, *, item_row=None, job_row=N
                 "or replace source material manually."
             ),
             "retry_at": retry_at,
+            "host_approval": None,
         }
 
     # Determine actual failed stage from recorded stage prefix or error semantics.
     stage = "Source acquisition"
     lowered = detail.lower()
-    for prefix, label in _STAGE_PREFIXES:
-        if detail.startswith(prefix):
-            stage = label
-            break
+    if host_approval is not None:
+        stage = "Source access policy"
     else:
-        if any(
-            phrase in lowered
-            for phrase in (
-                "approve this publisher host",
-                "holocron_allowed_hosts",
-                "private address",
-                "port is not allowed",
-                "downgrade from https to http",
-            )
-        ):
-            stage = "Source access policy"
-        elif any(
-            phrase in lowered
-            for phrase in ("too little extractable text", "no source text was extracted")
-        ):
-            stage = "Content extraction"
-        elif "robots.txt" in lowered or "robots rules" in lowered:
-            stage = "Publisher robots.txt"
-        elif original_url.startswith(("http://", "https://")):
-            stage = "Article fetch"
+        for prefix, label in _STAGE_PREFIXES:
+            if detail.startswith(prefix):
+                stage = label
+                break
+        else:
+            if any(
+                phrase in lowered
+                for phrase in (
+                    "approve this publisher host",
+                    "host approval required for",
+                    "holocron_allowed_hosts",
+                    "private address",
+                    "port is not allowed",
+                    "downgrade from https to http",
+                )
+            ):
+                stage = "Source access policy"
+            elif any(
+                phrase in lowered
+                for phrase in ("too little extractable text", "no source text was extracted")
+            ):
+                stage = "Content extraction"
+            elif "robots.txt" in lowered or "robots rules" in lowered:
+                stage = "Publisher robots.txt"
+            elif original_url.startswith(("http://", "https://")):
+                stage = "Article fetch"
 
     http_match = _HTTP_CODE_RE.search(detail)
     http_code = int(http_match.group(1)) if http_match else None
 
-    if "robots rules disallow" in lowered or (stage == "Publisher robots.txt" and "disallow" in lowered):
+    if host_approval is not None:
+        category = "Host approval or access policy"
+        action_summary = (
+            f"{host_approval['host']}: {host_approval['reason']} {host_approval['retention_notice']}"
+        )
+    elif "robots rules disallow" in lowered or (stage == "Publisher robots.txt" and "disallow" in lowered):
         category = "Robots disallow"
         action_summary = (
             "The publisher's robots.txt explicitly disallows automated fetching for this URL. "
@@ -260,6 +310,7 @@ def explain_acquisition_failure(connection, item_id, *, item_row=None, job_row=N
         "detail": detail,
         "action_summary": action_summary,
         "retry_at": retry_at,
+        "host_approval": host_approval,
     }
 
 
@@ -977,7 +1028,7 @@ def commit_recovery(
                     (target_item_id, capture_url, note, now),
                 )
                 connection.execute(
-                    "INSERT OR IGNORE INTO jobs (item_id, created_at) VALUES (?, ?)",
+                    "INSERT OR IGNORE INTO jobs (item_id, created_at, acquisition_scope) VALUES (?, ?, 'personal')",
                     (target_item_id, now),
                 )
                 connection.execute(
@@ -1035,12 +1086,13 @@ def commit_recovery(
                 if existing_job:
                     connection.execute(
                         "UPDATE jobs SET status = 'proposed', last_error = NULL, retry_at = NULL, "
-                        "refresh_requested = 0, lease_until = NULL, claim_token = NULL WHERE item_id = ?",
+                        "refresh_requested = 0, lease_until = NULL, claim_token = NULL, "
+                        "blocked_host = NULL, blocked_host_reason = NULL, blocked_host_approvable = 0 WHERE item_id = ?",
                         (target_item_id,),
                     )
                 else:
                     connection.execute(
-                        "INSERT INTO jobs (item_id, status, created_at) VALUES (?, 'proposed', ?)",
+                        "INSERT INTO jobs (item_id, status, created_at, acquisition_scope) VALUES (?, 'proposed', ?, 'personal')",
                         (target_item_id, now),
                     )
                 connection.execute(
@@ -1051,12 +1103,13 @@ def commit_recovery(
                 if existing_job:
                     connection.execute(
                         "UPDATE jobs SET status = 'waiting', last_error = NULL, retry_at = NULL, "
-                        "refresh_requested = 0, lease_until = NULL, claim_token = NULL WHERE item_id = ?",
+                        "refresh_requested = 0, lease_until = NULL, claim_token = NULL, "
+                        "blocked_host = NULL, blocked_host_reason = NULL, blocked_host_approvable = 0 WHERE item_id = ?",
                         (target_item_id,),
                     )
                 else:
                     connection.execute(
-                        "INSERT INTO jobs (item_id, status, created_at) VALUES (?, 'waiting', ?)",
+                        "INSERT INTO jobs (item_id, status, created_at, acquisition_scope) VALUES (?, 'waiting', ?, 'personal')",
                         (target_item_id, now),
                     )
                 connection.execute(

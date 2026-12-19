@@ -173,6 +173,21 @@ def _reader(connection, item_id, analysis_id=None):
         )
         guide_cta_label = 'Continue guided recovery draft →' if draft else 'Open guided recovery →'
         guide_summary = ''
+        approve_box = ''
+        host_approval = failure.get('host_approval') if failure else None
+        if host_approval and host_approval.get('approvable'):
+            approve_box = (
+                f'<section id="approve-host">'
+                f'<h3>Approve exact host for personal captures</h3>'
+                f'<p><strong>Host:</strong> {esc(host_approval["host"])} · '
+                f'<strong>Reason:</strong> {esc(host_approval["reason"])}</p>'
+                f'<p>{esc(host_approval["retention_notice"])}</p>'
+                f'<form method="post" action="/hosts/approve">'
+                f'<input type="hidden" name="host" value="{esc(host_approval["host"])}">'
+                f'<input type="hidden" name="item_id" value="{item_id}">'
+                f'<button type="submit">Approve host</button>'
+                f'</form></section>'
+            )
         if failure and failure['is_acquisition_failure']:
             guide_summary = (
                 f'<p><strong>Failed stage:</strong> {esc(failure["stage"])} · '
@@ -189,6 +204,7 @@ def _reader(connection, item_id, analysis_id=None):
                 'with a chosen URL and/or pasted text, and review everything before queuing analysis.</p>'
             )
         guide_box = (
+            f'{approve_box}'
             f'<section id="guided-recovery"><h3>Guided manual recovery</h3>'
             f'{guide_summary}'
             f'<p><a href="/items/{item_id}/recover"><strong>{guide_cta_label}</strong></a></p></section>'

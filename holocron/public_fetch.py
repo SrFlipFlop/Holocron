@@ -19,6 +19,7 @@ import urllib.error
 from urllib.parse import urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
 
+from . import acquisition_policy
 from .urls import canonical_url, is_public_ip
 
 DEFAULT_TIMEOUT_SECONDS = 20.0
@@ -346,6 +347,7 @@ def read_public_bytes(
     parts = urlsplit(canonical)
     scheme = parts.scheme.lower()
     host = parts.hostname
+    wire_host = host if host.isascii() else host.encode("idna").decode("ascii")
     port = _resolve_allowed_port(parts, allowed_ports)
     target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
 
@@ -357,11 +359,11 @@ def read_public_bytes(
 
     _remaining_timeout(active_deadline)
     addresses = getattr(_BUDGET_LOCAL, "addresses", None)
-    key = (host, port)
+    key = (wire_host, port)
     if addresses is not None and key in addresses:
         pinned = addresses[key]
     else:
-        pinned = resolve_public_addresses(host, port, deadline=active_deadline)
+        pinned = resolve_public_addresses(wire_host, port, deadline=active_deadline)
         if addresses is not None:
             addresses[key] = pinned
     _remaining_timeout(active_deadline)
@@ -369,7 +371,7 @@ def read_public_bytes(
     tracker = _SocketTracker()
     if scheme == "https":
         conn = _PinnedHTTPSConnection(
-            host,
+            wire_host,
             port,
             pinned_addresses=pinned,
             deadline=active_deadline,
@@ -377,7 +379,7 @@ def read_public_bytes(
         )
     else:
         conn = _PinnedHTTPConnection(
-            host,
+            wire_host,
             port,
             pinned_addresses=pinned,
             deadline=active_deadline,
@@ -544,6 +546,9 @@ def fetch_public_document(
     url,
     *,
     allowed_hosts=None,
+    auto_approve=False,
+    respect_robots=True,
+    acquisition_scope=None,
     read_hop=None,
     max_redirects=DEFAULT_MAX_REDIRECTS,
     timeout=DEFAULT_TIMEOUT_SECONDS,
@@ -552,7 +557,13 @@ def fetch_public_document(
     allowed_ports=DEFAULT_ALLOWED_PORTS,
 ):
     """Fetch a public document across bounded validated redirects with shared time/robots/host policy."""
-    allowed, managed = _normalize_allowed_hosts(allowed_hosts)
+    raw_allowed, managed = _normalize_allowed_hosts(allowed_hosts)
+    allowed = acquisition_policy.normalize_allowed_set(raw_allowed)
+    effective_scope = (
+        acquisition_scope
+        if acquisition_scope is not None
+        else ("restricted" if managed else "unmanaged")
+    )
     if read_hop is not None:
         reader = read_hop
     else:
@@ -574,9 +585,16 @@ def fetch_public_document(
         key = (origin_scheme, origin_netloc)
         if key in robots_cache:
             return robots_cache[key]
-        # A rules decision is reusable only with the same host and port approvals.
+        # A rules decision is reusable only with the same host, port, and approval policy.
         # Fixture/custom readers have independent trust and freshness boundaries.
-        shared_key = (origin_scheme, origin_netloc, frozenset(allowed), tuple(sorted(allowed_ports)), managed)
+        shared_key = (
+            origin_scheme,
+            origin_netloc,
+            frozenset(allowed),
+            tuple(sorted(allowed_ports)),
+            managed,
+            bool(auto_approve),
+        )
         if read_hop is None:
             cached = _cached_robots(shared_key)
             if cached is not None:
@@ -593,7 +611,13 @@ def fetch_public_document(
             visited_robots.add(current_robots)
             robots_parts = urlsplit(current_robots)
             _resolve_allowed_port(robots_parts, allowed_ports)
-            _require_allowed_host(robots_parts.hostname, allowed, managed)
+            acquisition_policy.require_host_access(
+                current_robots,
+                allowed_hosts=allowed,
+                auto_approve=auto_approve,
+                scope=effective_scope,
+                managed=managed,
+            )
             try:
                 body = reader(current_robots, ROBOTS_MAX_BYTES, html_only=False)
                 break
@@ -629,11 +653,18 @@ def fetch_public_document(
             visited.add(current)
             parts = urlsplit(current)
             _resolve_allowed_port(parts, allowed_ports)
-            _require_allowed_host(parts.hostname, allowed, managed)
-            with _resource_stage(FetchStage.ROBOTS):
-                robots = _load_robots(parts.scheme, parts.netloc)
-                if not robots.can_fetch("Holocron", current):
-                    raise ValueError("Publisher robots rules disallow this URL.")
+            acquisition_policy.require_host_access(
+                current,
+                allowed_hosts=allowed,
+                auto_approve=auto_approve,
+                scope=effective_scope,
+                managed=managed,
+            )
+            if respect_robots:
+                with _resource_stage(FetchStage.ROBOTS):
+                    robots = _load_robots(parts.scheme, parts.netloc)
+                    if not robots.can_fetch("Holocron", current):
+                        raise ValueError("Publisher robots rules disallow this URL.")
             limit = max_bytes_for_url(current)
             try:
                 with _resource_stage(FetchStage.ARTICLE):

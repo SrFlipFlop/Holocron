@@ -250,14 +250,16 @@ class SchedulingTest(unittest.TestCase):
 
     def test_revoked_host_before_worker_claim_prevents_network_and_inference(self):
         from holocron import runtime
-        self.configure(hours_start='00:00', hours_end='00:00', allowed_hosts='example.com', hosts_consent='yes')
+        self.configure(hours_start='00:00', hours_end='00:00', allowed_hosts='example.com', hosts_consent='yes',
+                       auto_approve_personal_links='no')
         self.request('/capture', data=dict(url='https://example.com/revoked', note='Still retained'))
         changed = False
         def clock_now(_):
             nonlocal changed
             if not changed:
                 changed = True
-                self.configure(hours_start='00:00', hours_end='00:00', allowed_hosts='')
+                self.configure(hours_start='00:00', hours_end='00:00', allowed_hosts='',
+                               auto_approve_personal_links='no')
             return datetime.fromisoformat('2026-12-12T12:00:00+00:00')
         reads, inference = [], []
         def read(url, max_bytes, *, html_only=True):
@@ -273,7 +275,7 @@ class SchedulingTest(unittest.TestCase):
         self.assertEqual(reads, [])
         self.assertEqual(inference, [])
         body = self.request('/items/1')[1]
-        self.assertIn('Approve this publisher host in Settings', body)
+        self.assertIn('approve this publisher host in Settings', body)
         self.assertIn('Still retained', body)
         self.assertIn('No model inference performed', self.request('/processing/attempts/1')[1])
 

@@ -7,6 +7,7 @@ import ssl
 import urllib.error
 
 from . import activity_usage as activity, public_fetch
+from .acquisition_policy import HostApprovalRequiredError
 from .analysis_provider import ProviderPause
 
 
@@ -25,6 +26,9 @@ class FailureDecision:
     model: str | None
     billing_mode: str
     observation: dict
+    blocked_host: str | None = None
+    blocked_host_reason: str | None = None
+    blocked_host_approvable: bool = False
 
 
 _FETCH_STAGE_LABELS = {
@@ -201,9 +205,18 @@ def classify_failure(error, *, stage, ended_dt, inferred_provider, model,
             "rate_limit_note": activity.extract_rate_limit_note(getattr(error, "headers", None)),
             "usage_note": "Attempt failed without provider-reported usage; consumption unknown.",
         }
+    blocked_host = None
+    blocked_host_reason = None
+    blocked_host_approvable = False
+    if stage == "prepare" and isinstance(error, HostApprovalRequiredError):
+        blocked_host = error.host
+        blocked_host_reason = error.reason_code
+        blocked_host_approvable = bool(error.personal_approvable)
     return FailureDecision(
         state=state, reason=reason, retry_at=retry_at, source_retry_at=source_retry_at,
         provider_error=provider_error, pause_reason=pause_reason, observed_backoff=observed_backoff,
         error_code=err_code, task_type=final_task, provider=final_provider, model=final_model,
         billing_mode=final_billing, observation=final_obs,
+        blocked_host=blocked_host, blocked_host_reason=blocked_host_reason,
+        blocked_host_approvable=blocked_host_approvable,
     )
