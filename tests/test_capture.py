@@ -1,4 +1,5 @@
 import base64
+import re
 import tempfile
 import threading
 import unittest
@@ -8,6 +9,15 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from holocron.app import create_server
+
+
+def published_content(request, page_id):
+    """Compare the published page independently of live workspace counters."""
+    status, document = request(f"/pages/{page_id}")[:2]
+    content = re.search(r"<main\b[^>]*>(.+?)</main>", document, re.DOTALL)
+    if status != 200 or not content:
+        raise AssertionError(f"Missing published page {page_id} (HTTP {status})")
+    return content.group(1)
 
 
 class CaptureFlowTest(unittest.TestCase):

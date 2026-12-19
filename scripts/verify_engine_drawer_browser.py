@@ -9,7 +9,13 @@ from playwright.sync_api import expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts.verify_browser import assert_layout_and_controls, start_loopback_server, stop_loopback_server
+from scripts.verify_browser import (
+    WORKSPACE_VIEWPORTS,
+    assert_layout_and_controls,
+    attach_error_listeners,
+    start_loopback_server,
+    stop_loopback_server,
+)
 
 
 def verify(browser, width, height):
@@ -21,11 +27,9 @@ def verify(browser, width, height):
         try:
             page = context.new_page()
             errors = []
-            page.on("pageerror", lambda error: errors.append(str(error)))
-            page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
-            page.expose_function("reportViolation", errors.append)
-            page.add_init_script("document.addEventListener('securitypolicyviolation', e => reportViolation(e.violatedDirective))")
+            attach_error_listeners(page, errors)
             page.goto(base)
+            assert page.evaluate("window.__holocronCspListenerInstalled")
             page.locator("[data-dismiss-setup]").click()
             page.reload()
             expect(page.locator("#first-run-setup-card")).to_be_hidden()
@@ -56,6 +60,6 @@ def verify(browser, width, height):
 if __name__ == "__main__":
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
-        for width, height in ((1440, 900), (1280, 800), (390, 844), (393, 844)):
-            verify(browser, width, height)
+        for viewport in WORKSPACE_VIEWPORTS.values():
+            verify(browser, **viewport)
         browser.close()

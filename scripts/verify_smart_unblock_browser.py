@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic desktop (1280x800) & mobile (390x844) Playwright verification for #33 smart unblock."""
+"""Deterministic desktop and mobile Playwright verification for #33 smart unblock."""
 
 from __future__ import annotations
 
@@ -17,29 +17,12 @@ from holocron import app
 from holocron.db import connect
 from holocron.worker import process_next
 from scripts.verify_browser import (
-    VIEWPORTS,
+    WORKSPACE_VIEWPORTS,
+    attach_error_listeners,
     assert_layout_and_controls,
     start_loopback_server,
     stop_loopback_server,
 )
-
-
-def _attach_error_listeners(page, errors: list[str]) -> None:
-    page.on("pageerror", lambda err: errors.append(f"pageerror: {err}"))
-    page.on(
-        "console",
-        lambda msg: errors.append(f"console.{msg.type}: {msg.text}")
-        if msg.type == "error"
-        else None,
-    )
-    page.add_init_script(
-        """() => {
-            window.__holocronCspViolations = [];
-            document.addEventListener('securitypolicyviolation', (ev) => {
-                window.__holocronCspViolations.push(`${ev.violatedDirective}:${ev.blockedURI}`);
-            });
-        }"""
-    )
 
 
 def _assert_obsidian_single_style_no_overflow(page, viewport: dict, label: str) -> None:
@@ -48,7 +31,7 @@ def _assert_obsidian_single_style_no_overflow(page, viewport: dict, label: str) 
             bg: getComputedStyle(document.body).backgroundColor,
             totalStyles: document.querySelectorAll('style').length,
             mainStyles: document.querySelector('main') ? document.querySelector('main').querySelectorAll('style').length : 0,
-            csp: window.__holocronCspViolations || [],
+            csp: window.__holocronCspListenerInstalled,
             scrollWidth: document.documentElement.scrollWidth,
             clientWidth: document.documentElement.clientWidth,
         })"""
@@ -56,7 +39,7 @@ def _assert_obsidian_single_style_no_overflow(page, viewport: dict, label: str) 
     assert info["bg"] == "rgb(9, 11, 16)", f"{label}: unexpected bg {info['bg']}"
     assert info["totalStyles"] == 1, f"{label}: expected 1 <style>, got {info['totalStyles']}"
     assert info["mainStyles"] == 0, f"{label}: unexpected inline <style> in <main>"
-    assert not info["csp"], f"{label}: CSP violations {info['csp']}"
+    assert info["csp"], f"{label}: CSP listener missing"
     assert info["scrollWidth"] <= info["clientWidth"] + 1, (
         f"{label}: horizontal overflow {info['scrollWidth']} > {info['clientWidth']}"
     )
@@ -116,7 +99,7 @@ def _verify_viewport(browser, name: str, viewport: dict) -> None:
             )
             page = ctx.new_page()
             page.set_default_timeout(10000)
-            _attach_error_listeners(page, errors)
+            attach_error_listeners(page, errors)
 
             # 1. Home strip renders plain-English summaries, collapsed More details, and strict host-approval gating.
             page.goto(base + "/")
@@ -279,10 +262,9 @@ def main() -> None:
     with sync_playwright() as p:
         browser = p.chromium.launch()
         try:
-            _verify_viewport(browser, "desktop", VIEWPORTS["desktop"])
-            print("PASS desktop (1280x800)")
-            _verify_viewport(browser, "mobile", VIEWPORTS["mobile"])
-            print("PASS mobile (390x844)")
+            for name, viewport in WORKSPACE_VIEWPORTS.items():
+                _verify_viewport(browser, name, viewport)
+                print(f"PASS unblock {name} ({viewport['width']}x{viewport['height']})")
         finally:
             browser.close()
 

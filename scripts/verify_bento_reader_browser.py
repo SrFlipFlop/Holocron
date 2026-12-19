@@ -16,27 +16,12 @@ if str(ROOT) not in sys.path:
 from holocron import app
 from holocron.worker import process_next
 from scripts.verify_browser import (
-    VIEWPORTS,
+    WORKSPACE_VIEWPORTS,
+    attach_error_listeners,
     assert_layout_and_controls,
     start_loopback_server,
     stop_loopback_server,
 )
-
-
-def _attach_error_listeners(page, errors: list[str]) -> None:
-    page.on("pageerror", lambda err: errors.append(f"pageerror: {err}"))
-    page.on(
-        "console",
-        lambda msg: errors.append(f"console.{msg.type}: {msg.text}") if msg.type == "error" else None,
-    )
-    page.add_init_script(
-        """() => {
-            window.__holocronCspViolations = [];
-            document.addEventListener('securitypolicyviolation', (ev) => {
-                window.__holocronCspViolations.push(`${ev.violatedDirective}:${ev.blockedURI}`);
-            });
-        }"""
-    )
 
 
 def _assert_clean_csp_and_style(page, label: str) -> None:
@@ -45,13 +30,13 @@ def _assert_clean_csp_and_style(page, label: str) -> None:
             bg: getComputedStyle(document.body).backgroundColor,
             totalStyles: document.querySelectorAll('style').length,
             mainStyles: document.querySelector('main') ? document.querySelector('main').querySelectorAll('style').length : 0,
-            csp: window.__holocronCspViolations || [],
+            csp: window.__holocronCspListenerInstalled,
         })"""
     )
     assert info["bg"] == "rgb(9, 11, 16)", f"{label}: unexpected bg {info['bg']}"
     assert info["totalStyles"] == 1, f"{label}: expected 1 <style>, got {info['totalStyles']}"
     assert info["mainStyles"] == 0, f"{label}: unexpected inline <style> in <main>"
-    assert not info["csp"], f"{label}: CSP violations {info['csp']}"
+    assert info["csp"], f"{label}: CSP listener missing"
 
 
 def _seed_dataset(database: Path) -> dict[str, int]:
@@ -159,7 +144,7 @@ def _run_desktop_viewport(browser, viewport: dict[str, int], label: str) -> None
             )
             page = ctx.new_page()
             page.set_default_timeout(10000)
-            _attach_error_listeners(page, errors)
+            attach_error_listeners(page, errors)
 
             # 1. Home Bento grid columns & cards
             page.goto(base + "/")
@@ -351,8 +336,7 @@ def _run_desktop_viewport(browser, viewport: dict[str, int], label: str) -> None
             stop_loopback_server(server, thread)
 
 
-def _run_mobile(browser) -> None:
-    viewport = VIEWPORTS["mobile"]
+def _run_mobile(browser, viewport) -> None:
     with tempfile.TemporaryDirectory(prefix="holocron-bento-mobile-") as tmpdir:
         database = Path(tmpdir) / "mobile.sqlite3"
         password = "pw-mobile"
@@ -369,7 +353,7 @@ def _run_mobile(browser) -> None:
             )
             page = ctx.new_page()
             page.set_default_timeout(10000)
-            _attach_error_listeners(page, errors)
+            attach_error_listeners(page, errors)
 
             for route in ("/", "/library"):
                 page.goto(base + route)
@@ -420,7 +404,7 @@ def _run_mobile(browser) -> None:
 
             ctx.close()
             assert not errors, f"mobile: unexpected browser errors: {errors}"
-            print("[PASS] mobile (390x844): single-column Bento, full-screen sheet, ← Back, tabs, standalone OK")
+            print(f"[PASS] mobile ({viewport['width']}x{viewport['height']}): single-column Bento, full-screen sheet, ← Back, tabs, standalone OK")
         finally:
             stop_loopback_server(server, thread)
 
@@ -429,9 +413,11 @@ def main() -> None:
     with sync_playwright() as p:
         browser = p.chromium.launch()
         try:
-            _run_desktop_viewport(browser, {"width": 1280, "height": 800}, "desktop-1280")
-            _run_desktop_viewport(browser, {"width": 1440, "height": 900}, "desktop-1440")
-            _run_mobile(browser)
+            for name, viewport in WORKSPACE_VIEWPORTS.items():
+                if viewport["width"] <= 860:
+                    _run_mobile(browser, viewport)
+                else:
+                    _run_desktop_viewport(browser, viewport, name)
         finally:
             browser.close()
 

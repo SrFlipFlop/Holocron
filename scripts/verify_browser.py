@@ -22,6 +22,25 @@ VIEWPORTS = {
     "desktop": {"width": 1280, "height": 800},
 }
 
+WORKSPACE_VIEWPORTS = {
+    **VIEWPORTS,
+    "desktop-wide": {"width": 1440, "height": 900},
+    "mobile-393": {"width": 393, "height": 844},
+}
+
+
+def attach_error_listeners(page, errors: list[str]) -> None:
+    page.on("pageerror", lambda err: errors.append(f"pageerror: {err}"))
+    page.on("console", lambda msg: errors.append(f"console.error: {msg.text}") if msg.type == "error" else None)
+    page.expose_function("reportViolation", errors.append)
+    page.add_init_script("""
+        document.addEventListener("securitypolicyviolation", event => {
+            window.reportViolation(`CSP: ${event.violatedDirective}:${event.blockedURI}`);
+        });
+        window.__holocronCspListenerInstalled = true;
+    """)
+
+
 LONG_URL = (
     "https://example.com/advisory/with/a/very/long/path/segment/to/verify/"
     "wrapping-behavior-across-narrow-mobile-viewports-without-overflow"

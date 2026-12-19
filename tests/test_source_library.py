@@ -171,7 +171,7 @@ class SourceLibraryTest(unittest.TestCase):
                          'proposed' if analyze_first else 'acquired')
         if analyze_first:
             self.assertEqual(self.request('/proposals/1/review', data={'decision': 'accept', 'acknowledge': 'yes'})[0], 200)
-            reviewed_page = self.request('/pages/1')[1]
+            reviewed_page = test_capture.published_content(self.request, 1)
         self.request('/items/1/refresh', data={})
         changed = dict(source, coverage='truncated')
         self.assertEqual(process_next(self.database, lambda _: changed, acquire_only=True), 'acquired')
@@ -187,11 +187,7 @@ class SourceLibraryTest(unittest.TestCase):
         if analyze_first:
             self.assertIn('Explanation of full', self.request('/analyses/1')[1])
             self.assertIn('Status: accept', self.request('/proposals/1')[1])
-            import re
-            self.assertEqual(
-                re.sub(r'name="csrf_token" value="[^"]+"', 'name="csrf_token" value="TOKEN"', reviewed_page),
-                re.sub(r'name="csrf_token" value="[^"]+"', 'name="csrf_token" value="TOKEN"', self.request('/pages/1')[1]),
-            )
+            self.assertEqual(test_capture.published_content(self.request, 1), reviewed_page)
         # Equal retained text AND scope continue to reuse the current observation.
         self.request('/items/1/refresh', data={})
         self.assertEqual(process_next(self.database, lambda _: changed, explain), 'proposed')

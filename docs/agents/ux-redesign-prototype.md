@@ -1,9 +1,7 @@
 # Holocron UX/UI Redesign — Validated Prototype Verdict
 
 Status: owner-validated prototype direction, 2026-12-16.
-Primary-source interactive prototype: `holocron/prototype_ui.py` on branch `ux-ui-redesign` (run with `python3 -m holocron.prototype_ui` → `http://127.0.0.1:8777/prototype?variant=1`).
-
-> **Throwaway rule:** `holocron/prototype_ui.py` is a primary-source interactive prototype for reference during implementation. Remove it from `ux-ui-redesign` before merging into `main`; preserve its commit in git history.
+The original interactive prototype is preserved in [commit 0c7775a](https://github.com/SrFlipFlop/Holocron/commit/0c7775a5c5957a949152952820a2672561181092). The production tree omits the throwaway implementation.
 
 ## Problem this redesign solves
 
