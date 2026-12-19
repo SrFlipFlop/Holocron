@@ -388,8 +388,8 @@ class SocialResolutionTest(unittest.TestCase):
         for path in (p1, p2, p3):
             _, doc, _ = self.request(path)
             self.assertIn("Status: Blocked", doc)
-            self.assertIn(f'action="{path}/recover/link"', doc)
-            self.assertIn(f'action="{path}/recover/text"', doc)
+            self.assertIn('id="smart-unblock"', doc)
+            self.assertIn(f'action="{path}/recover/smart"', doc)
             self.assertNotIn("Retained readable content", doc)
 
         # Complete direct-link fallback on p1 -> preserves original encounter and queues once.
@@ -699,8 +699,8 @@ class SocialResolutionTest(unittest.TestCase):
         for path in blocked_paths:
             _, doc, _ = self.request(path)
             self.assertIn("Status: Blocked", doc)
-            self.assertIn(f'action="{path}/recover/link"', doc)
-            self.assertIn(f'action="{path}/recover/text"', doc)
+            self.assertIn('id="smart-unblock"', doc)
+            self.assertIn(f'action="{path}/recover/smart"', doc)
 
         _, target_doc, _ = self.request(target_path)
         self.assertIn(short_ok, target_doc)
@@ -1033,8 +1033,8 @@ class SocialResolutionTest(unittest.TestCase):
             shell_path = shell_loc.removeprefix(self.base)
             _, doc, _ = self.request(shell_path)
             self.assertIn("Status: Blocked", doc)
-            self.assertIn(f'action="{shell_path}/recover/link"', doc)
-            self.assertIn(f'action="{shell_path}/recover/text"', doc)
+            self.assertIn('id="smart-unblock"', doc)
+            self.assertIn(f'action="{shell_path}/recover/smart"', doc)
             self.assertNotIn("Retained readable content", doc)
 
     def test_scheduling_process_now_and_workload_cap_reservations_across_social_and_redirect_resolution(self):

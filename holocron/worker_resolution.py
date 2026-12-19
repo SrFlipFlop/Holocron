@@ -6,7 +6,7 @@ from .urls import canonical_url
 from .worker_persistence import owns_lease
 
 
-def resolve_source(database, attempt, source, *, url, now, clock):
+def resolve_source(database, attempt, source, *, url, now, clock, acquisition_scope=None):
     """Return a terminal resolution status, or None when source preparation continues."""
     job_id, item_id, attempt_id = attempt.job_id, attempt.item_id, attempt.attempt_id
     resolution = source.get("resolution")
@@ -39,6 +39,7 @@ def resolve_source(database, attempt, source, *, url, now, clock):
                 source["target_url"],
                 now=now,
                 provenance="social post resolution",
+                acquisition_scope=acquisition_scope,
             )
             activity.finish_attempt(
                 connection, attempt_id, status="resolved",
@@ -81,7 +82,8 @@ def resolve_source(database, attempt, source, *, url, now, clock):
             )
             connection.execute(
                 "UPDATE jobs SET status = 'needs_owner_action', lease_until = NULL, claim_token = NULL, "
-                "last_error = ?, retry_at = NULL, refresh_requested = 0 WHERE id = ?",
+                "last_error = ?, retry_at = NULL, refresh_requested = 0, "
+                "blocked_host = NULL, blocked_host_reason = NULL, blocked_host_approvable = 0 WHERE id = ?",
                 (reason, job_id),
             )
             connection.execute("UPDATE source_items SET status = 'needs_owner_action' WHERE id = ?", (item_id,))
@@ -117,6 +119,7 @@ def resolve_source(database, attempt, source, *, url, now, clock):
                     now=now,
                     relation="redirect_resolution",
                     provenance="redirect resolution",
+                    acquisition_scope=acquisition_scope,
                 )
                 activity.finish_attempt(
                     connection, attempt_id, status="resolved",

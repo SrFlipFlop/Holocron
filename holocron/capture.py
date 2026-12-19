@@ -25,7 +25,8 @@ def _capture_one(connection, url, note, now):
     )
     if not source_links.is_resolved(connection, item_id):
         connection.execute(
-            "INSERT OR IGNORE INTO jobs (item_id, created_at) VALUES (?, ?)", (item_id, now)
+            "INSERT OR IGNORE INTO jobs (item_id, created_at, acquisition_scope) VALUES (?, ?, 'personal')",
+            (item_id, now),
         )
     return item_id, bool(created)
 
@@ -110,7 +111,7 @@ def recover_direct_link(database, origin_item_id, target_url, note=""):
             (target_item_id, target_url, note, now),
         )
         connection.execute(
-            "INSERT OR IGNORE INTO jobs (item_id, created_at) VALUES (?, ?)",
+            "INSERT OR IGNORE INTO jobs (item_id, created_at, acquisition_scope) VALUES (?, ?, 'personal')",
             (target_item_id, now),
         )
         connection.execute(
@@ -213,9 +214,10 @@ def select_social_source(database, item_id, *, selected_url="", mode="link", not
                 (item_id,),
             )
             connection.execute(
-                "INSERT INTO jobs (item_id, status, created_at) VALUES (?, ?, ?) "
+                "INSERT INTO jobs (item_id, status, created_at, acquisition_scope) VALUES (?, ?, ?, 'personal') "
                 "ON CONFLICT(item_id) DO UPDATE SET status = ?, lease_until = NULL, claim_token = NULL, "
-                "retry_at = NULL, last_error = NULL, refresh_requested = 0",
+                "retry_at = NULL, last_error = NULL, refresh_requested = 0, "
+                "blocked_host = NULL, blocked_host_reason = NULL, blocked_host_approvable = 0",
                 (item_id, new_job_status, now, new_job_status),
             )
             connection.execute("UPDATE source_items SET status = ? WHERE id = ?", (new_item_status, item_id))
@@ -382,12 +384,13 @@ def supply_source_text(
             if existing_job:
                 connection.execute(
                     "UPDATE jobs SET status = 'proposed', last_error = NULL, retry_at = NULL, "
-                    "refresh_requested = 0, lease_until = NULL, claim_token = NULL WHERE item_id = ?",
+                    "refresh_requested = 0, lease_until = NULL, claim_token = NULL, "
+                    "blocked_host = NULL, blocked_host_reason = NULL, blocked_host_approvable = 0 WHERE item_id = ?",
                     (item_id,),
                 )
             else:
                 connection.execute(
-                    "INSERT INTO jobs (item_id, status, created_at) VALUES (?, 'proposed', ?)",
+                    "INSERT INTO jobs (item_id, status, created_at, acquisition_scope) VALUES (?, 'proposed', ?, 'personal')",
                     (item_id, now),
                 )
             connection.execute("UPDATE source_items SET status = 'proposed' WHERE id = ?", (item_id,))
@@ -395,12 +398,13 @@ def supply_source_text(
             if existing_job:
                 connection.execute(
                     "UPDATE jobs SET status = 'waiting', last_error = NULL, retry_at = NULL, "
-                    "refresh_requested = 0, lease_until = NULL, claim_token = NULL WHERE item_id = ?",
+                    "refresh_requested = 0, lease_until = NULL, claim_token = NULL, "
+                    "blocked_host = NULL, blocked_host_reason = NULL, blocked_host_approvable = 0 WHERE item_id = ?",
                     (item_id,),
                 )
             else:
                 connection.execute(
-                    "INSERT INTO jobs (item_id, status, created_at) VALUES (?, 'waiting', ?)",
+                    "INSERT INTO jobs (item_id, status, created_at, acquisition_scope) VALUES (?, 'waiting', ?, 'personal')",
                     (item_id, now),
                 )
             connection.execute("UPDATE source_items SET status = 'waiting_for_inference' WHERE id = ?", (item_id,))

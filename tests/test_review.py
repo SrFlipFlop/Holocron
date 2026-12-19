@@ -49,7 +49,7 @@ class ReviewFlowTest(unittest.TestCase):
     def test_defer_reject_and_revised_source_preserve_decisions_and_evidence(self):
         self.propose()
         self.request('/proposals/1/review', data={'decision': 'accept'})
-        published = self.request('/pages/1')[1]
+        published = test_capture.published_content(self.request, 1)
         self.request('/items/1/refresh', data={})
         process_next(self.database, lambda _: {'title': 'Revised advisory', 'publisher': 'Example',
                      'text': 'Versions 1.0–1.5 are affected.'}, lambda _: {
@@ -58,11 +58,11 @@ class ReviewFlowTest(unittest.TestCase):
                          'topic': 'Security', 'page_change': 'Versions 1.0–1.5 are affected.'})
         self.assertIn('Revised source', self.request('/proposals/2')[1])
         self.assertEqual(self.request('/proposals/2/review', data={'decision': 'defer'})[0], 200)
-        self.assertEqual(self.request('/pages/1')[1], published)
+        self.assertEqual(test_capture.published_content(self.request, 1), published)
         self.assertEqual(self.request('/proposals/2/review', data={'decision': 'reject'})[0], 200)
         self.stop_server()
         self.start_server()
-        self.assertEqual(self.request('/pages/1')[1], published)
+        self.assertEqual(test_capture.published_content(self.request, 1), published)
         audit = self.request('/proposals/2')[1]
         self.assertIn('Reviewed example: defer', audit)
         self.assertIn('Reviewed example: reject', audit)
@@ -176,7 +176,7 @@ class ReviewFlowTest(unittest.TestCase):
         from holocron.worker import ProviderPause
         self.propose(text='Versions 1.0–1.4 are affected.')
         self.assertEqual(self.request('/proposals/1/review', data={'decision': 'accept'})[0], 200)
-        published = self.request('/pages/1')[1]
+        published = test_capture.published_content(self.request, 1)
         self.assertEqual(self.request('/items/1/refresh', data={})[0], 200)
         def fail_if_called(_):
             raise ProviderPause('Usage limit reached')
@@ -196,7 +196,7 @@ class ReviewFlowTest(unittest.TestCase):
         self.assertNotIn('Worker issue:', item)
         self.assertIn('Status: accept', self.request('/proposals/1')[1])
         self.assertEqual(self.request('/proposals/2')[0], 404)
-        self.assertEqual(self.request('/pages/1')[1], published)
+        self.assertEqual(test_capture.published_content(self.request, 1), published)
         # Legitimate revised source still triggers inference and creates a new proposal.
         self.assertEqual(self.request('/items/1/refresh', data={})[0], 200)
         self.assertEqual(process_next(self.database, lambda _: {

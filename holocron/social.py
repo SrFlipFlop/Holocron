@@ -4,7 +4,7 @@ from .schema import SOCIAL_SCHEMA as SCHEMA, initialize_social as initialize
 import json
 import sqlite3
 
-from . import source_links
+from . import acquisition_policy, source_links
 from .urls import canonical_url
 
 from .social_document import (
@@ -134,17 +134,23 @@ def link_social_resolution(
     provenance="social post resolution",
     note="",
     propagate_process_now=False,
+    acquisition_scope=None,
 ):
     """Resolve an origin item onto a canonical underlying source item inside an active transaction."""
     if relation not in source_links.LINK_RELATIONS:
         raise ValueError("Unsupported source association relation.")
     target_identity = canonical_url(target_url)
     origin = connection.execute(
-        "SELECT id, canonical_url FROM source_items WHERE id = ?",
+        "SELECT i.id, i.canonical_url, j.acquisition_scope FROM source_items i "
+        "LEFT JOIN jobs j ON j.item_id = i.id WHERE i.id = ?",
         (origin_item_id,),
     ).fetchone()
     if not origin:
         raise ValueError("Source item not found.")
+    if acquisition_scope is None:
+        acquisition_scope = origin[2] or "restricted"
+    if acquisition_scope not in acquisition_policy.VALID_SCOPES:
+        raise ValueError("Unsupported acquisition scope.")
     if target_identity == origin[1]:
         raise ValueError("Resolved target URL matches this capture's own URL.")
     connection.execute(
@@ -167,10 +173,7 @@ def link_social_resolution(
         "INSERT INTO captures (item_id, original_url, note, provenance, captured_at) VALUES (?, ?, ?, ?, ?)",
         (target_item_id, target_url, note, provenance, now),
     )
-    connection.execute(
-        "INSERT OR IGNORE INTO jobs (item_id, created_at) VALUES (?, ?)",
-        (target_item_id, now),
-    )
+    source_links.ensure_acquisition_job(connection, target_item_id, acquisition_scope, now=now)
     connection.execute(
         "UPDATE source_items SET status = 'captured' WHERE id = ? AND status = 'discovered'",
         (target_item_id,),

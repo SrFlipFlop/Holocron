@@ -5,6 +5,28 @@ RELATIONS_SQL = "('direct_source_recovery', 'social_post_resolution', 'redirect_
 _REL_SQL = RELATIONS_SQL
 
 
+def ensure_acquisition_job(connection, item_id, scope, *, now):
+    """Within a write transaction, merge promotion or resolution into the strictest job scope."""
+    job = connection.execute(
+        "SELECT acquisition_scope, status, lease_until FROM jobs WHERE item_id=?", (item_id,),
+    ).fetchone()
+    if not job:
+        connection.execute(
+            "INSERT INTO jobs (item_id, created_at, acquisition_scope) VALUES (?, ?, ?)",
+            (item_id, now, scope),
+        )
+        return
+    current, status, lease_until = job
+    if scope == "personal" or current == "discovery" or current == scope:
+        return
+    if status == "running" and lease_until and lease_until > now:
+        raise ValueError("Source is currently processing. Try again after the active attempt finishes.")
+    connection.execute(
+        "UPDATE jobs SET acquisition_scope=?, blocked_host_approvable=0 WHERE item_id=?",
+        (scope, item_id),
+    )
+
+
 def is_resolved(connection, item_id):
     return connection.execute(
         "SELECT 1 FROM source_items i WHERE i.id=? AND (i.status='resolved' OR EXISTS ("
@@ -99,7 +121,8 @@ def finalize_resolved_origin(connection, origin_item_id, *, now):
     connection.execute(
         "INSERT INTO jobs (item_id, status, created_at) VALUES (?, 'resolved', ?) "
         "ON CONFLICT(item_id) DO UPDATE SET status = 'resolved', lease_until = NULL, claim_token = NULL, "
-        "retry_at = NULL, last_error = NULL, refresh_requested = 0",
+        "retry_at = NULL, last_error = NULL, refresh_requested = 0, "
+        "blocked_host = NULL, blocked_host_reason = NULL, blocked_host_approvable = 0",
         (origin_item_id, now),
     )
     return had_process_now

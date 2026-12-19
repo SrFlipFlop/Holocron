@@ -36,6 +36,7 @@
   var dirty = initialDirty;
   var saving = false;
   var pendingFlush = false;
+  var pendingSubmit = null;
   var debounceTimer = null;
   var requestSeq = 0;
   var latestEditSeq = initialDirty ? 1 : 0;
@@ -224,6 +225,11 @@
           "saved",
           "Draft saved locally" + when + ". No analysis runs until you confirm."
         );
+        if (pendingSubmit && !dirty) {
+          var submitter = pendingSubmit.submitter;
+          pendingSubmit = null;
+          form.requestSubmit(submitter || undefined);
+        }
         if (pendingFlush) {
           pendingFlush = false;
           if (dirty) {
@@ -237,6 +243,7 @@
           // An older request lost to a newer request from this session; ignore stale error.
           return;
         }
+        pendingSubmit = null;
         dirty = true;
         if (err && err.stale && typeof err.serverRevision === "number") {
           clearLocalBackup();
@@ -250,6 +257,7 @@
   }
 
   function scheduleSave(immediate) {
+    pendingSubmit = null;
     dirty = true;
     latestEditSeq += 1;
     writeLocalBackup();
@@ -327,7 +335,18 @@
     });
   }
 
-  form.addEventListener("submit", function () {
+  form.addEventListener("submit", function (event) {
+    // Blur may have started a save. Reuse its revision and the clicked
+    // button's formaction, unless a subsequent edit cancels the submission.
+    if (saving && typeof form.requestSubmit === "function") {
+      event.preventDefault();
+      pendingSubmit = { submitter: event.submitter };
+      return;
+    }
+    // A native POST already includes every field. Don't race it with a
+    // debounced or pagehide save, including after a failed autosave.
+    window.clearTimeout(debounceTimer);
+    dirty = false;
     clearLocalBackup();
   });
   var discardForm = document.getElementById("guided-recovery-discard-form");

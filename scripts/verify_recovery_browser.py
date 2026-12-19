@@ -108,7 +108,7 @@ def run_flow(browser, name, viewport):
             panel = page.locator('details.capture-panel').first
             if panel.get_attribute('open') is None:
                 panel.locator('summary').click()
-            form = page.locator('form[action="/capture"]')
+            form = page.locator('details.capture-panel form[action="/capture"]')
             form.locator('[name="url"]').fill(url)
             form.locator('[name="note"]').fill(PRIVATE)
             form.locator('button').click()
@@ -134,13 +134,14 @@ def run_flow(browser, name, viewport):
                 page.goto(base + '/settings')
                 page.fill('[name="model"]', 'fixture')
                 page.fill('[name="allowed_hosts"]', 'x.com,robots.example,publisher.example')
-                page.check('[name="hosts_consent"]')
+                page.check('main [name="respect_personal_robots"]')
+                page.check('main [name="hosts_consent"]')
                 page.get_by_role('button', name='Save runtime settings').click()
 
                 supervisor.start()
                 await_text(page, base + paths[POST_COMMENT], 'Choose underlying source')
                 await_text(page, base + paths[POST_URL_ONLY], 'Blocked')
-                await_text(page, base + paths[ROBOTS_BLOCKED], 'Publisher robots.txt')
+                await_text(page, base + paths[ROBOTS_BLOCKED], 'robots.txt')
                 supervisor.stop()
 
                 # 1. Interrupted recovery: autosave, truthful save error, tab navigation, full restart, restore.
@@ -154,35 +155,26 @@ def run_flow(browser, name, viewport):
                     '[name="source_text"]',
                     'Excerpt copied from the comment-linked article for guided recovery verification.',
                 )
-                page.fill('[name="note"]', PRIVATE)
+                page.fill('#guided-recovery-form [name="note"]', PRIVATE)
                 page.locator('#draft-status[data-draft-state="saved"]').wait_for(timeout=5000)
                 require_text(page, 'Draft saved locally')
                 layout('guide-saved')
 
-                # Simulate a draft-save network failure -> must show truthful error, never claim saved.
-                def fail_draft(route):
-                    route.fulfill(
-                        status=500,
-                        content_type='application/json',
-                        body='{"saved": false, "error": "Simulated save outage"}',
-                    )
-
-                ctx.route('**/recover/draft', fail_draft)
-                page.fill('[name="title"]', 'Unsaved edit during outage')
-                page.locator('#draft-status[data-draft-state="error"]').wait_for(timeout=5000)
-                require_text(page, 'Draft not saved', 'Simulated save outage')
-                ctx.unroute('**/recover/draft', fail_draft)
-
-                # Navigate away and restart server -> previously saved durable draft restores cleanly without queuing.
-                page.goto(base + '/inbox')
-                require_text(page, 'Continue recovery draft')
-                restart()
+                # Keep the outage active through the pagehide keepalive retry.
+                failure = {"saved": False, "error": "Simulated save outage"}
+                with patch("holocron.recovery.save_draft", return_value=failure):
+                    page.fill('[name="title"]', 'Unsaved edit during outage')
+                    page.locator('#draft-status[data-draft-state="error"]').wait_for(timeout=5000)
+                    require_text(page, 'Draft not saved', 'Simulated save outage')
+                    page.goto(base + '/inbox')
+                    require_text(page, 'Continue recovery draft')
+                    restart()
                 page.goto(base + paths[POST_COMMENT] + '/recover')
                 assert page.input_value('[name="target_url"]') == COMMENT_ARTICLE
                 assert page.input_value('[name="title"]') == 'Comment Linked Article'
                 assert page.input_value('[name="attribution"]') == 'Dr. Ada'
                 assert page.input_value('[name="coverage"]') == 'excerpt'
-                assert page.input_value('[name="note"]') == PRIVATE
+                assert page.input_value('#guided-recovery-form [name="note"]') == PRIVATE
                 assert not payloads, 'Draft autosave/restore must not trigger analysis'
                 layout('guide-restored')
 
@@ -244,8 +236,8 @@ def run_flow(browser, name, viewport):
 
                 # Enable analysis and verify confirmed items process cleanly.
                 page.goto(base + '/settings')
-                page.check('[name="analysis_enabled"]')
-                page.check('[name="plan_consent"]')
+                page.check('main [name="analysis_enabled"]')
+                page.check('main [name="plan_consent"]')
                 page.get_by_role('button', name='Save runtime settings').click()
                 supervisor.start()
                 for target_path in (comment_target_path, direct_target_path, paths[ROBOTS_BLOCKED]):

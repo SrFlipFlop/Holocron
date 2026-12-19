@@ -128,6 +128,8 @@ CREATE TABLE IF NOT EXISTS runtime_settings (
     id INTEGER PRIMARY KEY CHECK(id = 1),
     analysis_enabled INTEGER NOT NULL DEFAULT 0,
     discovery_enabled INTEGER NOT NULL DEFAULT 0,
+    auto_approve_personal_links INTEGER NOT NULL DEFAULT 1,
+    respect_personal_robots INTEGER NOT NULL DEFAULT 0,
     model TEXT NOT NULL DEFAULT 'gpt-6.2-sol',
     allowed_hosts TEXT NOT NULL DEFAULT '',
     plan_consented_at TEXT,
@@ -139,6 +141,14 @@ CREATE TABLE IF NOT EXISTS runtime_settings (
     last_discovery_at TEXT,
     last_discovery_status TEXT,
     last_discovery_error TEXT
+)
+"""
+
+PERSONAL_HOSTS_TABLE = """
+CREATE TABLE IF NOT EXISTS personal_approved_hosts (
+    host TEXT PRIMARY KEY,
+    approved_at TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT ''
 )
 """
 
@@ -315,9 +325,14 @@ def initialize_scheduling(connection):
 def initialize_runtime(connection):
     """Ensure durable runtime settings and status storage exists with safe defaults."""
     connection.execute(RUNTIME_TABLE)
+    connection.execute(PERSONAL_HOSTS_TABLE)
     columns = {row[1] for row in connection.execute("PRAGMA table_info(runtime_settings)")}
     if "explanation_depth" not in columns:
         connection.execute("ALTER TABLE runtime_settings ADD COLUMN explanation_depth TEXT NOT NULL DEFAULT 'fuller'")
+    if "auto_approve_personal_links" not in columns:
+        connection.execute("ALTER TABLE runtime_settings ADD COLUMN auto_approve_personal_links INTEGER NOT NULL DEFAULT 1")
+    if "respect_personal_robots" not in columns:
+        connection.execute("ALTER TABLE runtime_settings ADD COLUMN respect_personal_robots INTEGER NOT NULL DEFAULT 0")
     connection.execute("INSERT OR IGNORE INTO runtime_settings (id) VALUES (1)")
     initialize_scheduling(connection)
 
@@ -408,7 +423,11 @@ def initialize_connection(connection):
                 connection.execute(f"ALTER TABLE recovery_drafts ADD COLUMN {name} {declaration}")
         columns = {row[1] for row in connection.execute("PRAGMA table_info(jobs)")}
         for name, declaration in {"priority": "INTEGER NOT NULL DEFAULT 0", "attempts": "INTEGER NOT NULL DEFAULT 0",
-                                  "retry_at": "TEXT", "claim_token": "TEXT", "refresh_requested": "INTEGER NOT NULL DEFAULT 0"}.items():
+                                  "retry_at": "TEXT", "claim_token": "TEXT", "refresh_requested": "INTEGER NOT NULL DEFAULT 0",
+                                  "acquisition_scope": "TEXT NOT NULL DEFAULT 'restricted'",
+                                  "blocked_host": "TEXT",
+                                  "blocked_host_reason": "TEXT",
+                                  "blocked_host_approvable": "INTEGER NOT NULL DEFAULT 0"}.items():
             if name not in columns:
                 connection.execute(f"ALTER TABLE jobs ADD COLUMN {name} {declaration}")
         if "lease_until" not in columns:

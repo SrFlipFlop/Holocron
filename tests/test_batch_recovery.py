@@ -108,10 +108,10 @@ class BatchCaptureAndRecoveryTest(unittest.TestCase):
 
         # Inbox and item reader visibly offer recovery actions for blocked captures.
         _, inbox, _ = self.request("/inbox")
-        self.assertIn(f'href="{post1_path}#recover-link"', inbox)
-        self.assertIn("Add direct source link", inbox)
+        self.assertIn(f'href="{post1_path}#smart-unblock"', inbox)
+        self.assertIn("5s unblock", inbox)
         _, post1_doc, _ = self.request(post1_path)
-        self.assertIn(f'action="{post1_path}/recover/link"', post1_doc)
+        self.assertIn(f'action="{post1_path}/recover/smart"', post1_doc)
         self.assertIn("Blocked", post1_doc)
 
         # Reject invalid/self recovery links cleanly.
@@ -270,10 +270,10 @@ class BatchCaptureAndRecoveryTest(unittest.TestCase):
             )
 
         _, blocked_inbox, _ = self.request("/inbox")
-        self.assertIn(f'href="{blocked_path}#recover-text"', blocked_inbox)
-        self.assertIn("Paste source text", blocked_inbox)
+        self.assertIn(f'href="{blocked_path}#smart-unblock"', blocked_inbox)
+        self.assertIn("5s unblock", blocked_inbox)
         _, blocked_doc, _ = self.request(blocked_path)
-        self.assertIn(f'action="{blocked_path}/recover/text"', blocked_doc)
+        self.assertIn(f'action="{blocked_path}/recover/smart"', blocked_doc)
 
         # Reject too-short text and invalid coverage cleanly.
         self.assertEqual(
@@ -420,6 +420,7 @@ class BatchCaptureAndRecoveryTest(unittest.TestCase):
                 "hosts_consent": "yes",
                 "analysis_enabled": "yes",
                 "plan_consent": "yes",
+                "auto_approve_personal_links": "no",
             },
         )
 
@@ -478,8 +479,8 @@ class BatchCaptureAndRecoveryTest(unittest.TestCase):
             try:
                 await_text("/items/1", "Background summary for Approved Public Article")
                 blocked_doc = await_text("/items/2", "Status: Blocked")
-                self.assertIn('action="/items/2/recover/text"', blocked_doc)
-                self.assertIn('action="/items/2/recover/link"', blocked_doc)
+                self.assertIn('id="smart-unblock"', blocked_doc)
+                self.assertIn('action="/items/2/recover/smart"', blocked_doc)
 
                 # Recover the blocked LinkedIn post with explicit pasted source text.
                 status, _, _ = self.request(
