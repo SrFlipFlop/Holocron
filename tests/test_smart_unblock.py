@@ -409,6 +409,20 @@ class SmartUnblockTest(unittest.TestCase):
                 for jargon in jargon_tokens:
                     self.assertNotIn(jargon, summary, f"{label}: leaked jargon {jargon!r} in {summary!r}")
 
+    def test_guided_text_starting_with_url_keeps_separate_fields(self):
+        item_id = self._seed_blocked_item("https://blocked.example/post")
+        guide = f"/items/{item_id}/recover"
+        text = "https://quoted.example/reference\nThis quoted URL is part of the retained source text."
+        self.assertEqual(self._raw_post(guide + "/draft", {"source_text": text})[0], 303)
+        for path in ("/", "/library", f"/items/{item_id}"):
+            with self.subTest(path=path):
+                page = self._raw_get(path)[2]
+                self.assertNotIn(f'action="{guide}/smart"', page)
+                self.assertIn(f'href="{guide}"', page)
+        page = self._raw_get(guide)[2]
+        self.assertIn(text, page)
+        self.assertNotIn('value="https://quoted.example/reference"', page)
+
     def test_batched_drafts_and_draft_states_and_confirm_token_on_save(self):
         id1 = self._seed_blocked_item("https://x.com/u/status/1")
         id2 = self._seed_blocked_item("https://x.com/u/status/2")

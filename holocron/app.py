@@ -907,14 +907,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     if source_links.is_resolved(connection, item_id):
                         raise ValueError("This capture is already linked to a direct source item; analyze the linked source instead.")
                     now = datetime.now(timezone.utc).isoformat()
-                    connection.execute(
-                        "INSERT OR IGNORE INTO jobs (item_id, created_at, acquisition_scope) VALUES (?, ?, 'discovery')",
-                        (item_id, now),
-                    )
-                    connection.execute(
-                        "UPDATE jobs SET acquisition_scope='discovery' WHERE item_id=? AND status<>'running'",
-                        (item_id,),
-                    )
+                    source_links.ensure_acquisition_job(connection, item_id, "discovery", now=now)
                     connection.execute("UPDATE jobs SET status='waiting' WHERE item_id=? AND status='proposed' AND EXISTS (SELECT 1 FROM source_versions v WHERE v.item_id=? AND v.id=(SELECT MAX(id) FROM source_versions WHERE item_id=v.item_id) AND NOT EXISTS (SELECT 1 FROM analyses a WHERE a.version_id=v.id))", (item_id,item_id))
                     connection.execute(
                         "UPDATE source_items SET status=? WHERE id=? AND EXISTS (SELECT 1 FROM jobs WHERE item_id=? AND status='waiting')",
