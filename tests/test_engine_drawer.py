@@ -330,6 +330,35 @@ class EngineDrawerHTTPTest(unittest.TestCase):
         self.assertIn("Unavailable", drawer)
         self.assertNotIn("1,600", drawer)  # Never merge measured + estimated!
 
+    def test_stale_depth_form_preserves_current_policy(self):
+        self._enable_all(workload_cap=10)
+        _, _, body = self._get("/")
+        forms = _extract_forms(_extract_drawer_html(body))
+        stale = next(dict(f["fields"]) for f in forms if f["attrs"].get("data-form") == "depth")
+        self.assertEqual(self._post("/settings", {
+            "respect_personal_robots": "yes", "auto_approve_personal_links": "no",
+        })[0], 303)
+        stale["explanation_depth"] = "deep"
+        self.assertEqual(self._post("/settings", stale)[0], 303)
+        with app.connect(self.database) as conn:
+            current = runtime.settings(conn)
+        self.assertEqual(current["explanation_depth"], "deep")
+        self.assertTrue(current["respect_personal_robots"])
+        self.assertFalse(current["auto_approve_personal_links"])
+        self.assertFalse(current["analysis_enabled"])
+        self.assertFalse(current["discovery_enabled"])
+        self.assertEqual(self._post("/settings", {**stale, "analysis_enabled": "no"})[0], 400)
+
+    def test_error_page_does_not_offer_default_engine_settings(self):
+        status, _, body = self._post("/capture", {"url": "invalid"})
+        self.assertEqual(status, 400)
+        self.assertNotIn('id="engine-drawer"', body)
+
+    def test_mobile_pill_includes_admissions(self):
+        self._enable_all(workload_cap=10)
+        _, _, body = self._get("/")
+        self.assertIn("0 / 10", body.split('id="mob-engine-pill"')[1].split("</a>")[0])
+
     def test_partial_updates_preserve_background_work_and_persist_across_restart(self):
         self._enable_all(workload_cap=10)
         # Seed a blocked job to verify changing settings never replays it.

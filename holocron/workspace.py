@@ -232,20 +232,10 @@ def _engine_return_url(current_path):
     return f'{parsed.path or "/"}?{urlencode(pairs)}'
 
 
-def _hidden_settings_inputs(ctx, return_to, *, omit=()):
-    values = {
-        'analysis_enabled': 'yes' if ctx['analysis_enabled'] else 'no',
-        'discovery_enabled': 'yes' if ctx['discovery_enabled'] else 'no',
-        'auto_approve_personal_links': 'yes' if ctx['auto_approve_personal_links'] else 'no',
-        'respect_personal_robots': 'yes' if ctx['respect_personal_robots'] else 'no',
-        'explanation_depth': ctx['explanation_depth'] if ctx['explanation_depth'] in explanation_depth.PROFILES else 'fuller',
-        'personal_policy_submitted': 'yes',
-        'return_to': return_to,
-    }
-    return ''.join(
-        f'<input type="hidden" name="{_esc(key)}" value="{_esc(val)}">'
-        for key, val in values.items()
-        if key not in omit
+def _engine_inputs(return_to, setting):
+    return (
+        f'<input type="hidden" name="engine_setting" value="{_esc(setting)}">'
+        f'<input type="hidden" name="return_to" value="{_esc(return_to)}">'
     )
 
 
@@ -294,7 +284,7 @@ def _render_engine_drawer(ctx, status_info):
     if ctx['analysis_enabled']:
         analysis_control = (
             '<form class="eng-inline-form" method="post" action="/settings" data-form="analysis">'
-            + _hidden_settings_inputs(ctx, return_to, omit=('analysis_enabled',))
+            + _engine_inputs(return_to, 'analysis_enabled')
             + '<input type="hidden" name="analysis_enabled" value="no">'
             '<button class="switch ok" type="submit" aria-label="Pause background analysis">Running</button>'
             '</form>'
@@ -304,7 +294,7 @@ def _render_engine_drawer(ctx, status_info):
         analysis_control = '<span class="pill neutral">Paused</span>'
         analysis_extra = (
             '<form class="eng-consent-form" method="post" action="/settings" data-form="analysis">'
-            + _hidden_settings_inputs(ctx, return_to, omit=('analysis_enabled',))
+            + _engine_inputs(return_to, 'analysis_enabled')
             + '<input type="hidden" name="analysis_enabled" value="yes">'
             '<label class="eng-consent">'
             '<input type="checkbox" name="plan_consent" value="yes" required>'
@@ -326,7 +316,7 @@ def _render_engine_drawer(ctx, status_info):
     auto_on = bool(ctx['auto_approve_personal_links'])
     auto_form = (
         '<form class="eng-inline-form" method="post" action="/settings" data-form="auto-approve">'
-        + _hidden_settings_inputs(ctx, return_to, omit=('auto_approve_personal_links',))
+        + _engine_inputs(return_to, 'auto_approve_personal_links')
         + f'<input type="hidden" name="auto_approve_personal_links" value="{"no" if auto_on else "yes"}">'
         f'<button class="switch{" on" if auto_on else ""}" type="submit">'
         f'{"On" if auto_on else "Off"}</button></form>'
@@ -334,7 +324,7 @@ def _render_engine_drawer(ctx, status_info):
     robots_on = bool(ctx['respect_personal_robots'])
     robots_form = (
         '<form class="eng-inline-form" method="post" action="/settings" data-form="robots">'
-        + _hidden_settings_inputs(ctx, return_to, omit=('respect_personal_robots',))
+        + _engine_inputs(return_to, 'respect_personal_robots')
         + f'<input type="hidden" name="respect_personal_robots" value="{"no" if robots_on else "yes"}">'
         f'<button class="switch{" on" if robots_on else ""}" type="submit">'
         f'{"Strict" if robots_on else "Off"}</button></form>'
@@ -348,7 +338,7 @@ def _render_engine_drawer(ctx, status_info):
     )
     depth_form = (
         '<form class="eng-depth-form" method="post" action="/settings" data-form="depth">'
-        + _hidden_settings_inputs(ctx, return_to, omit=('explanation_depth',))
+        + _engine_inputs(return_to, 'explanation_depth')
         + '<label class="visually-hidden" for="engine-depth">Explanation depth</label>'
         f'<select class="eng-select" id="engine-depth" name="explanation_depth">{depth_options}</select>'
         '<button class="btn sm" type="submit">Save</button></form>'
@@ -633,7 +623,7 @@ def page(title, body, active='', *, shell=None, include_script=True):
         f'<strong class="mob-header-title">{_esc(title)}</strong></div>'
         f'<a class="btn sm mob-status-pill" id="mob-engine-pill" href="/backlog" '
         'data-open-engine aria-controls="engine-drawer" aria-expanded="false">'
-        f'<span class="dot {dot_cls}" aria-hidden="true"></span><span>{_esc(mob_status)}</span></a>'
+        f'<span class="dot {dot_cls}" aria-hidden="true"></span><span>{_esc(mob_status)} · {_esc(status_info["admissions_text"])}</span></a>'
         '</header>'
     )
 
@@ -694,7 +684,7 @@ def page(title, body, active='', *, shell=None, include_script=True):
         '</div></form></div></div>'
     )
 
-    engine_drawer = _render_engine_drawer(ctx, status_info) if include_script else ''
+    engine_drawer = _render_engine_drawer(ctx, status_info) if include_script and shell else ''
     script_tag = '<script src="/assets/workspace-shell.js" defer></script>' if include_script else ''
     return (
         f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
