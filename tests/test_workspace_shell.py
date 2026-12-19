@@ -284,9 +284,10 @@ class WorkspaceShellHTTPTest(unittest.TestCase):
         # No inline JS event handlers in rendered HTML.
         self.assertNotRegex(body, r"\bon(?:click|submit|input|change|keydown|keyup|load)\s*=")
         self.assertIn('src="/assets/workspace-shell.js"', body)
+        self.assertIn('src="/assets/workspace-reader.js"', body)
         self.assertEqual(
             headers.get("Content-Security-Policy"),
-            "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; form-action 'self'; base-uri 'none'",
+            "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'",
         )
 
     def test_shell_script_asset_and_csp_boundaries(self):
@@ -302,7 +303,15 @@ class WorkspaceShellHTTPTest(unittest.TestCase):
         expected_workspace_csp = (
             "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; form-action 'self'; base-uri 'none'"
         )
-        for route in ("/", "/inbox", "/library", "/sources", "/backlog", "/settings", f"/items/{item_id}"):
+        expected_reader_csp = (
+            "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'"
+        )
+        for route in ("/", "/library"):
+            with self.subTest(route=route):
+                st, hdrs, _ = self._raw_get(route)
+                self.assertEqual(st, 200)
+                self.assertEqual(hdrs.get("Content-Security-Policy"), expected_reader_csp)
+        for route in ("/inbox", "/sources", "/backlog", "/settings", f"/items/{item_id}"):
             with self.subTest(route=route):
                 st, hdrs, _ = self._raw_get(route)
                 self.assertEqual(st, 200)

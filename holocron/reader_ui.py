@@ -2,9 +2,9 @@
 import difflib
 import html
 import json
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
-from . import activity, explanation_depth, discovery, kev, recovery, review, social, source_links, scheduling
+from . import activity, explanation_depth, discovery, kev, recovery, review, social, source_links, scheduling, workspace_queries
 from .redaction import redact_text
 
 CSS = ''
@@ -474,6 +474,245 @@ def _review_queue(connection):
     for pid, topic, status, title, publisher in rows:
         body += f'<section class="hr-history"><span class="hr-type">{esc(status)}</span><h2><a href="/proposals/{pid}">{esc(topic)}</a></h2><p>{esc(title)} · {esc(publisher)}</p><a href="/proposals/{pid}">Review proposal #{pid}</a></section>'
     return 'Review proposals', CSS + '<article class="hr-paper hr-ancillary">' + body + '</article>'
+
+
+_COVERAGE_LABELS = {
+    'full': 'Full',
+    'truncated': 'Truncated',
+    'abstract-only': 'Abstract only',
+    'excerpt': 'Excerpt',
+}
+_TAKEAWAY_LABELS = {
+    'claim': 'Claim',
+    'interpretation': 'Interpretation',
+    'application': 'Application',
+}
+
+
+def _norm_text(value):
+    return ' '.join((value or '').split()).casefold()
+
+
+def reader_payload(connection, item_id):
+    """Return a structured JSON-ready dict for the authenticated Slide-Over Reader."""
+    item = connection.execute(
+        'SELECT original_url,status,created_at FROM source_items WHERE id=?',
+        (item_id,),
+    ).fetchone()
+    if not item:
+        return None
+    original_url, item_status, created_at = item
+    job = connection.execute(
+        'SELECT status,last_error,blocked_host,blocked_host_reason,blocked_host_approvable FROM jobs WHERE item_id=?',
+        (item_id,),
+    ).fetchone()
+    job_status = job[0] if job else None
+    job_error = job[1] if job else ''
+    blocked_host = job[2] if job else None
+    blocked_host_reason = job[3] if job else None
+    blocked_host_approvable = bool(job[4]) if job else False
+
+    version = connection.execute(
+        'SELECT id,title,publisher,published_at,observed_at,coverage,provenance '
+        'FROM source_versions WHERE item_id=? ORDER BY id DESC LIMIT 1',
+        (item_id,),
+    ).fetchone()
+    title = version[1] if version else None
+    if not title:
+        disc = connection.execute(
+            'SELECT title FROM discoveries WHERE item_id=? ORDER BY id DESC LIMIT 1',
+            (item_id,),
+        ).fetchone()
+        title = (disc[0] if disc and disc[0] else original_url)
+
+    resolved_target_row = source_links.resolved_target(connection, item_id)
+    resolved_target = (
+        {'id': resolved_target_row[0], 'title': resolved_target_row[1], 'url': f'/items/{resolved_target_row[0]}'}
+        if resolved_target_row
+        else None
+    )
+    linked_origins = source_links.linked_origins(connection, item_id)
+    social_context = social.get_context(connection, item_id)
+    draft_ids = recovery.draft_item_ids(connection, {item_id})
+    has_recovery_draft = item_id in draft_ids
+    needs_selection = bool(
+        social_context
+        and social_context['resolution_state'] == 'needs_selection'
+        and social_context['candidates']
+    )
+
+    host = workspace_queries.extract_host(original_url)
+    item_summary = {
+        'id': item_id,
+        'original_url': original_url,
+        'host': host,
+        'status': item_status,
+        'job': job_status,
+        'error': job_error,
+        'blocked_host': blocked_host,
+        'blocked_host_reason': blocked_host_reason,
+        'blocked_host_approvable': blocked_host_approvable,
+        'resolved': item_status == 'resolved' or resolved_target is not None,
+        'has_recovery_draft': has_recovery_draft,
+        'needs_selection': needs_selection,
+    }
+    status_key, status_label = workspace_queries.card_status(item_summary)
+
+    passages = []
+    char_count = 0
+    version_id = None
+    publisher = ''
+    published_at = None
+    observed_at = None
+    coverage = None
+    coverage_label = ''
+    provenance = None
+    if version:
+        version_id, _, publisher, published_at, observed_at, coverage, provenance = version
+        coverage_label = _COVERAGE_LABELS.get(coverage, (coverage or '').replace('-', ' ').capitalize())
+        for pid, ordinal, ptext in connection.execute(
+            'SELECT id,ordinal,text FROM passages WHERE version_id=? ORDER BY ordinal',
+            (version_id,),
+        ):
+            char_count += len(ptext or '')
+            passages.append({
+                'id': pid,
+                'ordinal': ordinal,
+                'text': ptext,
+                'url': f'/sources/{version_id}#passage-{pid}',
+            })
+
+    read_time = workspace_queries.estimate_read_time(char_count)
+    analysis = (
+        connection.execute(
+            'SELECT id,brief_summary,detailed_summary,explanation_depth FROM analyses WHERE version_id=?',
+            (version_id,),
+        ).fetchone()
+        if version_id is not None
+        else None
+    )
+    aid = analysis[0] if analysis else None
+    brief_summary = ''
+    detailed_summary = ''
+    depth_label = ''
+    takeaways = []
+    claims = []
+    topic = ''
+    proposal_url = None
+
+    if analysis:
+        aid, brief_summary, detailed_summary, depth = analysis
+        depth_label = (
+            explanation_depth.PROFILES[depth][0]
+            if depth in explanation_depth.PROFILES
+            else 'Unknown (legacy analysis)'
+        )
+        raw_claims = connection.execute(
+            'SELECT c.text,p.id,p.text FROM claims c LEFT JOIN passages p ON p.version_id=? '
+            'AND p.ordinal=c.passage_ordinal WHERE c.analysis_id=? ORDER BY c.id',
+            (version_id, aid),
+        ).fetchall()
+        claim_passage_by_text = {}
+        for ctext, pid, ptext in raw_claims:
+            purl = f'/sources/{version_id}#passage-{pid}' if pid is not None else None
+            claims.append({
+                'text': ctext,
+                'passage_id': pid,
+                'passage_text': ptext,
+                'passage_url': purl,
+            })
+            if ptext and _norm_text(ctext) not in claim_passage_by_text:
+                claim_passage_by_text[_norm_text(ctext)] = (pid, ptext, purl)
+
+        for kind, ttext in connection.execute(
+            'SELECT kind,text FROM takeaways WHERE analysis_id=? ORDER BY ordinal',
+            (aid,),
+        ):
+            norm_kind = (kind or 'claim').strip().lower()
+            matched = claim_passage_by_text.get(_norm_text(ttext))
+            takeaways.append({
+                'kind': norm_kind,
+                'kind_label': _TAKEAWAY_LABELS.get(norm_kind, norm_kind.capitalize()),
+                'text': ttext,
+                'passage_id': matched[0] if matched else None,
+                'passage_text': matched[1] if matched else '',
+                'passage_url': matched[2] if matched else None,
+            })
+
+        proposal = connection.execute(
+            'SELECT p.id,COALESCE((SELECT topic FROM review_decisions WHERE proposal_id=p.id ORDER BY id DESC LIMIT 1),p.topic) '
+            'FROM proposals p WHERE p.analysis_id=? ORDER BY p.id DESC LIMIT 1',
+            (aid,),
+        ).fetchone()
+        if proposal:
+            proposal_url = f'/proposals/{proposal[0]}'
+            topic = (proposal[1] or '').strip()
+
+    if not topic and version_id is not None:
+        kp_row = connection.execute(
+            'SELECT kp.topic FROM knowledge_pages kp '
+            'JOIN page_versions pv ON pv.id=(SELECT id FROM page_versions WHERE page_id=kp.id ORDER BY id DESC LIMIT 1) '
+            "JOIN json_each(pv.citations) c WHERE json_extract(c.value,'$.version')=? "
+            'ORDER BY pv.id DESC LIMIT 1',
+            (version_id,),
+        ).fetchone()
+        if kp_row and kp_row[0]:
+            topic = kp_row[0].strip()
+
+    personal_notes = []
+    for (note_text,) in connection.execute(
+        "SELECT note FROM captures WHERE item_id=? AND note<>'' ORDER BY id",
+        (item_id,),
+    ):
+        personal_notes.append({'text': note_text, 'origin_id': None, 'origin_label': None})
+    for origin_id, origin_url, _assoc_note, _assoc_at in linked_origins:
+        origin_label = origin_url
+        if not origin_label:
+            origin_ver = connection.execute(
+                'SELECT title FROM source_versions WHERE item_id=? ORDER BY id DESC LIMIT 1',
+                (origin_id,),
+            ).fetchone()
+            origin_label = (origin_ver[0] if origin_ver else '') or f'Source item #{origin_id}'
+        for (onote,) in connection.execute(
+            "SELECT note FROM captures WHERE item_id=? AND note<>'' ORDER BY id",
+            (origin_id,),
+        ):
+            personal_notes.append({'text': onote, 'origin_id': origin_id, 'origin_label': origin_label})
+
+    return {
+        'id': item_id,
+        'item_url': f'/items/{item_id}',
+        'recover_url': f'/items/{item_id}/recover',
+        'status': status_key,
+        'status_label': status_label,
+        'title': title,
+        'original_url': original_url if original_url.startswith(('http://', 'https://')) else '',
+        'host': host,
+        'publisher': publisher,
+        'published_at': published_at,
+        'observed_at': observed_at,
+        'created_at': created_at,
+        'read_time': read_time,
+        'topic': topic,
+        'topic_url': ('/topics?' + urlencode({'name': topic})) if topic else None,
+        'version_id': version_id,
+        'version_url': f'/sources/{version_id}' if version_id is not None else None,
+        'coverage': coverage,
+        'coverage_label': coverage_label,
+        'provenance': provenance,
+        'explanation_depth': depth_label,
+        'brief_summary': brief_summary,
+        'detailed_summary': detailed_summary,
+        'takeaways': takeaways,
+        'claims': claims,
+        'passages': passages,
+        'personal_notes': personal_notes,
+        'proposal_url': proposal_url,
+        'blocker_summary': redact_text(workspace_queries.plain_blocker(item_summary)) if status_key == 'blocked' else '',
+        'working_summary': workspace_queries.working_summary(item_summary) if status_key == 'working' else '',
+        'has_recovery_draft': has_recovery_draft,
+        'resolved_target': resolved_target,
+    }
 
 
 def render(connection, path):

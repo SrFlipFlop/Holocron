@@ -1,6 +1,7 @@
 """Batched source-library metadata and search queries."""
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
 from . import recovery, scheduling, social, source_links
 from .scheduling import JobState
 
@@ -132,7 +133,119 @@ def matching_source_ids(connection, query, *, limit=None, offset=0):
     )]
 
 
-def source_items(connection, *, item_ids=None, status_filter=None, topic_filter=None, limit=None, offset=0):
+def extract_host(original_url):
+    """Return a display hostname for http(s) URLs or 'Owner text' otherwise."""
+    if not isinstance(original_url, str) or not original_url.startswith(('http://', 'https://')):
+        return 'Owner text'
+    try:
+        hostname = (urlsplit(original_url).hostname or '').lower().rstrip('.')
+    except ValueError:
+        return ''
+    if hostname.startswith('www.'):
+        hostname = hostname[4:]
+    return hostname
+
+
+def estimate_read_time(char_count):
+    """Estimate reading duration from retained passage character count."""
+    if not char_count or char_count <= 0:
+        return ''
+    minutes = max(1, round(char_count / 1100))
+    return f'{minutes} min'
+
+
+def card_status(item):
+    """Classify a source item into one calm display status key and label."""
+    if item.get('resolved'):
+        return 'resolved', 'Resolved'
+    if (
+        item['status'] in ('needs_owner_action', 'retry_at')
+        or item['job'] in ('needs_owner_action', 'retry_at')
+        or item.get('has_recovery_draft')
+        or item.get('needs_selection')
+    ):
+        return 'blocked', '5s fix'
+    if item['status'] == 'proposed' or item['job'] == 'proposed':
+        return 'ready', 'Ready'
+    return 'working', 'Working'
+
+
+def plain_blocker(item):
+    """Return one plain-English sentence describing why acquisition stopped."""
+    if item.get('needs_selection'):
+        return 'This post links to multiple sources — pick the one you want Holocron to read.'
+    if item.get('has_recovery_draft'):
+        return 'You have an unfinished recovery draft saved locally for this capture.'
+    host = (item.get('host') or '').lower()
+    is_linkedin = host in ('lnkd.in', 'linkedin.com') or host.endswith('.linkedin.com')
+    is_x = host in ('x.com', 'twitter.com') or host.endswith(('.x.com', '.twitter.com'))
+    err = (item.get('error') or '').lower()
+    if item.get('blocked_host') and item.get('blocked_host_approvable'):
+        return f"{item['blocked_host']} needs your approval before Holocron reads it automatically."
+    if 'robots rules disallow' in err or ('robots.txt' in err and 'disallow' in err):
+        return "This publisher's robots rules block automated fetching — open it to add a direct link or paste text."
+    if (
+        'http 401' in err or 'http 403' in err or 'http error 401' in err or 'http error 403' in err
+        or 'access denied' in err or 'without authentication' in err
+        or 'login' in err or 'sign in' in err
+        or item.get('blocked_host_reason') == 'login_wall'
+    ):
+        if is_linkedin:
+            return "LinkedIn requires sign-in, so Holocron couldn't read this post automatically."
+        if is_x:
+            return "X requires sign-in, so Holocron couldn't read this post automatically."
+        return "This site requires sign-in or blocked automated access — open it to paste the link or text."
+    if any(p in err for p in (
+        'exceeds the configured size limit', 'too large', 'must be an html page',
+        'too little extractable text', 'no source text was extracted', 'unsupported', '.pdf',
+    )):
+        return "This page couldn't be read cleanly automatically — open it and paste the text or a direct HTML link."
+    if any(p in err for p in (
+        'approve this publisher host', 'host approval required', 'holocron_allowed_hosts',
+        'private address', 'port is not allowed', 'downgrade from https to http',
+    )):
+        return "Automated fetching was stopped by your host approval or safe-fetch policy."
+    if '429' in err or 'rate limit' in err:
+        return "The publisher asked Holocron to slow down — retry later or paste the text now."
+    if '404' in err or '410' in err:
+        return "This page wasn't found at the publisher — check the link or paste the text directly."
+    if any(p in err for p in (
+        'time budget', 'timeout', 'could not be resolved', 'urlerror', 'oserror',
+        'ssl', 'connection', 'incompleteread', 'redirect', 'unavailable', 'temporary',
+        'http 500', 'http 502', 'http 503', 'http 504', 'http error 50',
+    )):
+        return "The publisher timed out or was temporarily unavailable — retry later or paste the text now."
+    if is_linkedin:
+        return "LinkedIn couldn't be read automatically — open the post to add the direct link or paste text."
+    if is_x:
+        return "X couldn't be read automatically — open the post to add the direct link or paste text."
+    if item['status'] == 'retry_at' or item['job'] == 'retry_at':
+        return "Holocron is waiting to retry this source automatically — or open it to paste the text now."
+    return "Holocron couldn't read this source automatically — open it to add a direct link or paste text."
+
+
+def working_summary(item):
+    """Return calm human copy describing background processing status."""
+    if item['status'] == 'preparing':
+        return 'Acquiring readable source content in the background…'
+    if item['status'] == 'analyzing' or item['job'] == 'running':
+        return 'Analysis in progress — extracting summary and key takeaways…'
+    if item['status'] == 'waiting_for_inference':
+        return 'Source retained — waiting for analysis to extract summary and takeaways…'
+    return 'Waiting for analysis in the background…'
+
+
+def source_items(
+    connection,
+    *,
+    item_ids=None,
+    status_filter=None,
+    topic_filter=None,
+    limit=None,
+    offset=0,
+    include_card_metadata=False,
+    include_takeaway_counts=False,
+):
     clauses, params = [], []
     if item_ids is not None:
         if not item_ids:
@@ -152,7 +265,9 @@ def source_items(connection, *, item_ids=None, status_filter=None, topic_filter=
         tail += ' LIMIT ? OFFSET ?'
         params.extend((limit, offset))
     rows = connection.execute(
-        'SELECT i.id,' + TITLE + ',i.original_url,i.status,j.status,j.last_error,j.id,j.retry_at,j.lease_until,j.attempts '
+        'SELECT i.id,' + TITLE + ',i.original_url,i.status,i.created_at,'
+        'j.status,j.last_error,j.id,j.retry_at,j.lease_until,j.attempts,'
+        'j.blocked_host,j.blocked_host_reason,j.blocked_host_approvable '
         'FROM source_items i LEFT JOIN jobs j ON j.item_id=i.id' + where + tail, params,
     ).fetchall()
     if not rows:
@@ -214,16 +329,134 @@ def source_items(connection, *, item_ids=None, status_filter=None, topic_filter=
         targets = {row[0]: row[:2] for row in connection.execute(
             f'SELECT i.id,{TITLE} FROM source_items i WHERE i.id IN ({placeholders})', tuple(set(terminals.values())),
         )}
-    return [dict(
-        id=i, title=t, original_url=url, status=status, job=job, job_id=jid, error=error,
-        job_row=JobState(item_id=i, status=job, retry_at=retry, lease_until=lease, attempts=attempts, last_error=error), resolved=status == "resolved" or i in edges,
-        resolved_target=targets.get(terminals.get(i)),
-        needs_selection=bool(contexts.get(i, {}).get('resolution_state') == 'needs_selection' and contexts[i]['candidates']),
-        has_recovery_draft=i in draft_ids,
-        notes=notes[i], linked_notes=[note for origin in origins[i] for note in notes[origin]],
-        linked_commentary=[contexts[origin]['commentary'] for origin in origins[i]
-                           if origin in contexts and contexts[origin]['commentary']],
-    ) for i,t,url,status,job,error,jid,retry,lease,attempts in rows]
+    meta_by_item = {}
+    topic_by_item = {}
+    takeaway_counts = {}
+    if include_card_metadata:
+        id_placeholders = ','.join('?' for _ in ids)
+        id_tuple = tuple(ids)
+        analysis_ids = []
+        for (
+            m_item_id,
+            version_id,
+            publisher,
+            published_at,
+            observed_at,
+            coverage,
+            provenance,
+            analysis_id,
+            brief_summary,
+            char_count,
+        ) in connection.execute(
+            'SELECT v.item_id, v.id, v.publisher, v.published_at, v.observed_at, '
+            'v.coverage, v.provenance, a.id, a.brief_summary, '
+            'COALESCE((SELECT SUM(LENGTH(p.text)) FROM passages p WHERE p.version_id = v.id), 0) '
+            'FROM source_versions v '
+            'LEFT JOIN analyses a ON a.version_id = v.id '
+            f'WHERE v.id IN (SELECT MAX(id) FROM source_versions WHERE item_id IN ({id_placeholders}) GROUP BY item_id)',
+            id_tuple,
+        ):
+            meta_by_item[m_item_id] = {
+                'version_id': version_id,
+                'publisher': publisher,
+                'published_at': published_at,
+                'observed_at': observed_at,
+                'coverage': coverage,
+                'provenance': provenance,
+                'analysis_id': analysis_id,
+                'brief_summary': brief_summary or '',
+                'read_time': estimate_read_time(char_count),
+            }
+            if analysis_id is not None:
+                analysis_ids.append(analysis_id)
+        # Batch 2: latest effective topic per item (review_decisions override proposals.topic),
+        # falling back to published knowledge_pages.topic for cited items without a proposal topic.
+        for t_item_id, t_name in connection.execute(
+            f'SELECT v.item_id, {_EFFECTIVE_TOPIC_SQL} AS topic '
+            'FROM proposals p '
+            'JOIN analyses a ON a.id = p.analysis_id '
+            'JOIN source_versions v ON v.id = a.version_id '
+            f'WHERE v.item_id IN ({id_placeholders}) '
+            'ORDER BY p.id DESC',
+            id_tuple,
+        ):
+            cleaned = (t_name or '').strip()
+            if cleaned and t_item_id not in topic_by_item:
+                topic_by_item[t_item_id] = cleaned
+        missing_topic_ids = tuple(item_id for item_id in ids if item_id not in topic_by_item)
+        if missing_topic_ids:
+            mt_placeholders = ','.join('?' for _ in missing_topic_ids)
+            for t_item_id, t_name in connection.execute(
+                'SELECT sv.item_id, kp.topic '
+                'FROM knowledge_pages kp '
+                'JOIN page_versions pv ON pv.id = (SELECT id FROM page_versions WHERE page_id = kp.id ORDER BY id DESC LIMIT 1) '
+                'JOIN json_each(pv.citations) c '
+                "JOIN source_versions sv ON sv.id = json_extract(c.value, '$.version') "
+                f'WHERE sv.item_id IN ({mt_placeholders}) '
+                'ORDER BY pv.id DESC',
+                missing_topic_ids,
+            ):
+                cleaned = (t_name or '').strip()
+                if cleaned and t_item_id not in topic_by_item:
+                    topic_by_item[t_item_id] = cleaned
+        if include_takeaway_counts and analysis_ids:
+            a_placeholders = ','.join('?' for _ in analysis_ids)
+            for aid, count in connection.execute(
+                f'SELECT analysis_id, COUNT(*) FROM takeaways WHERE analysis_id IN ({a_placeholders}) GROUP BY analysis_id',
+                tuple(analysis_ids),
+            ):
+                takeaway_counts[aid] = count
+            for aid in analysis_ids:
+                takeaway_counts.setdefault(aid, 0)
+    result = []
+    for (
+        i,
+        t,
+        url,
+        status,
+        created_at,
+        job,
+        error,
+        jid,
+        retry,
+        lease,
+        attempts,
+        blocked_host,
+        blocked_host_reason,
+        blocked_host_approvable,
+    ) in rows:
+        meta = meta_by_item.get(i, {})
+        analysis_id = meta.get('analysis_id')
+        takeaway_count = (
+            takeaway_counts.get(analysis_id, 0)
+            if (include_card_metadata and include_takeaway_counts and analysis_id is not None)
+            else None
+        )
+        result.append(dict(
+            id=i, title=t, original_url=url, status=status, created_at=created_at,
+            job=job, job_id=jid, error=error,
+            job_row=JobState(item_id=i, status=job, retry_at=retry, lease_until=lease, attempts=attempts, last_error=error),
+            blocked_host=blocked_host, blocked_host_reason=blocked_host_reason,
+            blocked_host_approvable=bool(blocked_host_approvable),
+            resolved=status == "resolved" or i in edges,
+            resolved_target=targets.get(terminals.get(i)),
+            needs_selection=bool(contexts.get(i, {}).get('resolution_state') == 'needs_selection' and contexts[i]['candidates']),
+            has_recovery_draft=i in draft_ids,
+            notes=notes[i], linked_notes=[note for origin in origins[i] for note in notes[origin]],
+            linked_commentary=[contexts[origin]['commentary'] for origin in origins[i]
+                               if origin in contexts and contexts[origin]['commentary']],
+            host=extract_host(url),
+            publisher=meta.get('publisher', ''),
+            published_at=meta.get('published_at'),
+            observed_at=meta.get('observed_at'),
+            coverage=meta.get('coverage'),
+            provenance=meta.get('provenance'),
+            brief_summary=meta.get('brief_summary', ''),
+            read_time=meta.get('read_time', ''),
+            topic=topic_by_item.get(i, ''),
+            takeaway_count=takeaway_count,
+        ))
+    return result
 
 
 def matching_page_ids(connection, query, *, limit, offset):

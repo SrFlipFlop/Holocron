@@ -31,6 +31,7 @@ _POST_FORM_RE = re.compile(
 _CSRF_INPUT_RE = re.compile(r'<input\b[^>]*\bname=["\']csrf_token["\'][^>]*>', re.IGNORECASE)
 _DEFAULT_CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'"
 _WORKSPACE_CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; form-action 'self'; base-uri 'none'"
+_WORKSPACE_READER_CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'"
 _GUIDED_RECOVERY_CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'"
 _RECOVERY_DRAFT_FIELDS = frozenset({"target_url", "title", "attribution", "coverage", "source_text", "note"})
 _RECOVERY_DRAFT_POST_FIELDS = _RECOVERY_DRAFT_FIELDS | {"draft_revision", "client_token", "client_seq"}
@@ -273,7 +274,9 @@ class CaptureHandler(BaseHTTPRequestHandler):
         if body and csrf_token and content_type.startswith("text/html"):
             body = _inject_csrf_tokens(body, csrf_token)
         if csp is None:
-            if isinstance(body, str) and content_type.startswith("text/html") and "/assets/workspace-shell.js" in body:
+            if isinstance(body, str) and content_type.startswith("text/html") and "/assets/workspace-reader.js" in body:
+                csp = _WORKSPACE_READER_CSP
+            elif isinstance(body, str) and content_type.startswith("text/html") and "/assets/workspace-shell.js" in body:
                 csp = _WORKSPACE_CSP
             else:
                 csp = _DEFAULT_CSP
@@ -342,11 +345,38 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 csp="default-src 'none'",
             )
             return
+        if route == "/assets/workspace-reader.js":
+            self.respond(
+                200,
+                workspace.reader_script(),
+                content_type="application/javascript; charset=utf-8",
+                csp="default-src 'none'",
+            )
+            return
         if route == "/assets/recovery-draft.js":
             self.respond(
                 200,
                 recovery_ui.draft_script(),
                 content_type="application/javascript; charset=utf-8",
+                csp="default-src 'none'",
+            )
+            return
+        reader_json_get = re.fullmatch(r"/items/(\d+)/reader", route)
+        if reader_json_get:
+            with connect(self.server.database) as connection:
+                payload = reader_ui.reader_payload(connection, int(reader_json_get[1]))
+            if payload is None:
+                self.respond(
+                    404,
+                    json.dumps({"error": "Not found"}),
+                    content_type="application/json; charset=utf-8",
+                    csp="default-src 'none'",
+                )
+                return
+            self.respond(
+                200,
+                json.dumps(payload),
+                content_type="application/json; charset=utf-8",
                 csp="default-src 'none'",
             )
             return

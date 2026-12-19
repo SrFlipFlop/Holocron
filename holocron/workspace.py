@@ -8,7 +8,15 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from . import social, scheduling
 from .redaction import redact_text
 from .pagination import PAGE_SIZE, page_number, navigation
-from .workspace_queries import shell_summary, source_items, matching_source_ids, matching_page_ids
+from .workspace_queries import (
+    shell_summary,
+    source_items,
+    matching_source_ids,
+    matching_page_ids,
+    card_status as _card_status,
+    plain_blocker as _plain_blocker,
+    working_summary as _working_summary,
+)
 
 
 def _esc(value):
@@ -23,6 +31,11 @@ def _stylesheet():
 @lru_cache(maxsize=1)
 def shell_script():
     return Path(__file__).with_name("workspace_shell.js").read_text(encoding="utf-8")
+
+
+@lru_cache(maxsize=1)
+def reader_script():
+    return Path(__file__).with_name("workspace_reader.js").read_text(encoding="utf-8")
 
 
 _ICONS = {
@@ -111,7 +124,7 @@ def _current_attr(is_active):
     return ' aria-current="page"' if is_active else ''
 
 
-def page(title, body, active='', *, shell=None, include_script=True):
+def page(title, body, active='', *, shell=None, include_script=True, include_reader=None):
     """Wrap server-rendered content in the responsive dark Holocron workspace shell."""
     active = active or {
         'Home': '/',
@@ -275,7 +288,29 @@ def page(title, body, active='', *, shell=None, include_script=True):
         '</div></form></div></div>'
     )
 
+    use_reader = bool(include_script and ((active in ('/', '/library')) if include_reader is None else include_reader))
+    reader_overlay = (
+        '<div class="overlay right reader-overlay" id="reader-overlay" hidden '
+        'role="dialog" aria-modal="true" aria-labelledby="reader-title">'
+        '<aside class="sheet-panel reader-sheet" id="reader-sheet">'
+        '<div class="sheet-resizer" id="sheet-resizer" role="separator" aria-orientation="vertical" '
+        'tabindex="0" aria-label="Resize reader panel" '
+        'title="Drag to resize reader (double-click to reset)"></div>'
+        '<div class="reader-topbar">'
+        '<button type="button" class="btn ghost sm" data-close-reader>← Back</button>'
+        '<div class="reader-topbar-right">'
+        '<span class="muted reader-resize-hint">Drag left edge to resize</span>'
+        '<a class="btn ghost sm" id="reader-full-link" href="/">Full page ↗</a>'
+        '<button type="button" class="btn sm" data-close-reader aria-label="Close reader">✕</button>'
+        '</div></div>'
+        '<div id="reader-body"></div>'
+        '</aside></div>'
+        if use_reader
+        else ''
+    )
     script_tag = '<script src="/assets/workspace-shell.js" defer></script>' if include_script else ''
+    if use_reader:
+        script_tag += '<script src="/assets/workspace-reader.js" defer></script>'
     return (
         f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">'
@@ -284,7 +319,7 @@ def page(title, body, active='', *, shell=None, include_script=True):
         f'<div class="app-layout" id="app-layout">{sidebar}'
         f'<div class="main-area">{mob_header}{drop_header}'
         f'<main id="content" class="content-pad">{body}</main></div></div>'
-        f'{mob_nav}{capture_sheet}{script_tag}</body></html>'
+        f'{mob_nav}{capture_sheet}{reader_overlay}{script_tag}</body></html>'
     )
 
 
@@ -363,6 +398,79 @@ def _recent_batches(connection):
         for bid, at, saved, dups, inv in rows
     )
     return f'<details><summary>Recent batch captures ({len(rows)})</summary><ul>{items}</ul></details>'
+
+
+def _short_date(iso_value):
+    if not iso_value or not isinstance(iso_value, str):
+        return ''
+    return iso_value[:10] if len(iso_value) >= 10 and iso_value[4:5] == '-' and iso_value[7:8] == '-' else iso_value
+
+
+def _card_meta(item, status_key):
+    parts = []
+    if status_key == 'ready' and item.get('read_time'):
+        parts.append(f"{item['read_time']} read")
+    captured = _short_date(item.get('created_at'))
+    if captured:
+        parts.append(captured)
+    return ' · '.join(parts)
+
+
+def _bento_grid(items, *, show_takeaway_counts=True):
+    if not items:
+        return (
+            '<div class="empty"><h3>No source items yet.</h3>'
+            '<p>Drop a public link above or register a source to begin collecting.</p></div>'
+        )
+    cards = []
+    for item in items:
+        status_key, status_label = _card_status(item)
+        host = item.get('host') or ''
+        topic = item.get('topic') or ''
+        meta = _card_meta(item, status_key)
+        item_id = item['id']
+        if status_key == 'blocked':
+            body_text = _plain_blocker(item)
+            foot_right = 'Open to unblock →'
+        elif status_key == 'working':
+            body_text = _working_summary(item)
+            foot_right = 'Inspect →'
+        elif status_key == 'resolved':
+            if item.get('resolved_target'):
+                _, ttitle = item['resolved_target']
+                body_text = f'Linked to direct source: {ttitle}'
+            else:
+                body_text = 'Linked to a direct source item.'
+            foot_right = 'View →'
+        else:
+            body_text = item.get('brief_summary') or 'Retained source ready to read.'
+            tk = item.get('takeaway_count')
+            if show_takeaway_counts and tk is not None:
+                foot_right = f'{tk} {"takeaway" if tk == 1 else "takeaways"}'
+            elif item.get('coverage'):
+                foot_right = item['coverage'].replace('-', ' ').capitalize()
+            else:
+                foot_right = 'Read →'
+
+        topic_html = f'<span class="pill neutral bento-topic">{_esc(topic)}</span>' if topic else ''
+        meta_html = f'<span class="muted bento-meta">{_esc(meta)}</span>' if meta else ''
+        host_html = f'<span class="bento-host">{_esc(host)}</span>' if host else ''
+        card_cls = f'bento-card {status_key}'
+        cards.append(
+            f'<article class="{card_cls}" data-item-id="{item_id}">'
+            '<div class="bento-head">'
+            '<div class="bento-badges">'
+            f'<span class="pill {status_key}"><span class="dot {status_key}" aria-hidden="true"></span>{_esc(status_label)}</span>'
+            f'{topic_html}'
+            '</div>'
+            f'{meta_html}'
+            '</div>'
+            f'<h3 class="bento-title"><a class="bento-title-link" href="/items/{item_id}" data-open-reader="{item_id}">{_esc(item["title"])}</a></h3>'
+            f'<p class="bento-body">{_esc(body_text)}</p>'
+            f'<div class="bento-foot">{host_html}<span class="bento-foot-right">{_esc(foot_right)}</span></div>'
+            '</article>'
+        )
+    return '<div class="bento-grid">' + ''.join(cards) + '</div>'
 
 
 def _items(connection, **kwargs):
@@ -559,6 +667,7 @@ def render(connection, path):
     has_more_pages = library and len(pages) > PAGE_SIZE
     if library:
         pages = pages[:PAGE_SIZE]
+    is_home = location.path == '/'
     items = _items(
         connection,
         item_ids=matching,
@@ -566,6 +675,8 @@ def render(connection, path):
         topic_filter=topic_filter or None,
         limit=PAGE_SIZE + 1 if bounded else None,
         offset=start if bounded and matching is None else 0,
+        include_card_metadata=(is_home or library),
+        include_takeaway_counts=(is_home or (library and bool(query))),
     )
     has_more_sources = len(items) > PAGE_SIZE if bounded else False
     if bounded:
@@ -588,7 +699,11 @@ def render(connection, path):
         results = (_page_cards(selected) if selected or not query else
                    '<div class="empty"><h3>No matching knowledge pages.</h3>'
                    '<p>No published pages found. Try a topic, source title, or words from a personal note.</p><a href="/library">Show all pages</a></div>')
-        results = '<h2>Source library</h2><p>Retained sources and explanations; no page publication required.</p>' + _source_list(source_results) + '<h2>Knowledge pages</h2>' + results
+        results = (
+            '<h2>Source library</h2><p>Retained sources and explanations; no page publication required.</p>'
+            + _bento_grid(source_results, show_takeaway_counts=bool(query))
+            + '<h2>Knowledge pages</h2>' + results
+        )
         return 'Knowledge library', ('<p class="eyebrow">SOURCES AND REVIEWED KNOWLEDGE</p><h1>Your library</h1>'
                                      '<p class="lead">Sources, retained explanations and reviewed knowledge, organized by topic.</p>'
                                      + search + results + pager)
@@ -597,12 +712,13 @@ def render(connection, path):
     else:
         pager = ""
     snapshot = scheduling.load_snapshot(connection)
-    for item in items:
-        if item['job_id'] is not None:
-            item['eligibility'] = scheduling.description(connection, item['job_id'], snapshot=snapshot,
-                                                        job_row=item['job_row'], resolved=item['resolved'])
+    if not is_home:
+        for item in items:
+            if item['job_id'] is not None:
+                item['eligibility'] = scheduling.description(connection, item['job_id'], snapshot=snapshot,
+                                                            job_row=item['job_row'], resolved=item['resolved'])
     waiting = connection.execute("SELECT COUNT(*) FROM jobs WHERE status='waiting'").fetchone()[0]
-    if location.path == '/':
+    if is_home:
         counts = shell_summary(connection)
         heading = (
             topic_filter if topic_filter else
@@ -642,7 +758,7 @@ def render(connection, path):
                 'An active analysis may finish. '
                 '<a href="/settings">Enable analysis in Settings</a>.</p>'
             )
-        body += '<h2>Source items</h2>' + _source_list(items) + pager
+        body += '<h2>Source items</h2>' + _bento_grid(items, show_takeaway_counts=True) + pager
         if not status_filter and not topic_filter and (proposals or pages):
             body += (
                 '<h2>Topics in your archive</h2>'
