@@ -187,7 +187,8 @@ def _run_desktop_viewport(browser, viewport: dict[str, int], label: str) -> None
             page.goto(base + "/?status=ready")
             _assert_clean_csp_and_style(page, f"{label}:home-ready")
             max_scroll = page.evaluate("() => Math.max(0, document.documentElement.scrollHeight - window.innerHeight)")
-            target_scroll = min(220, max_scroll)
+            link = page.locator(f'.bento-card[data-item-id="{featured_id}"] .bento-title-link')
+            target_scroll = min(220, max_scroll, max(0, link.bounding_box()["y"] - 150))
             if target_scroll > 0:
                 page.evaluate("(y) => window.scrollTo(0, y)", target_scroll)
             scroll_before = page.evaluate("() => window.scrollY")
@@ -290,15 +291,37 @@ def _run_desktop_viewport(browser, viewport: dict[str, int], label: str) -> None
             page.mouse.click(20, 200)
             page.wait_for_selector("#reader-overlay", state="hidden")
 
+            # Recheck host scope when opening a card from an older Home response.
+            with app.connect(database) as conn:
+                conn.execute("UPDATE jobs SET blocked_host_approvable=1, blocked_host_reason='auto_approve_disabled' WHERE item_id=?", (blocked_id,))
+            page.goto(base + "/")
+            assert page.locator('.su-approve-form').count() == 1
+            with app.connect(database) as conn:
+                conn.execute("UPDATE jobs SET acquisition_scope='discovery' WHERE item_id=?", (blocked_id,))
+            page.locator(f'.bento-card[data-item-id="{blocked_id}"] .bento-title-link').click()
+            page.wait_for_selector("#reader-sheet [data-su-input]")
+            assert page.locator('.su-approve-form').count() == 0
+            page.keyboard.press("Escape")
+
             # 11. Blocked card opens plain-English 5s fix sheet
             page.goto(base + "/")
             page.locator(f'.bento-card[data-item-id="{blocked_id}"] .bento-title-link').click()
             page.wait_for_selector("#reader-overlay:not([hidden])")
-            page.wait_for_function(
-                "() => document.getElementById('reader-sheet').innerText.includes('LinkedIn requires sign-in')"
-            )
+            smart = page.locator("#reader-sheet [data-su-input]")
+            smart.wait_for(timeout=4000)
+            assert page.locator(f'[data-su-card="{blocked_id}"]').count() == 1
+            smart.fill("A draft typed in the reader.")
             page.keyboard.press("Escape")
             page.wait_for_selector("#reader-overlay", state="hidden")
+            strip = page.locator(f'.inline-unblock-strip [data-su-card="{blocked_id}"]')
+            assert strip.locator("[data-su-input]").input_value() == "A draft typed in the reader."
+            strip.locator('[data-draft-state="saved"]').wait_for(timeout=5000)
+            for path in (None, "/library"):
+                if path:
+                    page.goto(base + path)
+                page.locator(f'.bento-card[data-item-id="{blocked_id}"] .bento-title-link').click()
+                assert smart.input_value(timeout=4000) == "A draft typed in the reader."
+                page.keyboard.press("Escape")
 
             ctx.close()
 
@@ -355,10 +378,11 @@ def _run_mobile(browser) -> None:
                 assert _grid_column_count(page) == 1, f"mobile:{route}: expected 1 column"
 
             page.goto(base + "/")
-            page.evaluate("() => window.scrollTo(0, 180)")
+            mobile_link = page.locator(f'.bento-card[data-item-id="{featured_id}"] .bento-title-link')
+            mobile_link.evaluate("node => node.scrollIntoView({block: 'center'})")
             scroll_before = page.evaluate("() => window.scrollY")
 
-            page.locator(f'.bento-card[data-item-id="{featured_id}"] .bento-title-link').tap()
+            mobile_link.tap()
             page.wait_for_selector("#reader-overlay:not([hidden])")
             page.wait_for_function(
                 "() => document.getElementById('reader-title') && "
@@ -379,6 +403,16 @@ def _run_mobile(browser) -> None:
             page.wait_for_selector("#reader-overlay", state="hidden")
             scroll_after = page.evaluate("() => window.scrollY")
             assert abs(scroll_after - scroll_before) <= 2, (scroll_before, scroll_after)
+
+            blocked_id = ids["blocked_id"]
+            page.locator(f'.bento-card[data-item-id="{blocked_id}"] .bento-title-link').tap()
+            mobile_smart = page.locator("#reader-sheet [data-su-input]")
+            mobile_smart.fill("Mobile draft")
+            page.wait_for_selector('#reader-sheet [data-draft-state="saved"]')
+            _assert_clean_csp_and_style(page, "mobile:reader-unblock")
+            assert page.locator("#reader-sheet").evaluate("node => node.scrollWidth <= node.clientWidth")
+            back_btn.tap()
+            assert page.locator(".inline-unblock-strip [data-su-input]").input_value() == "Mobile draft"
 
             page.goto(base + f"/items/{featured_id}")
             _assert_clean_csp_and_style(page, "mobile:standalone")

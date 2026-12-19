@@ -366,10 +366,26 @@
     return layout;
   }
 
+  var borrowedCard = null;
+  var cardSlot = null;
+
+  function restoreCard() {
+    if (borrowedCard) {
+      cardSlot.replaceWith(borrowedCard);
+      borrowedCard = cardSlot = null;
+    }
+  }
+
   function buildNonReadyView(data) {
     var wrap = el("div", "reader-single");
     var card = el("div", data.status === "blocked" ? "digest-card reader-blocked-card" : "digest-card");
-    if (data.status === "blocked") {
+    var unblock = document.getElementById("smart-unblock-" + data.id);
+    if (data.status === "blocked" && unblock) {
+      cardSlot = document.createElement("div");
+      cardSlot.style.height = unblock.offsetHeight + "px";
+      unblock.replaceWith(cardSlot);
+      borrowedCard = card = unblock;
+    } else if (data.status === "blocked") {
       card.appendChild(el("div", "reader-panel-label reader-gold-label", "Needs 5s fix"));
       card.appendChild(el("p", "reader-summary-text", data.blocker_summary || "Open this item to finish acquisition."));
       var actions = el("div", "reader-action-row");
@@ -420,6 +436,13 @@
   }
 
   function renderPayload(data) {
+    // An older page may still offer personal host approval after a scope change.
+    var unblockCard = document.getElementById("smart-unblock-" + data.id);
+    var banner = unblockCard && unblockCard.querySelector(".su-approve-banner");
+    if (banner && banner.querySelector('input[name="host"]').value !== data.approvable_host) {
+      banner.remove();
+      unblockCard.querySelector(".su-summary").textContent = data.blocker_summary || "Source status changed. Reload for details.";
+    }
     state.activeData = data;
     clear(bodyEl);
     bodyEl.appendChild(buildMetaRow(data));
@@ -461,6 +484,7 @@
   }
 
   function openReader(itemId, trigger) {
+    restoreCard();
     state.trigger = trigger || document.activeElement;
     state.activeTab = "brief";
     state.requestSeq += 1;
@@ -514,6 +538,7 @@
       return;
     }
     state.requestSeq += 1;
+    restoreCard();
     overlay.hidden = true;
     document.body.classList.remove("reader-open");
     document.body.classList.remove("resizing-sheet");

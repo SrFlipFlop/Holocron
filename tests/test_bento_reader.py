@@ -260,7 +260,7 @@ class BentoGridRenderTest(unittest.TestCase):
         self.assertIn('class="bento-grid"', home_body)
         self.assertNotIn('class="source-list"', home_body)
         self.assertIn("<h2>Source items</h2>", home_body)
-        self.assertIn("Background analysis is paused.", home_body)
+        self.assertNotIn("Background analysis is paused.", home_body)
         self.assertIn(f'data-item-id="{ready_id}"', home_body)
         self.assertIn(f'href="/items/{ready_id}" data-open-reader="{ready_id}"', home_body)
         self.assertIn("Ready</span>", home_body)
@@ -288,6 +288,10 @@ class BentoGridRenderTest(unittest.TestCase):
         self.assertNotIn('class="source-list"', lib_body)
         self.assertIn('class="bento-grid"', lib_q_body)
         self.assertIn("2 takeaways", lib_q_body)
+
+        for body in (home_body, lib_body):
+            self.assertEqual(body.count(f'data-su-card="{blocked_id}"'), 1)
+            self.assertEqual(body.count('src="/assets/smart-unblock.js"'), 1)
 
         # Inbox keeps legacy _source_list markup.
         self.assertIn('class="source-list"', inbox_body)
