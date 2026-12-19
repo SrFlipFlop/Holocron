@@ -586,11 +586,15 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     if not raw_job_id.isascii() or not raw_job_id.isdigit():
                         raise ValueError("Invalid job_id.")
                     job_id = int(raw_job_id)
+                    if not 0 < job_id <= 2**63 - 1:
+                        raise ValueError("Invalid job_id.")
                 item_id = None
                 if raw_item_id:
                     if not raw_item_id.isascii() or not raw_item_id.isdigit():
                         raise ValueError("Invalid item_id.")
                     item_id = int(raw_item_id)
+                    if not 0 < item_id <= 2**63 - 1:
+                        raise ValueError("Invalid item_id.")
                 with connect(self.server.database) as connection:
                     connection.execute("BEGIN IMMEDIATE")
                     if item_id is not None:

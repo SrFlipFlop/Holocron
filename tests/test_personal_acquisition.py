@@ -157,6 +157,15 @@ class PersonalAcquisitionTest(unittest.TestCase):
                 self.assertIn('action="/hosts/approve"', item_page)
                 self.assertIn(expected_host, item_page)
 
+    def test_host_approval_rejects_ids_outside_sqlite_range(self):
+        for key in ("job_id", "item_id"):
+            with self.subTest(key=key):
+                status, _, error = self._json_post(
+                    "/hosts/approve", {"host": "legacy.example", key: str(2**63)}
+                )
+                self.assertEqual(status, 400)
+                self.assertIn(key, error["error"])
+
     def test_host_approve_csrf_exact_scope_restart_backoff_and_revoke(self):
         supervisor = self._supervisor(credentials_exists=False)
         self.request("/capture", data={"url": "http://legacy.example/one"})
