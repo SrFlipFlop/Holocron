@@ -204,6 +204,7 @@ def explain_acquisition_failure(
     *,
     item_row=None,
     job_row=None,
+    resolved_override=_UNSET,
     host_approval_override=_UNSET,
     attempt_override=_UNSET,
     has_version_override=_UNSET,
@@ -272,7 +273,8 @@ def explain_acquisition_failure(
             else None
         )
 
-    if item_status == "resolved" or job_status == "resolved" or source_links.is_resolved(connection, item_id):
+    resolved = source_links.is_resolved(connection, item_id) if resolved_override is _UNSET else resolved_override
+    if item_status == "resolved" or job_status == "resolved" or resolved:
         return {
             "is_acquisition_failure": False,
             "stage": "Resolved",
@@ -1116,6 +1118,7 @@ def commit_recovery(
     source_text=None,
     note=None,
     confirm_token=None,
+    client_revision=None,
 ):
     """Atomically commit guided recovery, clear its draft, and return the resulting source item id.
 
@@ -1152,6 +1155,13 @@ def commit_recovery(
                     raise ValueError("Invalid recovery confirmation token for this capture.")
                 return prior[1]
 
+        if client_revision is not None:
+            current = get_draft_state(connection, origin_item_id)["revision"]
+            if current != client_revision:
+                raise StaleDraftError(
+                    "Draft changed in another view. Reload to see the latest state.",
+                    current_revision=current,
+                )
         draft = get_draft(connection, origin_item_id)
         if not explicit_submission:
             if draft is None:

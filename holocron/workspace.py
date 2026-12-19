@@ -644,7 +644,8 @@ def render(connection, path):
             body += recovery_ui.render_home_unblock_strip(
                 connection,
                 limit=PAGE_SIZE if status_filter == 'blocked' else 5,
-                show_all_link=(status_filter != 'blocked'),
+                offset=start if status_filter == 'blocked' else 0,
+                blocked_count=counts['blocked_count'] if not status_filter else 0,
             )
         body += '<h2>Source items</h2>' + _source_list(items) + pager
         if not status_filter and not topic_filter and (proposals or pages):
