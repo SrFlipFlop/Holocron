@@ -515,16 +515,6 @@ def _normalize_allowed_hosts(allowed_hosts):
     return {name.strip().lower() for name in allowed_hosts if name and name.strip()}, True
 
 
-def _require_allowed_host(host, allowed, managed):
-    if host not in allowed:
-        if managed:
-            raise ValueError(
-                "Approve this publisher host in Settings (/settings) after checking retention rights, "
-                "then retry this job in Work backlog (/backlog)."
-            )
-        raise ValueError("Add this publisher host to HOLOCRON_ALLOWED_HOSTS after checking retention rights.")
-
-
 def default_max_bytes_for_url(url):
     parts = urlsplit(url)
     if parts.hostname == "arxiv.org" and _ARXIV_PAPER_HTML_RE.fullmatch(parts.path):
