@@ -680,9 +680,9 @@ class ActivityUIFixesTest(unittest.TestCase):
         self.assertNotIn("TOPSECRET_WS_TOKEN", inbox_body)
         self.assertNotIn("rt_REFRESHSECRET999", inbox_body)
         # Uppercase + trailing-dot x.com should trigger recovery actions via social.is_social_host().
-        self.assertIn(f'href="/items/{social_id}#recover-link"', inbox_body)
+        self.assertIn(f'href="/items/{social_id}#smart-unblock"', inbox_body)
         # Spoofed host should NOT trigger social recovery actions.
-        self.assertNotIn(f'href="/items/{spoof_id}#recover-link"', inbox_body)
+        self.assertNotIn(f'href="/items/{spoof_id}#smart-unblock"', inbox_body)
 
     def test_workspace_library_empty_query_skips_takeaways_claims_and_detailed_summary_queries(self):
         with app.connect(self.database) as connection:

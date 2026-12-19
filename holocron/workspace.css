@@ -185,6 +185,19 @@ small, .meta, .muted { color: var(--ink-3); font-size: 12.5px; }
   font-weight: 650;
 }
 .btn.primary:hover { filter: brightness(1.07); }
+.btn.gold {
+  background: linear-gradient(135deg, #ecc25d, #d9a438);
+  color: #161105;
+  border-color: transparent;
+  font-weight: 650;
+}
+.btn.gold:hover { filter: brightness(1.06); }
+.btn.danger {
+  background: var(--danger-soft);
+  color: #fecaca;
+  border-color: var(--danger-ring);
+}
+.btn.danger:hover { filter: brightness(1.08); }
 .btn.ghost { background: transparent; border-color: transparent; color: var(--ink-2); }
 .btn.ghost:hover { background: rgba(255, 255, 255, 0.06); color: var(--ink); }
 .btn.sm { min-height: 32px; padding: 4px 10px; font-size: 12px; border-radius: 7px; }
@@ -745,6 +758,170 @@ blockquote footer { font-size: 12px; color: var(--ink-3); }
 .hr-recover-dl dd { margin: 0; overflow-wrap: anywhere; }
 
 /* ============================================================================
+   INLINE 5-SECOND SMART UNBLOCK (.inline-unblock*, .su-*)
+   ============================================================================ */
+.inline-unblock-strip {
+  display: grid;
+  gap: 12px;
+  margin: 14px 0 22px;
+}
+.inline-unblock {
+  background: linear-gradient(125deg, rgba(230, 184, 76, 0.1), rgba(19, 24, 35, 0.96) 46%);
+  border: 1px solid var(--gold-ring);
+  border-radius: 15px;
+  padding: 15px 18px;
+  min-width: 0;
+  margin: 14px 0;
+}
+.inline-unblock-strip .inline-unblock { margin: 0; }
+.inline-unblock-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px 16px;
+  flex-wrap: wrap;
+}
+.su-headline {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1 1 320px;
+}
+.su-summary {
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.su-top-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  min-width: 0;
+}
+.su-item-link {
+  font-size: 12.5px;
+  color: var(--ink-2);
+  text-decoration: none;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.su-item-link:hover { color: var(--kyber); text-decoration: underline; }
+.su-draft-status {
+  font-size: 12px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+.su-draft-status.su-draft-ok { color: #6ee7b7; }
+.su-draft-status.su-draft-error { color: #fecaca; font-weight: 600; white-space: normal; }
+.su-error { margin: 10px 0 0; }
+.su-approve-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding: 11px 14px;
+  border: 1px solid var(--kyber-ring);
+  background: rgba(76, 201, 240, 0.08);
+  border-radius: 11px;
+}
+.su-approve-copy {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+.su-approve-copy strong { font-size: 13px; color: var(--ink); }
+.su-approve-reason { font-size: 12px; color: var(--ink-2); overflow-wrap: anywhere; }
+.su-approve-form { margin: 0; flex: 0 0 auto; }
+.su-policy-hint {
+  margin: 10px 0 0;
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+.su-form { margin: 12px 0 0; }
+.su-discard-form { display: none; margin: 0; }
+.inline-unblock-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.su-open-btn, .su-submit-btn {
+  flex: 0 0 auto;
+  height: 40px;
+  min-height: 40px;
+}
+.inline-unblock-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  margin: 0;
+  padding: 9px 12px;
+  height: 42px;
+  min-height: 42px;
+  line-height: 1.45;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: rgba(9, 11, 16, 0.88);
+  color: var(--ink);
+  resize: vertical;
+  transition: height 0.14s ease, border-color 0.14s ease;
+}
+.inline-unblock-input:focus,
+.inline-unblock-input.expanded {
+  height: 92px;
+  border-color: var(--kyber);
+  box-shadow: 0 0 0 3px rgba(76, 201, 240, 0.14);
+}
+.su-meta-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 16px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+.su-detect-label { font-size: 12px; color: var(--kyber); }
+.su-boundary-note { font-size: 12px; color: var(--ink-3); }
+.su-more-details { margin: 10px 0 0; font-size: 12.5px; }
+.su-more-details summary { color: var(--ink-2); font-weight: 550; }
+.su-more-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px 12px;
+  margin-top: 10px;
+}
+.su-more-grid label { font-size: 12px; color: var(--ink-2); margin: 0 0 3px; }
+.su-more-grid .field-input { margin: 0; padding: 7px 10px; min-height: 36px; }
+.su-more-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.su-guide-link { font-size: 12.5px; }
+.su-more-count { margin: 0; font-size: 12.5px; text-align: right; }
+.su-guide-summary {
+  margin: 0 0 12px;
+  padding: 10px 13px;
+  border-left: 3px solid var(--gold);
+  background: rgba(230, 184, 76, 0.08);
+  border-radius: 0 9px 9px 0;
+}
+
+/* ============================================================================
    PROCESSING & USAGE (.pu-*) AND RUNTIME SETTINGS (.rt-*)
    ============================================================================ */
 .pu-wrap { display: grid; gap: 18px; width: 100%; }
@@ -1238,6 +1415,14 @@ blockquote footer { font-size: 12px; color: var(--ink-3); }
   .hr-recover-dl { grid-template-columns: minmax(0, 1fr); }
   .hr-recover-actions { flex-direction: column; align-items: stretch; }
   .hr-recover-actions button, .hr-recover-link-btn { width: 100%; }
+  .inline-unblock { padding: 14px 13px; }
+  .inline-unblock-row { flex-direction: column; align-items: stretch; }
+  .su-open-btn, .su-submit-btn { width: 100%; }
+  .su-top-meta { justify-content: flex-start; }
+  .su-item-link { max-width: 100%; }
+  .su-approve-form, .su-approve-form button { width: 100%; }
+  .su-more-footer { flex-direction: column; align-items: stretch; }
+  .su-more-footer .btn { width: 100%; }
   .pu-kv { grid-template-columns: minmax(0, 1fr); }
   .overlay { align-items: flex-end; padding: 0; }
   .overlay.right { align-items: stretch; }

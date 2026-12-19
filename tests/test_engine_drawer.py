@@ -354,6 +354,15 @@ class EngineDrawerHTTPTest(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertNotIn('id="engine-drawer"', body)
 
+    def test_smart_error_drawer_uses_credentials_and_returns_to_item(self):
+        self._write_credentials()
+        self.assertEqual(self._post("/capture", {"url": "https://example.com/post"})[0], 303)
+        status, _, body = self._post("/items/1/recover/smart", {"smart_input": ""})
+        self.assertEqual(status, 400)
+        drawer = _extract_drawer_html(body)
+        self.assertIn("Resume analysis", drawer)
+        self.assertIn('name="return_to" value="/items/1?engine=1"', drawer)
+
     def test_mobile_pill_includes_admissions(self):
         self._enable_all(workload_cap=10)
         _, _, body = self._get("/")
@@ -471,7 +480,7 @@ class EngineDrawerHTTPTest(unittest.TestCase):
 
     def test_open_redirect_protection_and_csrf_and_host_revoke(self):
         self._enable_all()
-        for bad in ("https://evil.example", "//evil.example/path", "/\\evil.example", "/ok\r\nSet-Cookie: a=b"):
+        for bad in ("/漢", "/\t/path", "https://evil.example", "//evil.example/path", "/\\evil.example", "/ok\r\nSet-Cookie: a=b"):
             with self.subTest(return_to=bad):
                 st, hdrs, _ = self._post(
                     "/settings",
