@@ -59,6 +59,23 @@ def _inject_csrf_tokens(body, token):
     return _POST_FORM_RE.sub(_replace, body)
 
 
+def _safe_return_to(raw, default="/settings"):
+    """Accept only same-origin relative paths starting with a single slash."""
+    if not isinstance(raw, str):
+        return default
+    if not raw.startswith("/") or raw.startswith("//"):
+        return default
+    if not raw.isascii() or not raw.isprintable() or "\\" in raw:
+        return default
+    try:
+        parsed = urlsplit(raw)
+    except ValueError:
+        return default
+    if parsed.scheme or parsed.netloc:
+        return default
+    return raw
+
+
 def _waiting_item_status(connection, item_id):
     has_unanalyzed_version = connection.execute(
         "SELECT 1 FROM source_versions v "
@@ -306,6 +323,11 @@ class CaptureHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(content)
 
+    def _recovery_error_shell(self, connection):
+        # Engine settings should return to a readable page after a failed POST.
+        item_path = self.path.partition("/recover")[0]
+        return workspace.shell_context(connection, item_path, credentials=self.server.credentials)
+
     def _respond_recovery_storage_error(
         self,
         item_id,
@@ -319,7 +341,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
         shell = None
         try:
             with connect(self.server.database) as connection:
-                shell = workspace.shell_context(connection, self.path)
+                shell = self._recovery_error_shell(connection)
                 if view == "review":
                     rendered = recovery_ui.render_review(connection, item_id, error=message)
                 else:
@@ -381,7 +403,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     int(recover_get[1]),
                     saved_notice=bool(qs.get("saved")),
                 )
-                shell = workspace.shell_context(connection, self.path)
+                shell = workspace.shell_context(connection, self.path, credentials=self.server.credentials)
             if rendered is None:
                 self.respond(404, page("Not found", "<p>Page not found.</p>", shell=shell))
                 return
@@ -391,7 +413,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
         if recover_review_get:
             with connect(self.server.database) as connection:
                 rendered = recovery_ui.render_review(connection, int(recover_review_get[1]))
-                shell = workspace.shell_context(connection, self.path)
+                shell = workspace.shell_context(connection, self.path, credentials=self.server.credentials)
             if rendered is None:
                 self.respond(404, page("Not found", "<p>Page not found.</p>", shell=shell))
                 return
@@ -400,12 +422,15 @@ class CaptureHandler(BaseHTTPRequestHandler):
         if route == "/settings":
             with connect(self.server.database) as connection:
                 body = runtime.render(connection, self.server.credentials, getattr(self.server, "supervisor", None))
-                shell = workspace.shell_context(connection, self.path)
+                shell = workspace.shell_context(connection, self.path, credentials=self.server.credentials)
             self.respond(200, page("Settings", body, active="/settings", shell=shell))
             return
         with connect(self.server.database) as connection:
-            shell = workspace.shell_context(connection, self.path)
-            rendered = workspace.render(connection, self.path) or reader_ui.render(connection, self.path)
+            shell = workspace.shell_context(connection, self.path, credentials=self.server.credentials)
+            rendered = (
+                workspace.render(connection, self.path, credentials=self.server.credentials)
+                or reader_ui.render(connection, self.path)
+            )
         if rendered is not None:
             headers = None
             item_route = re.fullmatch(r"/items/(\d+)", urlsplit(self.path).path)
@@ -560,6 +585,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
             if self.path == "/settings":
                 if any(len(values) != 1 for values in fields.values()):
                     raise ValueError("Submit each setting once.")
+                raw_return_to = fields.pop("return_to", [None])[0]
                 with connect(self.server.database) as connection:
                     saved = runtime.save(connection, {key: values[0] for key, values in fields.items()}, self.server.credentials)
                 if wants_json:
@@ -570,7 +596,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         csp="default-src 'none'",
                     )
                     return
-                self.respond(303, "", {"Location": "/settings"})
+                self.respond(303, "", {"Location": _safe_return_to(raw_return_to, default="/settings")})
                 return
             if self.path == "/hosts/approve":
                 if set(fields) - {"host", "item_id", "job_id", "reason"} or any(len(values) != 1 for values in fields.values()):
@@ -972,7 +998,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         stale_conflict=True,
                         revision_override=submitted_client_revision,
                     )
-                    shell = workspace.shell_context(connection, self.path)
+                    shell = self._recovery_error_shell(connection)
                 if rendered is not None:
                     self.respond(409, page(*rendered, active="/inbox", shell=shell))
                     return
@@ -986,7 +1012,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         stale_conflict=True,
                         revision_override=submitted_client_revision,
                     )
-                    shell = workspace.shell_context(connection, self.path)
+                    shell = self._recovery_error_shell(connection)
                 if rendered is not None:
                     self.respond(409, page(*rendered, active="/inbox", shell=shell))
                     return
@@ -1010,7 +1036,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         error=str(error),
                         revision_override=submitted_client_revision,
                     )
-                    shell = workspace.shell_context(connection, self.path)
+                    shell = self._recovery_error_shell(connection)
                 if rendered is not None:
                     self.respond(400, page(*rendered, active="/inbox", shell=shell))
                     return
@@ -1023,7 +1049,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         error=str(error),
                         revision_override=submitted_client_revision,
                     )
-                    shell = workspace.shell_context(connection, self.path)
+                    shell = self._recovery_error_shell(connection)
                 if rendered is not None:
                     self.respond(400, page(*rendered, active="/inbox", shell=shell))
                     return
@@ -1034,7 +1060,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         int(recover_confirm_post[1]),
                         error=str(error),
                     )
-                    shell = workspace.shell_context(connection, self.path)
+                    shell = self._recovery_error_shell(connection)
                 if rendered is not None:
                     self.respond(400, page(*rendered, active="/inbox", shell=shell))
                     return
@@ -1056,7 +1082,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         smart_form_values=submitted_smart_values,
                         smart_revision=submitted_client_revision,
                     )
-                    shell = workspace.shell_context(connection, self.path)
+                    shell = self._recovery_error_shell(connection)
                 if rendered is not None:
                     self.respond(400, page(*rendered, active="/inbox", shell=shell))
                     return
@@ -1071,7 +1097,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     return
                 with connect(self.server.database) as connection:
                     body = runtime.render(connection, self.server.credentials, getattr(self.server, "supervisor", None))
-                    shell = workspace.shell_context(connection, self.path)
+                    shell = workspace.shell_context(connection, self.path, credentials=self.server.credentials)
                 self.respond(400, page("Settings", f'<p class="error" role="alert">{html.escape(str(error))}</p>' + body, active="/settings", shell=shell))
                 return
             if self.path in ("/hosts/approve", "/hosts/revoke") and wants_json:

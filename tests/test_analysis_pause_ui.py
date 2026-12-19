@@ -23,19 +23,40 @@ class AnalysisPauseUITest(unittest.TestCase):
 
     def test_map_and_inbox_explain_paused_analysis_next_to_capture_and_queue(self):
         self.request('/capture', data={'url': 'https://example.com/article'})
-        for path in ('/', '/inbox'):
-            with self.subTest(path=path):
-                document = self.request(path)[1]
-                self.assertIn('Background analysis is paused', document)
-                self.assertIn('Links and notes are saved. Queued background work will resume when analysis is enabled.', document)
-                self.assertIn('href="/settings">Enable analysis in Settings</a>', document)
-                self.assertLess(document.index('Background analysis is paused'), document.index('<h2>Source items</h2>'))
-                self.assertIn('1 waiting job', document)
+        home = self.request('/')[1]
+        home_main = home.split('<main', 1)[1].split('</main>', 1)[0]
+        self.assertNotIn('<p class="warning"><strong>Background analysis is paused.</strong>', home_main)
+        self.assertNotIn('Background analysis is paused.', home_main)
+        self.assertIn('Engine paused', home)
+        self.assertIn('Paused', home)
+        self.assertIn('Links and notes are saved. Queued background work will resume when analysis is enabled.', home)
+        self.assertIn('An active analysis may finish.', home)
+        self.assertIn('href="/settings"', home)
+        self.assertIn('1 waiting job', home)
+
+        library = self.request('/library')[1]
+        library_main = library.split('<main', 1)[1].split('</main>', 1)[0]
+        self.assertNotIn('Background analysis is paused', library_main)
+        self.assertIn('id="engine-drawer"', library)
+        self.assertIn('Engine paused', library)
+
+        inbox = self.request('/inbox')[1]
+        self.assertIn('Background analysis is paused', inbox)
+        self.assertIn('Links and notes are saved. Queued background work will resume when analysis is enabled.', inbox)
+        self.assertIn('href="/settings">Enable analysis in Settings</a>', inbox)
+        self.assertLess(inbox.index('Background analysis is paused'), inbox.index('<h2>Source items</h2>'))
+        self.assertIn('1 waiting job', inbox)
+
         self.enable_analysis()
-        for path in ('/', '/inbox'):
-            document = self.request(path)[1]
-            self.assertNotIn('Background analysis is paused', document)
-            self.assertIn('Waiting for analysis', document)
+        home_live = self.request('/')[1]
+        self.assertNotIn('Engine paused', home_live)
+        self.assertNotIn('Links and notes are saved. Queued background work will resume when analysis is enabled.', home_live)
+        self.assertIn('Working', home_live)
+        self.assertIn('Waiting for analysis', home_live)
+
+        inbox_live = self.request('/inbox')[1]
+        self.assertNotIn('Background analysis is paused', inbox_live)
+        self.assertIn('Waiting for analysis', inbox_live)
 
     def test_reader_explains_pause_for_waiting_and_running_jobs_and_preserves_errors(self):
         self.request('/capture', data={'url': 'https://example.com/article'})
@@ -96,6 +117,7 @@ class AnalysisPauseUITest(unittest.TestCase):
                      'detailed_summary': 'Detailed retained summary.', 'takeaways': [],
                      'claims': [{'text': 'Retained evidence.', 'passage_id': 1}], 'topic': 'Evidence'})
         document = self.request('/items/1')[1]
-        self.assertIn('Retained summary.', document)
-        self.assertNotIn('analysis is paused', document.lower())
-        self.assertNotIn('This social link is saved.', document)
+        main_content = document.split('<main', 1)[1].split('</main>', 1)[0]
+        self.assertIn('Retained summary.', main_content)
+        self.assertNotIn('analysis is paused', main_content.lower())
+        self.assertNotIn('This social link is saved.', main_content)

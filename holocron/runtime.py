@@ -12,7 +12,7 @@ from .settings_store import settings, initialize
 DEFAULT_MODEL = "gpt-6.2-sol"
 _FORM_FIELDS = frozenset({
     "timezone", "hours_start", "hours_end", "workload_cap",
-    "model", "explanation_depth",
+    "model", "explanation_depth", "engine_setting",
     "allowed_hosts",
     "analysis_enabled",
     "discovery_enabled",
@@ -33,6 +33,11 @@ def _credentials_present(credentials):
         return Path(credentials).is_file()
     except OSError:
         return False
+
+
+def credentials_configured(credentials):
+    """Return whether a ChatGPT credentials file exists without reading its contents."""
+    return _credentials_present(credentials)
 
 
 def _checkbox(fields, name):
@@ -98,6 +103,22 @@ def save(connection, fields, credentials):
         connection.execute("BEGIN IMMEDIATE")
     try:
         current = settings(connection)
+        # Drawer forms may be stale. Apply one change against the locked
+        # settings row, retaining normal HTML checkbox omission for /settings.
+        if "engine_setting" in fields:
+            setting = fields["engine_setting"]
+            allowed = {"analysis_enabled", "auto_approve_personal_links",
+                       "respect_personal_robots", "explanation_depth"}
+            permitted = {"engine_setting", setting}
+            if setting == "analysis_enabled" and fields.get(setting) == "yes":
+                permitted.add("plan_consent")
+            if setting not in allowed or setting not in fields or set(fields) - permitted:
+                raise ValueError("Submit one Engine setting at a time.")
+            fields = {
+                "analysis_enabled": "yes" if current["analysis_enabled"] else "no",
+                "discovery_enabled": "yes" if current["discovery_enabled"] else "no",
+                **fields,
+            }
         policy = scheduling.validate(fields, current)
         analysis_enabled = _checkbox(fields, "analysis_enabled")
         discovery_enabled = _checkbox(fields, "discovery_enabled")
