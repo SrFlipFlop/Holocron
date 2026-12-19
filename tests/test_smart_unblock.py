@@ -3,6 +3,7 @@
 import base64
 import http.client
 import json
+import re
 import unittest
 from unittest import mock
 from urllib.parse import urlencode
@@ -732,7 +733,11 @@ class SmartUnblockTest(unittest.TestCase):
         self.assertIn('action="/hosts/approve"', home)
         self.assertIn('Approve legacy.example', home)
         # Ensure approve form sends only whitelisted fields (no return_to).
-        self.assertNotIn('name="return_to"', home)
+        approval_form = home.split('action="/hosts/approve"', 1)[1].split('</form>', 1)[0]
+        self.assertCountEqual(
+            re.findall(r'name="([^"]+)"', approval_form),
+            ["csrf_token", "host", "item_id", "reason"],
+        )
         # No nested <form> tags.
         self.assertNotRegex(home, r"<form\b[^>]*>(?:(?!</form>).)*<form\b")
 

@@ -1,7 +1,8 @@
 """Batched source-library metadata and search queries."""
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
-from . import recovery, scheduling, social, source_links
+from . import activity_queries, recovery, scheduling, social, source_links
+from .redaction import redact_text
 from .scheduling import JobState
 
 LATEST_EDGE = (
@@ -62,9 +63,62 @@ _TOPIC_ITEMS_SQL = (
 )
 
 
+def _usage_rollup(connection, now_iso):
+    """Combine provider aggregate buckets while keeping measured, estimated, and unavailable separate."""
+    buckets = activity_queries.aggregates(connection, None, None, now_iso, "provider")
+    rollup = {
+        "total_attempts": 0,
+        "measured_attempts": 0,
+        "estimated_attempts": 0,
+        "unavailable_attempts": 0,
+        "no_inference_attempts": 0,
+        "partial_measured": 0,
+        "in_qty": None,
+        "in_known": 0,
+        "out_qty": None,
+        "out_known": 0,
+        "tot_qty": None,
+        "tot_known": 0,
+        "est_in": None,
+        "est_in_known": 0,
+        "est_out": None,
+        "est_out_known": 0,
+        "units": set(),
+        "est_units": set(),
+        "billing_modes": set(),
+    }
+    for bucket in buckets.values():
+        rollup["total_attempts"] += bucket["attempts"] or 0
+        rollup["measured_attempts"] += bucket["measured_attempts"] or 0
+        rollup["estimated_attempts"] += bucket["estimated_attempts"] or 0
+        rollup["unavailable_attempts"] += bucket["unavailable_attempts"] or 0
+        rollup["no_inference_attempts"] += bucket["no_inference_attempts"] or 0
+        rollup["partial_measured"] += bucket["partial_measured"] or 0
+        for qty_key, known_key in (
+            ("in_qty", "in_known"),
+            ("out_qty", "out_known"),
+            ("tot_qty", "tot_known"),
+            ("est_in", "est_in_known"),
+            ("est_out", "est_out_known"),
+        ):
+            qty = bucket.get(qty_key)
+            known = bucket.get(known_key) or 0
+            if known and qty is not None:
+                rollup[qty_key] = (rollup[qty_key] or 0) + qty
+                rollup[known_key] += known
+        rollup["units"].update(bucket["units"])
+        rollup["est_units"].update(bucket["est_units"])
+        rollup["billing_modes"].update(bucket["billing_modes"])
+    rollup["units"] = sorted(rollup["units"])
+    rollup["est_units"] = sorted(rollup["est_units"])
+    rollup["billing_modes"] = sorted(rollup["billing_modes"])
+    return rollup
+
+
 def shell_summary(connection, *, now=None):
     """Return bounded aggregate counts, topics, and engine status for the workspace shell."""
     now_dt = now or datetime.now(timezone.utc)
+    now_iso = now_dt.isoformat()
     total_items, blocked_count, ready_count, working_count = connection.execute(
         f"SELECT COUNT(*), "
         f"COALESCE(SUM(CASE WHEN {_BLOCKED_SQL} THEN 1 ELSE 0 END), 0), "
@@ -92,6 +146,13 @@ def shell_summary(connection, *, now=None):
         "SELECT COUNT(*) FROM analysis_admissions WHERE admitted_at > ?",
         (cutoff,),
     ).fetchone()[0]
+    auth_pause = redact_text(snapshot.auth_pause) if snapshot.auth_pause else None
+    provider_pause = (
+        (redact_text(snapshot.provider_pause[0]), snapshot.provider_pause[1])
+        if snapshot.provider_pause
+        else None
+    )
+    last_error = redact_text(policy["last_analysis_error"]) if policy["last_analysis_error"] else None
     return {
         "total_items": total_items,
         "blocked_count": blocked_count,
@@ -102,9 +163,22 @@ def shell_summary(connection, *, now=None):
         "sources_count": sources_count,
         "topics": [(topic, count) for topic, count in topic_rows],
         "analysis_enabled": bool(policy["analysis_enabled"]),
+        "discovery_enabled": bool(policy["discovery_enabled"]),
+        "auto_approve_personal_links": bool(policy["auto_approve_personal_links"]),
+        "respect_personal_robots": bool(policy["respect_personal_robots"]),
+        "explanation_depth": policy["explanation_depth"],
+        "model": policy["model"],
+        "plan_consented_at": policy["plan_consented_at"],
+        "personal_approved_hosts": list(policy.get("personal_approved_hosts") or []),
         "workload_cap": policy["workload_cap"],
         "admitted_24h": admitted_24h,
         "has_pause": bool(snapshot.auth_pause or snapshot.provider_pause),
+        "auth_pause": auth_pause,
+        "provider_pause": provider_pause,
+        "last_analysis_status": policy["last_analysis_status"],
+        "last_analysis_at": policy["last_analysis_at"],
+        "last_analysis_error": last_error,
+        "usage": _usage_rollup(connection, now_iso),
     }
 
 
