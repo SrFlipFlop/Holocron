@@ -38,7 +38,7 @@ def _smart_detect_label(kind, text_len=0):
 def _host_approval_html(item_id, host_approval):
     if not host_approval:
         return ""
-    if host_approval.get("approvable"):
+    if host_approval.get("approvable") is True:
         host = host_approval["host"]
         reason_code = host_approval.get("reason_code", "")
         reason = host_approval.get("reason", "")
@@ -270,7 +270,7 @@ def render_smart_unblock_card(
     )
 
 
-def render_home_unblock_strip(connection, *, limit=5, show_all_link=True):
+def render_home_unblock_strip(connection, *, limit=5, offset=0, blocked_count=0):
     """Render the inline 5-second smart unblock strip at the top of Home using batched queries."""
     resolved_sql = (
         "(i.status = 'resolved' OR EXISTS("
@@ -288,7 +288,7 @@ def render_home_unblock_strip(connection, *, limit=5, show_all_link=True):
         "OR j.status IN ('needs_owner_action','retry_at') "
         "OR EXISTS(SELECT 1 FROM recovery_drafts rd WHERE rd.item_id = i.id AND rd.active = 1) "
         "OR EXISTS(SELECT 1 FROM social_post_contexts spc WHERE spc.item_id = i.id AND spc.resolution_state = 'needs_selection')"
-        ") ORDER BY i.id DESC LIMIT 50"
+        ") ORDER BY i.id DESC LIMIT ? OFFSET ?", (max(50, limit), offset),
     ).fetchall()
     if not rows:
         return ""
@@ -328,7 +328,8 @@ def render_home_unblock_strip(connection, *, limit=5, show_all_link=True):
             connection,
             item_id,
             item_row=(orig_url, item_status),
-            job_row=(job_status, last_error, retry_at) if job_status is not None else None,
+            job_row=(job_status, last_error, retry_at),
+            resolved_override=False,
             host_approval_override=host_approval,
             attempt_override=latest_attempts.get(item_id),
             has_version_override=(item_id in has_version_ids),
@@ -361,10 +362,10 @@ def render_home_unblock_strip(connection, *, limit=5, show_all_link=True):
         for item_id, orig_url, item_status, title, failure, host_approval in shown
     )
     more_link = ""
-    if show_all_link and len(eligible) > len(shown):
+    if blocked_count > len(shown):
         more_link = (
             f'<p class="su-more-count"><a href="/?status=blocked">'
-            f'View all {len(eligible)} blocked items →</a></p>'
+            f'View all {blocked_count} blocked items →</a></p>'
         )
     return (
         '<section class="inline-unblock-strip" aria-label="Needs 5-second unblock">'

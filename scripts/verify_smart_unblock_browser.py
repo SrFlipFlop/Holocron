@@ -217,7 +217,9 @@ def _verify_viewport(browser, name: str, viewport: dict) -> None:
             page.locator("#smart-unblock [data-su-input]").fill(text_only_payload)
             page.locator("#smart-unblock .su-more-details summary").click()
             page.locator("#smart-unblock input[name='note']").fill("SECRET-SUBMIT-PRIVATE-NOTE")
-            page.locator("#smart-unblock button:has-text('Unblock & analyze')").click()
+            # The smart POST redirects back to this same URL after any pending autosave.
+            with page.expect_navigation(wait_until="domcontentloaded"):
+                page.locator("#smart-unblock button:has-text('Unblock & analyze')").click()
             page.wait_for_url(f"{base}/items/{ids['social']}")
             assert "Waiting for analysis" in page.content()
             seen_payloads = []

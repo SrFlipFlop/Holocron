@@ -1050,5 +1050,67 @@ async function waitFor(pred, label, timeoutMs = 4000) {
         self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
 
 
+    def test_smart_revision(self):
+        item = self._seed_blocked_item("https://old.example/")
+        saved = recovery.save_draft(self.database, item, source_text="A newer draft.")
+        path = f"/items/{item}/recover/smart"
+        fields = {"draft_revision": "0", "smart_input": "https://new.example/", "confirm_token": "first"}
+        status, _, body = self._raw_post(path, fields, accept="application/json")
+        self.assertEqual(status, 409)
+        self.assertEqual(json.loads(body)["revision"], saved["revision"])
+        with connect(self.database) as connection:
+            self.assertEqual(recovery.get_draft(connection, item)["source_text"], "A newer draft.")
+        fields["draft_revision"] = str(saved["revision"])
+        for _ in range(2):
+            self.assertEqual(self._raw_post(path, fields)[0], 303)
+
+    def test_strip_bounded_and_paged(self):
+        def query_count():
+            statements = []
+            with connect(self.database) as connection:
+                connection.set_trace_callback(statements.append)
+                app.recovery_ui.render_home_unblock_strip(connection)
+            return len(statements)
+
+        first = self._seed_blocked_item("https://first.example/")
+        baseline = query_count()
+        with connect(self.database) as connection:
+            for i in range(50):
+                url = f"https://more.example/{i}"
+                last = connection.execute(
+                    "INSERT INTO source_items(canonical_url, original_url, status, created_at) "
+                    "VALUES (?, ?, 'needs_owner_action', CURRENT_TIMESTAMP)", (url, url),
+                ).lastrowid
+        self.assertEqual(query_count(), baseline)
+        self.assertIn("View all 51 blocked", self._raw_get("/")[2])
+        page = self._raw_get("/?status=blocked&page=2")[2]
+        self.assertIn(f'id="smart-unblock-{first}"', page)
+        self.assertNotIn(f'id="smart-unblock-{last}"', page)
+
+    def test_scope_change(self):
+        item = self._seed_blocked_item("http://legacy.example/", blocked_host="legacy.example",
+                                       blocked_host_reason="plain_http", blocked_host_approvable=True)
+        for scope in ("discovery", "restricted"):
+            with connect(self.database) as connection:
+                connection.execute("UPDATE jobs SET acquisition_scope=? WHERE item_id=?", (scope, item))
+                for summary in (acquisition_policy.blocked_host_summary(connection, item),
+                                acquisition_policy.blocked_host_summaries(connection, [item])[item]):
+                    self.assertFalse(summary["approvable"])
+                    self.assertEqual(summary["reason_code"], f"{scope}_host_not_approved")
+            for path in ("/", f"/items/{item}"):
+                self.assertNotIn('action="/hosts/approve"', self._raw_get(path)[2])
+
+    def test_csp_note(self):
+        app.capture(self.database, "https://safe.example/", "/assets/smart-unblock.js")
+        _, headers, body = self._raw_get("/inbox")
+        self.assertIn("/assets/smart-unblock.js", body)
+        self.assertNotIn("connect-src", headers["Content-Security-Policy"])
+        self.assertEqual(self._raw_get("/assets/smart-unblock.js", password=None)[1]["Content-Security-Policy"],
+                         "default-src 'none'")
+
+    def test_smart_item_range(self):
+        self.assertEqual(self._raw_post(f"/items/{2**63}/recover/smart", {"smart_input": "Hello"})[0], 404)
+
+
 if __name__ == "__main__":
     unittest.main()

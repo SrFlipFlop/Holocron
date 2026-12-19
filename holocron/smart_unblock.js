@@ -93,6 +93,7 @@
     var dirty = initialDirty;
     var saving = false;
     var pendingFlush = false;
+    var submitPending = false;
     var debounceTimer = null;
     var requestSeq = 0;
     var latestEditSeq = initialDirty ? 1 : 0;
@@ -303,6 +304,10 @@
           }
           clearLocalBackup();
           setStatus("saved", "Draft saved");
+          if (submitPending && !dirty) {
+            submitPending = false;
+            form.requestSubmit();
+          }
           if (pendingFlush) {
             pendingFlush = false;
             if (dirty) {
@@ -315,6 +320,7 @@
           if (err && err.stale && reqId < requestSeq) {
             return;
           }
+          submitPending = false;
           dirty = true;
           if (err && err.stale && typeof err.serverRevision === "number") {
             clearLocalBackup();
@@ -325,6 +331,7 @@
     }
 
     function scheduleSave(immediate) {
+      submitPending = false;
       dirty = true;
       latestEditSeq += 1;
       writeLocalBackup();
@@ -427,7 +434,13 @@
       });
     }
 
-    form.addEventListener("submit", function () {
+    form.addEventListener("submit", function (event) {
+      if (saving || dirty) {
+        event.preventDefault();
+        submitPending = true;
+        if (dirty) saveDraft();
+        return;
+      }
       clearLocalBackup();
     });
 
