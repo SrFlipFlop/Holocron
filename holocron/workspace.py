@@ -265,33 +265,87 @@ def _attempt_word(count):
     return '1 attempt' if count == 1 else f'{count} attempts'
 
 
+def engine_status(ctx):
+    """Expose only display values, never the settings or host records in the shell."""
+    info = _engine_status_info(ctx)
+    auth = ctx.get("auth_pause")
+    pause = ctx.get("provider_pause")
+    if pause:
+        reason, retry_at = pause
+        reset = retry_at or "not supplied; owner retry required"
+        pause = f"Provider pause: {reason} · Observed reset (UTC): {reset}."
+    error = ctx.get("last_analysis_error")
+    # Honest usage & provider summary
+    usage = {**_empty_usage(), **(ctx.get('usage') or {})}
+    if usage['measured_attempts']:
+        m = usage['measured_attempts']
+        unit = ', '.join(usage['units']) or 'tokens'
+        measured_text = (
+            f'{_fmt_usage_qty(usage["in_qty"], usage["in_known"], m, "in")} / '
+            f'{_fmt_usage_qty(usage["out_qty"], usage["out_known"], m, "out")} / '
+            f'{_fmt_usage_qty(usage["tot_qty"], usage["tot_known"], m, f"total {unit}")} '
+            f'({_attempt_word(m)})'
+        )
+    else:
+        measured_text = 'None yet'
+    if usage['estimated_attempts']:
+        e = usage['estimated_attempts']
+        est_unit = ', '.join(usage['est_units']) or 'est. tokens'
+        estimated_text = (
+            f'{_fmt_usage_qty(usage["est_in"], usage["est_in_known"], e, "in", prefix="~")} / '
+            f'{_fmt_usage_qty(usage["est_out"], usage["est_out_known"], e, "out", prefix="~")} '
+            f'{est_unit} ({_attempt_word(e)})'
+        )
+    else:
+        estimated_text = 'None'
+    if usage['unavailable_attempts']:
+        unavailable_text = _attempt_word(usage['unavailable_attempts'])
+        if usage['partial_measured']:
+            unavailable_text += f' (+{usage["partial_measured"]} partial measured)'
+    elif usage['partial_measured']:
+        unavailable_text = f'{usage["partial_measured"]} partial measured'
+    else:
+        unavailable_text = 'None'
+
+    cred_label = 'Connected' if ctx['credentials_present'] else 'Not configured'
+    if ctx['workload_cap']:
+        usage_line = f"{ctx['admitted_24h']} / {ctx['workload_cap']} today"
+    elif ctx['admitted_24h']:
+        usage_line = f"{ctx['admitted_24h']} today"
+    elif ctx['waiting_count']:
+        usage_line = f"{ctx['waiting_count']} queued"
+    else:
+        usage_line = 'Idle'
+
+    return {
+        **info,
+        "usage_line": usage_line,
+        "auth": f"Provider authentication pause: {auth}. Reconnect or resolve eligibility, then retry the job in Queue." if auth else "",
+        "provider": pause or "",
+        "error": f"Last analysis issue: {error}" if error else "",
+        "paused": "" if ctx["analysis_enabled"] else (
+            "Background analysis is paused. Links and notes are saved. Queued background work "
+            "will resume when analysis is enabled. An active analysis may finish."
+        ),
+        "ready": ctx["ready_count"], "blocked": ctx["blocked_count"], "working": ctx["working_count"],
+        "jobs": f'{ctx["waiting_count"]} waiting · {ctx["running_count"]} running',
+        "model": ctx["model"], "credentials": cred_label,
+        "measured": measured_text, "estimated": estimated_text, "unavailable": unavailable_text,
+        "local": _attempt_word(usage["no_inference_attempts"]),
+    }
+
+
 def _render_engine_drawer(ctx, status_info):
     return_to = _engine_return_url(ctx.get('current_path', '/'))
-    alerts = ''
-    if ctx.get('auth_pause'):
-        alerts += (
-            f'<div class="eng-alert danger" role="alert"><strong>Provider authentication pause:</strong> '
-            f'{_esc(ctx["auth_pause"])}. Reconnect or resolve eligibility, then retry the job in Queue.</div>'
-        )
-    if ctx.get('provider_pause'):
-        reason, retry_at = ctx['provider_pause']
-        reset_text = retry_at or 'not supplied; owner retry required'
-        alerts += (
-            f'<div class="eng-alert" role="alert"><strong>Provider pause:</strong> '
-            f'{_esc(reason)} · Observed reset (UTC): {_esc(reset_text)}.</div>'
-        )
-    if not ctx['analysis_enabled']:
-        alerts += (
-            '<div class="eng-notice"><strong>Background analysis is paused.</strong> '
-            'Links and notes are saved. Queued background work will resume when analysis is enabled. '
-            'An active analysis may finish.</div>'
-        )
 
-    blocked = int(ctx['blocked_count'] or 0)
-    ready = int(ctx['ready_count'] or 0)
-    working = int(ctx['working_count'] or 0)
-    waiting = int(ctx['waiting_count'] or 0)
-    running = int(ctx['running_count'] or 0)
+    def alert(key, css):
+        value = status_info[key]
+        hidden = "" if value else " hidden"
+        return f'<div class="{css}" data-engine-alert="{key}" role="alert"{hidden}>{_esc(value)}</div>'
+
+    blocked = status_info["blocked"]
+    ready = status_info["ready"]
+    working = status_info["working"]
 
     # Background analysis control
     if ctx['analysis_enabled']:
@@ -376,53 +430,6 @@ def _render_engine_drawer(ctx, status_info):
     else:
         hosts_html = '<p class="muted eng-empty">No individual personal-capture hosts approved yet.</p>'
 
-    # Honest usage & provider summary
-    usage = {**_empty_usage(), **(ctx.get('usage') or {})}
-    if usage['measured_attempts']:
-        m = usage['measured_attempts']
-        unit = ', '.join(usage['units']) or 'tokens'
-        measured_text = (
-            f'{_fmt_usage_qty(usage["in_qty"], usage["in_known"], m, "in")} / '
-            f'{_fmt_usage_qty(usage["out_qty"], usage["out_known"], m, "out")} / '
-            f'{_fmt_usage_qty(usage["tot_qty"], usage["tot_known"], m, f"total {unit}")} '
-            f'({_attempt_word(m)})'
-        )
-    else:
-        measured_text = 'None yet'
-    if usage['estimated_attempts']:
-        e = usage['estimated_attempts']
-        est_unit = ', '.join(usage['est_units']) or 'est. tokens'
-        estimated_text = (
-            f'{_fmt_usage_qty(usage["est_in"], usage["est_in_known"], e, "in", prefix="~")} / '
-            f'{_fmt_usage_qty(usage["est_out"], usage["est_out_known"], e, "out", prefix="~")} '
-            f'{est_unit} ({_attempt_word(e)})'
-        )
-    else:
-        estimated_text = 'None'
-    if usage['unavailable_attempts']:
-        unavailable_text = _attempt_word(usage['unavailable_attempts'])
-        if usage['partial_measured']:
-            unavailable_text += f' (+{usage["partial_measured"]} partial measured)'
-    elif usage['partial_measured']:
-        unavailable_text = f'{usage["partial_measured"]} partial measured'
-    else:
-        unavailable_text = 'None'
-
-    cred_label = 'Connected' if ctx['credentials_present'] else 'Not configured'
-    last_err_html = ''
-    if ctx.get('last_analysis_error'):
-        last_err_html = (
-            f'<p class="eng-alert" role="alert"><strong>Last analysis issue:</strong> '
-            f'{_esc(ctx["last_analysis_error"])}</p>'
-        )
-
-    no_inf_row = ''
-    if usage['no_inference_attempts']:
-        no_inf_row = (
-            '<div class="eng-usage-row"><dt>Local steps (no inference)</dt>'
-            f'<dd>{_esc(_attempt_word(usage["no_inference_attempts"]))}</dd></div>'
-        )
-
     return (
         '<div class="overlay right engine-drawer-overlay" id="engine-drawer" hidden '
         'role="dialog" aria-modal="true" aria-labelledby="engine-drawer-title">'
@@ -433,20 +440,22 @@ def _render_engine_drawer(ctx, status_info):
         '<div class="sheet-head-actions">'
         f'<span class="pill {status_info["pill_cls"]}">'
         f'<span class="dot {status_info["dot_cls"]}" aria-hidden="true"></span>'
-        f'{_esc(status_info["status_label"])}</span>'
+        f'<span data-engine-value="status_label">{_esc(status_info["status_label"])}</span></span>'
         '<button type="button" class="btn ghost sm" data-close-engine aria-label="Close engine drawer">✕ Close</button>'
         '</div></div>'
-        f'{alerts}'
+        f'<a class="muted" href="{_esc(return_to)}">Refresh</a>'
+        '<span class="muted" data-engine-offline hidden>Unable to refresh. Showing last known status.</span>'
+        f'{alert("auth", "eng-alert danger")}{alert("provider", "eng-alert")}{alert("paused", "eng-notice")}'
         '<div class="stat-row" aria-label="Queue summary">'
-        f'<a class="stat-tile" href="/?status=ready"><small>Ready</small><strong>{ready}</strong></a>'
+        f'<a class="stat-tile" href="/?status=ready"><small>Ready</small><strong data-engine-value="ready">{ready}</strong></a>'
         f'<a class="stat-tile" href="/?status=working"><small>Working</small>'
-        f'<strong class="stat-kyber">{working}</strong></a>'
+        f'<strong class="stat-kyber" data-engine-value="working">{working}</strong></a>'
         f'<a class="stat-tile" href="/?status=blocked"><small>Needs 5s fix</small>'
-        f'<strong class="{"stat-gold" if blocked else ""}">{blocked}</strong></a>'
+        f'<strong class="{"stat-gold" if blocked else ""}" data-engine-value="blocked">{blocked}</strong></a>'
         '</div>'
         f'<p class="eng-admissions muted">Daily admissions (24h): '
-        f'<strong>{_esc(status_info["admissions_text"])}</strong> · '
-        f'{waiting} waiting · {running} running</p>'
+        f'<strong data-engine-value="admissions_text">{_esc(status_info["admissions_text"])}</strong> · '
+        f'<span data-engine-value="jobs">{_esc(status_info["jobs"])}</span></p>'
         '<section class="eng-section" aria-label="Quick controls">'
         '<div class="set-row-wrap">'
         '<div class="set-row">'
@@ -476,16 +485,16 @@ def _render_engine_drawer(ctx, status_info):
         '</section>'
         '<section class="eng-section eng-usage-card" aria-label="Usage and provider summary">'
         '<h3>Usage &amp; provider summary</h3>'
-        f'{last_err_html}'
+        f'{alert("error", "eng-alert")}'
         '<dl class="eng-usage-list">'
-        f'<div class="eng-usage-row"><dt>Model</dt><dd>{_esc(ctx["model"])}</dd></div>'
-        f'<div class="eng-usage-row"><dt>ChatGPT credentials</dt><dd>{_esc(cred_label)}</dd></div>'
+        f'<div class="eng-usage-row"><dt>Model</dt><dd data-engine-value="model">{_esc(status_info["model"])}</dd></div>'
+        f'<div class="eng-usage-row"><dt>ChatGPT credentials</dt><dd data-engine-value="credentials">{_esc(status_info["credentials"])}</dd></div>'
         f'<div class="eng-usage-row"><dt>Daily admissions (24h)</dt>'
-        f'<dd>{_esc(status_info["admissions_text"])} (workload cap, not provider allowance)</dd></div>'
-        f'<div class="eng-usage-row"><dt>Measured (provider-reported)</dt><dd>{_esc(measured_text)}</dd></div>'
-        f'<div class="eng-usage-row"><dt>Local estimate (unmeasured)</dt><dd>{_esc(estimated_text)}</dd></div>'
-        f'<div class="eng-usage-row"><dt>Unavailable / unknown</dt><dd>{_esc(unavailable_text)}</dd></div>'
-        f'{no_inf_row}'
+        f'<dd><span data-engine-value="admissions_text">{_esc(status_info["admissions_text"])}</span> (workload cap, not provider allowance)</dd></div>'
+        f'<div class="eng-usage-row"><dt>Measured (provider-reported)</dt><dd data-engine-value="measured">{_esc(status_info["measured"])}</dd></div>'
+        f'<div class="eng-usage-row"><dt>Local estimate (unmeasured)</dt><dd data-engine-value="estimated">{_esc(status_info["estimated"])}</dd></div>'
+        f'<div class="eng-usage-row"><dt>Unavailable / unknown</dt><dd data-engine-value="unavailable">{_esc(status_info["unavailable"])}</dd></div>'
+        f'<div class="eng-usage-row"><dt>Local steps (no inference)</dt><dd data-engine-value="local">{_esc(status_info["local"])}</dd></div>'
         '</dl>'
         '<p class="muted eng-policy-note">Private notes stay on this device and are never sent to the model.</p>'
         '<div class="eng-links">'
@@ -554,20 +563,11 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
     css = _stylesheet()
 
     # Engine live state
-    status_info = _engine_status_info(ctx)
+    status_info = engine_status(ctx)
     is_live = status_info['is_live']
     dot_cls = status_info['dot_cls']
     engine_label = status_info['sidebar_label']
     mob_status = status_info['mob_label']
-    if ctx['workload_cap']:
-        usage_line = f"{ctx['admitted_24h']} / {ctx['workload_cap']} today"
-    elif ctx['admitted_24h']:
-        usage_line = f"{ctx['admitted_24h']} today"
-    elif ctx['waiting_count']:
-        usage_line = f"{ctx['waiting_count']} queued"
-    else:
-        usage_line = 'Idle'
-
     home_active = active == '/' and not status_filter and not topic_filter
     lib_active = active == '/library'
     src_active = active == '/sources'
@@ -625,8 +625,8 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
         f'title="Engine &amp; Settings ({_esc(status_info["admissions_text"])})">'
         f'<span class="engine-rail-icon">{_ICONS["engine"]}<span class="dot {dot_cls}" aria-hidden="true"></span></span>'
         f'<span class="engine-text"><span class="engine-title"><span class="dot {dot_cls}" aria-hidden="true"></span>'
-        f'{_esc(engine_label)}</span>'
-        f'<span class="muted engine-sub">{_esc(usage_line)} · Queue &amp; settings →</span></span></a>'
+        f'<span data-engine-value="sidebar_label">{_esc(engine_label)}</span></span>'
+        f'<span class="muted engine-sub"><span data-engine-value="usage_line">{_esc(status_info["usage_line"])}</span> · Queue &amp; settings →</span></span></a>'
         '</aside>'
     )
 
@@ -636,7 +636,7 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
         f'<strong class="mob-header-title">{_esc(title)}</strong></div>'
         f'<a class="btn sm mob-status-pill" id="mob-engine-pill" href="/backlog" '
         'data-open-engine aria-controls="engine-drawer" aria-expanded="false">'
-        f'<span class="dot {dot_cls}" aria-hidden="true"></span><span>{_esc(mob_status)} · {_esc(status_info["admissions_text"])}</span></a>'
+        f'<span class="dot {dot_cls}" aria-hidden="true"></span><span><span data-engine-value="mob_label">{_esc(mob_status)}</span> · <span data-engine-value="admissions_text">{_esc(status_info["admissions_text"])}</span></span></a>'
         '</header>'
     )
 
@@ -1052,7 +1052,7 @@ def _topic(connection, name, proposals, pages, items):
     return name, body
 
 
-def render(connection, path, *, credentials=None):
+def render(connection, path, *, credentials=None, shell=None):
     """Return (title, body) for workspace routes; other readers return None."""
     location = urlsplit(path)
     if location.path not in ('/', '/inbox', '/topics', '/library', '/search'):
@@ -1127,9 +1127,11 @@ def render(connection, path, *, credentials=None):
             if item['job_id'] is not None:
                 item['eligibility'] = scheduling.description(connection, item['job_id'], snapshot=snapshot,
                                                             job_row=item['job_row'], resolved=item['resolved'])
-    waiting = connection.execute("SELECT COUNT(*) FROM jobs WHERE status='waiting'").fetchone()[0]
+    waiting = shell["waiting_count"] if shell else connection.execute(
+        "SELECT COUNT(*) FROM jobs WHERE status='waiting'"
+    ).fetchone()[0]
     if is_home:
-        counts = shell_summary(connection)
+        counts = shell or shell_summary(connection)
         heading = (
             topic_filter if topic_filter else
             {'blocked': 'Needs 5s fix', 'ready': 'Ready to read', 'working': 'Working in background'}.get(

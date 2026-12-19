@@ -150,6 +150,64 @@
     }
   }
 
+  var engineTimer;
+  var engineRequest;
+
+  function stopEngineRefresh() {
+    clearTimeout(engineTimer);
+    if (engineRequest) {
+      engineRequest.abort();
+      engineRequest = null;
+    }
+  }
+
+  async function refreshEngine() {
+    if (!isEngineOpen() || document.hidden) return;
+    var request = new AbortController();
+    engineRequest = request;
+    var offline = engineDrawer.querySelector("[data-engine-offline]");
+    try {
+      var response = await fetch("/engine/status", {signal: request.signal, credentials: "same-origin"});
+      if (!response.ok) throw new Error("Status unavailable");
+      var status = await response.json();
+      if (request.signal.aborted) return;
+      document.querySelectorAll("[data-engine-value]").forEach(function (node) {
+        node.textContent = status[node.dataset.engineValue];
+      });
+      engineDrawer.querySelectorAll("[data-engine-alert]").forEach(function (node) {
+        var message = status[node.dataset.engineAlert];
+        if (node.textContent !== message) node.textContent = message;
+        node.hidden = !message;
+      });
+      document.querySelectorAll("[data-open-engine] .dot, #engine-drawer .sheet-head .dot").forEach(function (dot) {
+        dot.className = "dot " + status.dot_cls;
+      });
+      engineDrawer.querySelector(".sheet-head .pill").className = "pill " + status.pill_cls;
+      engineDrawer.querySelector('[data-engine-value="blocked"]').classList.toggle("stat-gold", status.blocked > 0);
+      document.getElementById("sidebar-engine-trigger").title = "Engine & Settings (" + status.admissions_text + ")";
+      offline.hidden = true;
+    } catch (error) {
+      if (!request.signal.aborted) offline.hidden = false;
+    } finally {
+      if (engineRequest === request) {
+        engineRequest = null;
+        engineTimer = setTimeout(refreshEngine, 5000);
+      }
+    }
+  }
+
+  function startEngineRefresh() {
+    stopEngineRefresh();
+    // Only these scripts are served with the same-origin connect permission.
+    if (document.querySelector('script[src="/assets/workspace-reader.js"], script[src="/assets/smart-unblock.js"], script[src="/assets/recovery-draft.js"]')) {
+      refreshEngine();
+    }
+  }
+
+  document.addEventListener("visibilitychange", function () {
+    if (isEngineOpen()) startEngineRefresh();
+  });
+
   function openEngineDrawer(trigger) {
     if (!engineDrawer) {
       return;
@@ -162,6 +220,7 @@
     }
     lastEngineTrigger = trigger || document.activeElement;
     engineDrawer.hidden = false;
+    startEngineRefresh();
     document.body.classList.add("sheet-open");
     setEngineExpanded(true);
     var closeBtn = engineDrawer.querySelector("[data-close-engine]");
@@ -175,6 +234,7 @@
       return;
     }
     engineDrawer.hidden = true;
+    stopEngineRefresh();
     if (!isCaptureOpen()) {
       document.body.classList.remove("sheet-open");
     }

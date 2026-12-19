@@ -270,6 +270,16 @@ class EngineDrawerHTTPTest(unittest.TestCase):
         self.assertIn("&lt;x&gt;", drawer)
         self.assertIn("2026-12-20T12:00:00+00:00", drawer)
 
+        self.assertEqual(self._get("/engine/status", password=None)[0], 401)
+        status, headers, raw = self._get("/engine/status")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Content-Security-Policy"], "default-src 'none'")
+        self.assertEqual(headers["Cache-Control"], "no-store")
+        self.assertEqual(json.loads(raw)["admissions_text"], "1 / 12")
+        for secret in ("eyJhbGciOiJIUzI1NiJ9", "sk-secret-token-xyz", "SECRET_VALUE_999",
+                       "personal_approved_hosts", "SUPER_SECRET_ACCESS_TOKEN_123", "example.com"):
+            self.assertNotIn(secret, raw)
+
     def test_honest_usage_summary_and_no_credential_leakage(self):
         secret_tok = "UNIQUE_CREDENTIAL_SECRET_NEVER_RENDER"
         self._write_credentials(token=secret_tok)
