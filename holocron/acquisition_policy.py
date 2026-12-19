@@ -293,7 +293,10 @@ def require_host_access(url, *, allowed_hosts, auto_approve=False, scope="restri
 def describe_host_block(*, host, reason_code, approvable, scope):
     """Build structured actionable status metadata for #33 and #34 UI integration."""
     code = reason_code or "restricted_host_not_approved"
-    can_approve = bool(approvable)
+    # Promotion can change the job scope after a personal fetch was blocked.
+    if scope != "personal":
+        code = "discovery_host_not_approved" if scope == "discovery" else "restricted_host_not_approved"
+    can_approve = scope == "personal" and approvable is True
     return {
         "host": host,
         "reason_code": code,
