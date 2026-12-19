@@ -5,15 +5,17 @@ import base64
 import hashlib
 import hmac
 import html
+import json
 import os
 import re
+import sqlite3
 import ssl
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import review, discovery, kev, source_links, activity, workspace, reader_ui, runtime
+from . import review, discovery, kev, source_links, activity, workspace, reader_ui, runtime, recovery, recovery_ui
 from .workspace import page
 from .supervisor import Supervisor
 from .db import connect, initialize
@@ -26,7 +28,13 @@ _POST_FORM_RE = re.compile(
     r'(<form\b[^>]*\bmethod=["\']?post["\']?[^>]*>)(.*?)(</form>)',
     re.IGNORECASE | re.DOTALL,
 )
-_CSRF_INPUT_RE = re.compile(r'\bname=["\']?csrf_token["\']?', re.IGNORECASE)
+_CSRF_INPUT_RE = re.compile(r'<input\b[^>]*\bname=["\']csrf_token["\'][^>]*>', re.IGNORECASE)
+_DEFAULT_CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'"
+_GUIDED_RECOVERY_CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'"
+_RECOVERY_DRAFT_FIELDS = frozenset({"target_url", "title", "attribution", "coverage", "source_text", "note"})
+_RECOVERY_DRAFT_POST_FIELDS = _RECOVERY_DRAFT_FIELDS | {"draft_revision", "client_token", "client_seq"}
+_RECOVERY_REVIEW_POST_FIELDS = _RECOVERY_DRAFT_FIELDS | {"draft_revision"}
+_RECOVERY_CONFIRM_POST_FIELDS = _RECOVERY_DRAFT_FIELDS | {"confirm_token"}
 
 
 def _inject_csrf_tokens(body, token):
@@ -148,16 +156,16 @@ class CaptureHandler(BaseHTTPRequestHandler):
         self.respond(401, page("Sign in", "<p>Sign in as owner to view your private inbox.</p>"), {"WWW-Authenticate": 'Basic realm="Holocron"'})
         return False
 
-    def respond(self, status, body, extra=None):
+    def respond(self, status, body, extra=None, *, content_type="text/html; charset=utf-8", csp=None):
         csrf_token = getattr(self.server, "csrf_token", None)
-        if body and csrf_token:
+        if body and csrf_token and content_type.startswith("text/html"):
             body = _inject_csrf_tokens(body, csrf_token)
-        content = body.encode("utf-8")
+        content = body.encode("utf-8") if isinstance(body, str) else body
         self.send_response(status)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(content)))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'")
+        self.send_header("Content-Security-Policy", _DEFAULT_CSP if csp is None else csp)
         self.send_header("Referrer-Policy", "same-origin")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
@@ -166,10 +174,80 @@ class CaptureHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(content)
 
+    def _respond_recovery_storage_error(
+        self,
+        item_id,
+        message,
+        *,
+        view="guide",
+        form_values=None,
+        draft_revision=None,
+    ):
+        rendered = None
+        try:
+            with connect(self.server.database) as connection:
+                if view == "review":
+                    rendered = recovery_ui.render_review(connection, item_id, error=message)
+                else:
+                    rendered = recovery_ui.render_guide(
+                        connection,
+                        item_id,
+                        form_values=form_values,
+                        error=message,
+                        unsaved_edits=form_values is not None,
+                        revision_override=draft_revision,
+                    )
+        except (sqlite3.Error, OSError):
+            rendered = None
+        if rendered is None:
+            rendered = recovery_ui.render_storage_fallback(
+                item_id,
+                message,
+                form_values=form_values,
+                draft_revision=draft_revision,
+            )
+        csp = _GUIDED_RECOVERY_CSP if "/assets/recovery-draft.js" in rendered[1] else _DEFAULT_CSP
+        self.respond(500, page(*rendered, active="/inbox"), csp=csp)
+
     def do_GET(self):
         if not self.authenticated():
             return
-        if urlsplit(self.path).path == "/settings":
+        parsed_url = urlsplit(self.path)
+        route = parsed_url.path
+        if route == "/assets/recovery-draft.js":
+            self.respond(
+                200,
+                recovery_ui.draft_script(),
+                content_type="application/javascript; charset=utf-8",
+                csp="default-src 'none'",
+            )
+            return
+        recover_get = re.fullmatch(r"/items/(\d+)/recover", route)
+        if recover_get:
+            qs = parse_qs(parsed_url.query)
+            with connect(self.server.database) as connection:
+                rendered = recovery_ui.render_guide(
+                    connection,
+                    int(recover_get[1]),
+                    saved_notice=bool(qs.get("saved")),
+                )
+            if rendered is None:
+                self.respond(404, page("Not found", "<p>Page not found.</p>"))
+                return
+            csp = _GUIDED_RECOVERY_CSP if "/assets/recovery-draft.js" in rendered[1] else _DEFAULT_CSP
+            self.respond(200, page(*rendered, active="/inbox"), csp=csp)
+            return
+        recover_review_get = re.fullmatch(r"/items/(\d+)/recover/review", route)
+        if recover_review_get:
+            with connect(self.server.database) as connection:
+                rendered = recovery_ui.render_review(connection, int(recover_review_get[1]))
+            if rendered is None:
+                self.respond(404, page("Not found", "<p>Page not found.</p>"))
+                return
+            csp = _GUIDED_RECOVERY_CSP if "/assets/recovery-draft.js" in rendered[1] else _DEFAULT_CSP
+            self.respond(200, page(*rendered, active="/inbox"), csp=csp)
+            return
+        if route == "/settings":
             with connect(self.server.database) as connection:
                 body = runtime.render(connection, self.server.credentials, getattr(self.server, "supervisor", None))
             self.respond(200, page("Settings", body))
@@ -220,9 +298,28 @@ class CaptureHandler(BaseHTTPRequestHandler):
         promote_post = re.fullmatch(r"/items/(\d+)/promote", self.path)
         recover_link_post = re.fullmatch(r"/items/(\d+)/recover/link", self.path)
         recover_text_post = re.fullmatch(r"/items/(\d+)/recover/text", self.path)
+        recover_draft_post = re.fullmatch(r"/items/(\d+)/recover/draft", self.path)
+        recover_review_post = re.fullmatch(r"/items/(\d+)/recover/review", self.path)
+        recover_confirm_post = re.fullmatch(r"/items/(\d+)/recover/confirm", self.path)
+        recover_discard_post = re.fullmatch(r"/items/(\d+)/recover/discard", self.path)
         select_source_post = re.fullmatch(r"/items/(\d+)/select-source", self.path)
         capture_text_post = self.path == "/capture/text"
-        if self.path != "/capture" and not review_post and not refresh_post and not control and self.path not in ("/sources/register", "/sources/arxiv", "/sources/kev/register", "/settings") and not promote_post and not recover_link_post and not recover_text_post and not select_source_post and not capture_text_post:
+        if (
+            self.path != "/capture"
+            and not review_post
+            and not refresh_post
+            and not control
+            and self.path not in ("/sources/register", "/sources/arxiv", "/sources/kev/register", "/settings")
+            and not promote_post
+            and not recover_link_post
+            and not recover_text_post
+            and not recover_draft_post
+            and not recover_review_post
+            and not recover_confirm_post
+            and not recover_discard_post
+            and not select_source_post
+            and not capture_text_post
+        ):
             self.respond(404, page("Not found", "<p>Page not found.</p>"))
             return
         forwarded_proto = self.headers.get("X-Forwarded-Proto", "").split(",", 1)[0].strip().lower()
@@ -262,12 +359,19 @@ class CaptureHandler(BaseHTTPRequestHandler):
         if self.headers.get("Content-Type", "").split(";", 1)[0] != "application/x-www-form-urlencoded":
             self.respond(415, page("Unsupported form", "<p>Submit the capture form.</p>"))
             return
+        wants_json = "application/json" in (self.headers.get("Accept") or "").lower()
+        submitted_draft_fields = None
+        submitted_client_revision = None
         try:
             size = int(self.headers.get("Content-Length", "0"))
             # Each Unicode character can require four UTF-8 bytes, each escaped
             # as %XX. Include every bounded text-form field plus keys/separators.
             text_form_max = 12 * (40_000 + 4096 + 300 + 200 + 2048) + 1024
-            max_size = text_form_max if (capture_text_post or recover_text_post) else 65536
+            max_size = (
+                text_form_max
+                if (capture_text_post or recover_text_post or recover_draft_post or recover_review_post or recover_confirm_post)
+                else 65536
+            )
             if size < 0 or size > max_size:
                 raise ValueError("Form is too large.")
             raw_body = self.rfile.read(size).decode("utf-8")
@@ -293,6 +397,113 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 location = discovery.post(connection, self.path, fields) or kev.post(connection, self.path, fields)
             if location:
                 self.respond(303, "", {"Location": location})
+                return
+            if recover_draft_post:
+                item_id = int(recover_draft_post[1])
+                if set(fields) - _RECOVERY_DRAFT_POST_FIELDS or any(len(values) != 1 for values in fields.values()):
+                    raise ValueError("Submit each recovery draft field once.")
+                submitted_draft_fields = {
+                    "target_url": fields.get("target_url", [""])[0],
+                    "title": fields.get("title", [""])[0],
+                    "attribution": fields.get("attribution", [""])[0],
+                    "coverage": (fields.get("coverage", ["excerpt"])[0] or "excerpt").strip(),
+                    "source_text": fields.get("source_text", [""])[0],
+                    "note": fields.get("note", [""])[0],
+                }
+                raw_rev = fields.get("draft_revision", [""])[0].strip()
+                if raw_rev:
+                    if not raw_rev.isascii() or not raw_rev.isdigit():
+                        raise ValueError("Invalid draft revision.")
+                    client_revision = int(raw_rev)
+                else:
+                    client_revision = None
+                submitted_client_revision = client_revision
+                raw_seq = fields.get("client_seq", [""])[0].strip()
+                if raw_seq:
+                    if not raw_seq.isascii() or not raw_seq.isdigit():
+                        raise ValueError("Invalid draft sequence.")
+                    client_seq = int(raw_seq)
+                else:
+                    client_seq = 0
+                client_token = fields.get("client_token", [""])[0].strip()
+                result = recovery.save_draft(
+                    self.server.database,
+                    item_id,
+                    client_revision=client_revision,
+                    client_token=client_token,
+                    client_seq=client_seq,
+                    **submitted_draft_fields,
+                )
+                if wants_json:
+                    self.respond(
+                        200,
+                        json.dumps(result),
+                        content_type="application/json; charset=utf-8",
+                        csp="default-src 'none'",
+                    )
+                    return
+                self.respond(303, "", {"Location": f"/items/{item_id}/recover?saved=1"})
+                return
+            if recover_review_post:
+                item_id = int(recover_review_post[1])
+                if set(fields) - _RECOVERY_REVIEW_POST_FIELDS or any(len(values) != 1 for values in fields.values()):
+                    raise ValueError("Submit each recovery field once.")
+                submitted_draft_fields = {
+                    "target_url": fields.get("target_url", [""])[0],
+                    "title": fields.get("title", [""])[0],
+                    "attribution": fields.get("attribution", [""])[0],
+                    "coverage": (fields.get("coverage", ["excerpt"])[0] or "excerpt").strip(),
+                    "source_text": fields.get("source_text", [""])[0],
+                    "note": fields.get("note", [""])[0],
+                }
+                raw_rev = fields.get("draft_revision", [""])[0].strip()
+                if raw_rev:
+                    if not raw_rev.isascii() or not raw_rev.isdigit():
+                        raise ValueError("Invalid draft revision.")
+                    client_revision = int(raw_rev)
+                else:
+                    client_revision = None
+                submitted_client_revision = client_revision
+                recovery.save_validated_review_draft(
+                    self.server.database,
+                    item_id,
+                    client_revision=client_revision,
+                    **submitted_draft_fields,
+                )
+                self.respond(303, "", {"Location": f"/items/{item_id}/recover/review"})
+                return
+            if recover_confirm_post:
+                item_id = int(recover_confirm_post[1])
+                if set(fields) - _RECOVERY_CONFIRM_POST_FIELDS or any(len(values) != 1 for values in fields.values()):
+                    raise ValueError("Submit each recovery confirmation field once.")
+                confirm_token = fields.get("confirm_token", [None])[0]
+                has_content_fields = bool(set(fields) & _RECOVERY_DRAFT_FIELDS)
+                if has_content_fields:
+                    target_id = recovery.commit_recovery(
+                        self.server.database,
+                        item_id,
+                        target_url=fields.get("target_url", [""])[0],
+                        title=fields.get("title", [""])[0],
+                        attribution=fields.get("attribution", [""])[0],
+                        coverage=(fields.get("coverage", ["excerpt"])[0] or "excerpt").strip(),
+                        source_text=fields.get("source_text", [""])[0],
+                        note=fields.get("note", [""])[0],
+                        confirm_token=confirm_token,
+                    )
+                else:
+                    target_id = recovery.commit_recovery(
+                        self.server.database,
+                        item_id,
+                        confirm_token=confirm_token,
+                    )
+                self.respond(303, "", {"Location": f"/items/{target_id}"})
+                return
+            if recover_discard_post:
+                item_id = int(recover_discard_post[1])
+                if fields:
+                    raise ValueError("Discard accepts no fields.")
+                recovery.discard_draft(self.server.database, item_id)
+                self.respond(303, "", {"Location": f"/items/{item_id}"})
                 return
             if capture_text_post or recover_text_post:
                 allowed_fields = {"title", "attribution", "coverage", "source_text", "note"} | ({"url"} if capture_text_post else set())
@@ -443,7 +654,96 @@ class CaptureHandler(BaseHTTPRequestHandler):
             else:
                 batch_id = capture_batch(self.server.database, lines, note)
                 location = f"/inbox?batch={batch_id}"
+        except recovery.StaleDraftError as error:
+            if recover_draft_post:
+                if wants_json:
+                    self.respond(
+                        409,
+                        json.dumps({
+                            "saved": False,
+                            "stale": True,
+                            "revision": error.current_revision,
+                            "error": str(error),
+                        }),
+                        content_type="application/json; charset=utf-8",
+                        csp="default-src 'none'",
+                    )
+                    return
+                with connect(self.server.database) as connection:
+                    rendered = recovery_ui.render_guide(
+                        connection,
+                        int(recover_draft_post[1]),
+                        form_values=submitted_draft_fields,
+                        error=str(error),
+                        stale_conflict=True,
+                        revision_override=submitted_client_revision,
+                    )
+                if rendered is not None:
+                    csp = _GUIDED_RECOVERY_CSP if "/assets/recovery-draft.js" in rendered[1] else _DEFAULT_CSP
+                    self.respond(409, page(*rendered, active="/inbox"), csp=csp)
+                    return
+            if recover_review_post:
+                with connect(self.server.database) as connection:
+                    rendered = recovery_ui.render_guide(
+                        connection,
+                        int(recover_review_post[1]),
+                        form_values=submitted_draft_fields,
+                        error=str(error),
+                        stale_conflict=True,
+                        revision_override=submitted_client_revision,
+                    )
+                if rendered is not None:
+                    csp = _GUIDED_RECOVERY_CSP if "/assets/recovery-draft.js" in rendered[1] else _DEFAULT_CSP
+                    self.respond(409, page(*rendered, active="/inbox"), csp=csp)
+                    return
+            self.respond(409, page("Draft out of date", f'<p role="alert">{html.escape(str(error))}</p><p><a href="/">Back to inbox</a></p>'))
+            return
         except (ValueError, UnicodeError) as error:
+            if recover_draft_post:
+                if wants_json:
+                    self.respond(
+                        400,
+                        json.dumps({"saved": False, "error": str(error)}),
+                        content_type="application/json; charset=utf-8",
+                        csp="default-src 'none'",
+                    )
+                    return
+                with connect(self.server.database) as connection:
+                    rendered = recovery_ui.render_guide(
+                        connection,
+                        int(recover_draft_post[1]),
+                        form_values=submitted_draft_fields,
+                        error=str(error),
+                        revision_override=submitted_client_revision,
+                    )
+                if rendered is not None:
+                    csp = _GUIDED_RECOVERY_CSP if "/assets/recovery-draft.js" in rendered[1] else _DEFAULT_CSP
+                    self.respond(400, page(*rendered, active="/inbox"), csp=csp)
+                    return
+            if recover_review_post:
+                with connect(self.server.database) as connection:
+                    rendered = recovery_ui.render_guide(
+                        connection,
+                        int(recover_review_post[1]),
+                        form_values=submitted_draft_fields,
+                        error=str(error),
+                        revision_override=submitted_client_revision,
+                    )
+                if rendered is not None:
+                    csp = _GUIDED_RECOVERY_CSP if "/assets/recovery-draft.js" in rendered[1] else _DEFAULT_CSP
+                    self.respond(400, page(*rendered, active="/inbox"), csp=csp)
+                    return
+            if recover_confirm_post:
+                with connect(self.server.database) as connection:
+                    rendered = recovery_ui.render_review(
+                        connection,
+                        int(recover_confirm_post[1]),
+                        error=str(error),
+                    )
+                if rendered is not None:
+                    csp = _GUIDED_RECOVERY_CSP if "/assets/recovery-draft.js" in rendered[1] else _DEFAULT_CSP
+                    self.respond(400, page(*rendered, active="/inbox"), csp=csp)
+                    return
             if self.path == "/settings":
                 with connect(self.server.database) as connection:
                     body = runtime.render(connection, self.server.credentials, getattr(self.server, "supervisor", None))
@@ -451,6 +751,50 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 return
             self.respond(400, page("Invalid capture", f'<p>{html.escape(str(error))}</p><p><a href="/">Back to inbox</a></p>'))
             return
+        except (sqlite3.Error, OSError):
+            if recover_draft_post:
+                item_id = int(recover_draft_post[1])
+                msg = "Unable to save recovery draft to local storage. Try again."
+                if wants_json:
+                    self.respond(
+                        500,
+                        json.dumps({"saved": False, "error": msg}),
+                        content_type="application/json; charset=utf-8",
+                        csp="default-src 'none'",
+                    )
+                    return
+                self._respond_recovery_storage_error(
+                    item_id,
+                    msg,
+                    view="guide",
+                    form_values=submitted_draft_fields,
+                    draft_revision=submitted_client_revision,
+                )
+                return
+            if recover_review_post:
+                self._respond_recovery_storage_error(
+                    int(recover_review_post[1]),
+                    "Unable to save recovery draft for review due to a local storage error. Your inputs remain available; retry when storage is ready.",
+                    view="guide",
+                    form_values=submitted_draft_fields,
+                    draft_revision=submitted_client_revision,
+                )
+                return
+            if recover_confirm_post:
+                self._respond_recovery_storage_error(
+                    int(recover_confirm_post[1]),
+                    "Unable to commit recovery due to a local storage error. Any previously saved draft remains intact; retry or return to edit.",
+                    view="review",
+                )
+                return
+            if recover_discard_post:
+                self._respond_recovery_storage_error(
+                    int(recover_discard_post[1]),
+                    "Unable to discard the recovery draft due to a local storage error. Your original capture is untouched; try again.",
+                    view="guide",
+                )
+                return
+            raise
         self.respond(303, "", {"Location": location})
 
 

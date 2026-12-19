@@ -94,6 +94,28 @@ CREATE TABLE IF NOT EXISTS source_associations (
     created_at TEXT NOT NULL,
     UNIQUE(origin_item_id, target_item_id)
 );
+CREATE TABLE IF NOT EXISTS recovery_drafts (
+    item_id INTEGER PRIMARY KEY REFERENCES source_items(id),
+    target_url TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
+    attribution TEXT NOT NULL DEFAULT '',
+    coverage TEXT NOT NULL DEFAULT 'excerpt',
+    source_text TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 0,
+    active INTEGER NOT NULL DEFAULT 1,
+    client_token TEXT NOT NULL DEFAULT '',
+    client_seq INTEGER NOT NULL DEFAULT 0,
+    confirm_token TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS recovery_confirmations (
+    confirm_token TEXT PRIMARY KEY,
+    origin_item_id INTEGER NOT NULL REFERENCES source_items(id),
+    target_item_id INTEGER NOT NULL REFERENCES source_items(id),
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_recovery_confirmations_origin ON recovery_confirmations(origin_item_id);
 CREATE INDEX IF NOT EXISTS idx_captures_item_provenance ON captures(item_id, provenance);
 CREATE INDEX IF NOT EXISTS idx_source_associations_target_relation ON source_associations(target_item_id, relation);
 CREATE INDEX IF NOT EXISTS idx_capture_batch_entries_batch_ordinal ON capture_batch_entries(batch_id, ordinal);
@@ -374,6 +396,16 @@ def initialize_connection(connection):
         review_columns = {row[1] for row in connection.execute("PRAGMA table_info(review_decisions)")}
         if "citations" not in review_columns:
             connection.execute("ALTER TABLE review_decisions ADD COLUMN citations TEXT NOT NULL DEFAULT '[]'")
+        draft_columns = {row[1] for row in connection.execute("PRAGMA table_info(recovery_drafts)")}
+        for name, declaration in {
+            "revision": "INTEGER NOT NULL DEFAULT 0",
+            "active": "INTEGER NOT NULL DEFAULT 1",
+            "client_token": "TEXT NOT NULL DEFAULT ''",
+            "client_seq": "INTEGER NOT NULL DEFAULT 0",
+            "confirm_token": "TEXT NOT NULL DEFAULT ''",
+        }.items():
+            if name not in draft_columns:
+                connection.execute(f"ALTER TABLE recovery_drafts ADD COLUMN {name} {declaration}")
         columns = {row[1] for row in connection.execute("PRAGMA table_info(jobs)")}
         for name, declaration in {"priority": "INTEGER NOT NULL DEFAULT 0", "attempts": "INTEGER NOT NULL DEFAULT 0",
                                   "retry_at": "TEXT", "claim_token": "TEXT", "refresh_requested": "INTEGER NOT NULL DEFAULT 0"}.items():

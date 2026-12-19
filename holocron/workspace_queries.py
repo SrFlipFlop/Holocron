@@ -1,6 +1,6 @@
 """Batched source-library metadata and search queries."""
 from collections import defaultdict
-from . import social, source_links
+from . import recovery, social, source_links
 from .scheduling import JobState
 
 LATEST_EDGE = (
@@ -108,6 +108,7 @@ def source_items(connection, *, item_ids=None, limit=None, offset=0):
     ):
         notes[item_id].append((note,))
     contexts = social.linked_contexts(connection, context_ids)
+    draft_ids = recovery.draft_item_ids(connection, ids)
     targets = {}
     if terminals:
         placeholders = ','.join('?' for _ in set(terminals.values()))
@@ -119,6 +120,7 @@ def source_items(connection, *, item_ids=None, limit=None, offset=0):
         job_row=JobState(item_id=i, status=job, retry_at=retry, lease_until=lease, attempts=attempts, last_error=error), resolved=status == "resolved" or i in edges,
         resolved_target=targets.get(terminals.get(i)),
         needs_selection=bool(contexts.get(i, {}).get('resolution_state') == 'needs_selection' and contexts[i]['candidates']),
+        has_recovery_draft=i in draft_ids,
         notes=notes[i], linked_notes=[note for origin in origins[i] for note in notes[origin]],
         linked_commentary=[contexts[origin]['commentary'] for origin in origins[i]
                            if origin in contexts and contexts[origin]['commentary']],
