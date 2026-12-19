@@ -371,6 +371,14 @@ class CaptureHandler(BaseHTTPRequestHandler):
             return
         parsed_url = urlsplit(self.path)
         route = parsed_url.path
+        if route == "/engine/status":
+            with connect(self.server.database) as connection:
+                ctx = workspace.shell_context(connection, credentials=self.server.credentials)
+            self.respond(
+                200, json.dumps(workspace.engine_status(ctx)),
+                content_type="application/json; charset=utf-8", csp="default-src 'none'",
+            )
+            return
         if route == "/assets/workspace-shell.js":
             self.respond(
                 200,
@@ -459,7 +467,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
         with connect(self.server.database) as connection:
             shell = workspace.shell_context(connection, self.path, credentials=self.server.credentials)
             rendered = (
-                workspace.render(connection, self.path, credentials=self.server.credentials)
+                workspace.render(connection, self.path, credentials=self.server.credentials, shell=shell)
                 or reader_ui.render(connection, self.path)
             )
         if rendered is not None:
