@@ -16,24 +16,12 @@ if str(ROOT) not in sys.path:
 from holocron import app
 from holocron.worker import process_next
 from scripts.verify_browser import (
-    VIEWPORTS,
+    WORKSPACE_VIEWPORTS,
+    attach_error_listeners,
     assert_layout_and_controls,
     start_loopback_server,
     stop_loopback_server,
 )
-
-
-def _attach_error_listeners(page, errors: list[str]) -> None:
-    page.on("pageerror", lambda err: errors.append(f"pageerror: {err}"))
-    page.on("console", lambda msg: errors.append(f"console.{msg.type}: {msg.text}") if msg.type == "error" else None)
-    page.add_init_script(
-        """() => {
-            window.__holocronCspViolations = [];
-            document.addEventListener('securitypolicyviolation', (ev) => {
-                window.__holocronCspViolations.push(`${ev.violatedDirective}:${ev.blockedURI}`);
-            });
-        }"""
-    )
 
 
 def _assert_obsidian_and_single_style(page, label: str) -> None:
@@ -42,13 +30,13 @@ def _assert_obsidian_and_single_style(page, label: str) -> None:
             bg: getComputedStyle(document.body).backgroundColor,
             totalStyles: document.querySelectorAll('style').length,
             mainStyles: document.querySelector('main') ? document.querySelector('main').querySelectorAll('style').length : 0,
-            csp: window.__holocronCspViolations || [],
+            csp: window.__holocronCspListenerInstalled,
         })"""
     )
     assert info["bg"] == "rgb(9, 11, 16)", f"{label}: unexpected bg {info['bg']}"
     assert info["totalStyles"] == 1, f"{label}: expected 1 <style>, got {info['totalStyles']}"
     assert info["mainStyles"] == 0, f"{label}: unexpected inline <style> inside <main>"
-    assert not info["csp"], f"{label}: CSP violations {info['csp']}"
+    assert info["csp"], f"{label}: CSP listener missing"
 
 
 def _assert_hidden(page, selector: str, label: str) -> None:
@@ -61,8 +49,7 @@ def _assert_visible(page, selector: str, label: str) -> None:
     assert visible, f"{label}: expected {selector} to be visible"
 
 
-def run_desktop(browser) -> None:
-    viewport = VIEWPORTS["desktop"]
+def run_desktop(browser, viewport) -> None:
     with tempfile.TemporaryDirectory(prefix="holocron-shell-desktop-") as tmpdir:
         database = Path(tmpdir) / "desktop.sqlite3"
         password = "desktop-shell-password"
@@ -83,7 +70,7 @@ def run_desktop(browser) -> None:
             )
             page = ctx.new_page()
             page.set_default_timeout(10000)
-            _attach_error_listeners(page, errors)
+            attach_error_listeners(page, errors)
 
             # 1. Home full viewport width, expanded sidebar (~236px), mobile chrome hidden
             page.goto(base + "/")
@@ -144,7 +131,7 @@ def run_desktop(browser) -> None:
             )
             page = ctx.new_page()
             page.set_default_timeout(10000)
-            _attach_error_listeners(page, errors)
+            attach_error_listeners(page, errors)
             page.goto(base + "/items/1")
             assert "https://example.com/desktop-single" in page.inner_text("main")
 
@@ -234,8 +221,7 @@ def run_desktop(browser) -> None:
             stop_loopback_server(server, thread)
 
 
-def run_mobile(browser) -> None:
-    viewport = VIEWPORTS["mobile"]
+def run_mobile(browser, viewport) -> None:
     with tempfile.TemporaryDirectory(prefix="holocron-shell-mobile-") as tmpdir:
         database = Path(tmpdir) / "mobile.sqlite3"
         password = "mobile-shell-password"
@@ -248,7 +234,7 @@ def run_mobile(browser) -> None:
             )
             page = ctx.new_page()
             page.set_default_timeout(10000)
-            _attach_error_listeners(page, errors)
+            attach_error_listeners(page, errors)
 
             page.goto(base + "/")
             _assert_obsidian_and_single_style(page, "mobile:home")
@@ -296,7 +282,7 @@ def run_mobile(browser) -> None:
             )
             page = ctx.new_page()
             page.set_default_timeout(10000)
-            _attach_error_listeners(page, errors)
+            attach_error_listeners(page, errors)
             page.goto(base + "/items/1")
             assert "Mobile private context" in page.inner_text("main")
 
@@ -313,13 +299,19 @@ def run_mobile(browser) -> None:
             assert_layout_and_controls(page, viewport, "mobile:batch")
 
             # Tap bottom tabs & visit legacy routes with zero horizontal overflow
-            for tab_href in ("/", "/library", "/sources", "/backlog"):
+            for tab_href in ("/", "/library", "/sources"):
                 page.click(f'.mob-tabbar a[href="{tab_href}"]')
                 page.wait_for_url(f"{base}{tab_href}")
                 _assert_obsidian_and_single_style(page, f"mobile:tab-{tab_href}")
                 assert_layout_and_controls(page, viewport, f"mobile:tab-{tab_href}")
 
-            for route in ("/settings", "/items/1", "/items/1/recover", "/inbox", "/review"):
+            page.click("#mob-engine-tab")
+            _assert_visible(page, "#engine-drawer", "mobile:engine")
+            assert_layout_and_controls(page, viewport, "mobile:engine")
+            page.keyboard.press("Escape")
+            _assert_hidden(page, "#engine-drawer", "mobile:engine-closed")
+
+            for route in ("/backlog", "/settings", "/items/1", "/items/1/recover", "/inbox", "/review"):
                 page.goto(base + route)
                 _assert_obsidian_and_single_style(page, f"mobile:{route}")
                 assert_layout_and_controls(page, viewport, f"mobile:{route}")
@@ -334,10 +326,10 @@ def main() -> None:
     with sync_playwright() as p:
         browser = p.chromium.launch()
         try:
-            run_desktop(browser)
-            print("Desktop (1280x800) workspace shell verification: PASS")
-            run_mobile(browser)
-            print("Mobile (390x844) workspace shell verification: PASS")
+            for name, viewport in WORKSPACE_VIEWPORTS.items():
+                run = run_mobile if viewport["width"] <= 860 else run_desktop
+                run(browser, viewport)
+                print(f"PASS workspace {name} ({viewport['width']}x{viewport['height']})")
         finally:
             browser.close()
 
