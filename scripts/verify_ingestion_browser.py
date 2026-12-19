@@ -97,7 +97,7 @@ def run_flow(browser, name, viewport):
             assert ctx.request.post(base + '/capture', form={'url': ARTICLE},
                                     headers={'Origin': 'https://untrusted.example'}).status == 403
             page.goto(base + '/inbox')
-            form = page.locator('form[action="/capture"]')
+            form = page.locator('details.capture-panel form[action="/capture"]')
             panel = page.locator('details.capture-panel').first
             if panel.get_attribute('open') is None:
                 panel.locator('summary').click()
@@ -114,7 +114,7 @@ def run_flow(browser, name, viewport):
             page.goto(base + '/settings')
             page.fill('[name="model"]', 'fixture')
             page.fill('[name="allowed_hosts"]', 'example.com,arxiv.org')
-            page.check('[name="hosts_consent"]')
+            page.check('main [name="hosts_consent"]')
             page.get_by_role('button', name='Save runtime settings').click()
             with patch('holocron.worker._read_public', side_effect=fixture_transport):
                 supervisor.start()
@@ -125,24 +125,28 @@ def run_flow(browser, name, viewport):
                     assert_layout_and_controls(page, viewport, name + ':retained-' + coverage)
                 for item in (4, 5):
                     await_text(page, base + f'/items/{item}', 'Blocked')
-                    require_text(page, 'Link a direct source URL', 'Paste source text')
+                    require_text(page, 'Unblock & analyze', 'More details')
                 # Direct recovery converges on the already captured article.
                 page.goto(base + '/items/4')
-                form = page.locator('form[action="/items/4/recover/link"]')
-                form.locator('[name="url"]').fill(ARTICLE + '#recovered')
+                form = page.locator('main form[data-su-form]')
+                form.locator('summary').click()
+                form.locator('[name="smart_input"]').fill(ARTICLE + '#recovered')
                 form.locator('[name="note"]').fill(PRIVATE)
-                form.locator('button').click()
+                with page.expect_navigation(wait_until='domcontentloaded'):
+                    form.locator('.su-submit-btn').click()
                 page.wait_for_url('**/items/1')
                 require_text(page, BLOCKED_LINK, PRIVATE)
                 # Pasted excerpt explicitly retains provenance separately from the private note.
                 page.goto(base + '/items/5')
-                form = page.locator('form[action="/items/5/recover/text"]')
+                form = page.locator('main form[data-su-form]')
+                form.locator('summary').click()
                 form.locator('[name="title"]').fill('Recovered excerpt')
                 form.locator('[name="attribution"]').fill('Fixture author')
                 form.locator('[name="coverage"]').select_option('excerpt')
-                form.locator('[name="source_text"]').fill('Supplied excerpt evidence remains readable.\nA second retained passage describes its scope.')
+                form.locator('[name="smart_input"]').fill('Supplied excerpt evidence remains readable.\nA second retained passage describes its scope.')
                 form.locator('[name="note"]').fill(PRIVATE)
-                form.locator('button').click()
+                with page.expect_navigation(wait_until='domcontentloaded'):
+                    form.locator('.su-submit-btn').click()
                 require_text(page, 'Owner-supplied source text', 'Coverage: excerpt', 'Fixture author')
                 # Standalone supplied post does not invent an underlying article.
                 page.goto(base + '/inbox')
@@ -156,8 +160,8 @@ def run_flow(browser, name, viewport):
                 page.wait_for_url('**/items/6')
                 assert 'Read original source' not in require_text(page, 'Coverage: full')
                 page.goto(base + '/settings')
-                page.check('[name="analysis_enabled"]')
-                page.check('[name="plan_consent"]')
+                page.check('main [name="analysis_enabled"]')
+                page.check('main [name="plan_consent"]')
                 page.get_by_role('button', name='Save runtime settings').click()
                 for item in (1, 2, 3, 5, 6):
                     await_text(page, base + f'/items/{item}', 'Deterministic source explanation.')

@@ -77,6 +77,18 @@ def assert_layout_and_controls(page, viewport: dict[str, int], label: str) -> No
             )
 
 
+def capture(page, base, url, note):
+    if page.locator("#mob-capture-fab").is_visible():
+        page.locator("#mob-capture-fab").click()
+        form = page.locator("#capture-sheet form")
+    else:
+        page.goto(base + "/inbox")
+        form = page.locator('details.capture-panel form[action="/capture"]')
+    form.locator('[name="url"]').fill(url)
+    form.locator('[name="note"]').fill(note)
+    form.locator('button[type="submit"]').click()
+
+
 def run_viewport_flow(browser, viewport_name: str, viewport: dict[str, int], screenshots_dir: Path | None) -> None:
     with tempfile.TemporaryDirectory() as tmpdir:
         database = Path(tmpdir) / f"holocron-{viewport_name}.sqlite3"
@@ -101,12 +113,7 @@ def run_viewport_flow(browser, viewport_name: str, viewport: dict[str, int], scr
             assert_layout_and_controls(page, viewport, f"{viewport_name}:inbox-initial")
 
             # 2. Capture URL + private note.
-            capture_panel = page.locator('details.capture-panel')
-            if capture_panel.count() and capture_panel.get_attribute('open') is None:
-                capture_panel.locator('summary').click()
-            page.fill('textarea[name="url"]', LONG_URL)
-            page.fill('textarea[name="note"]', "Check after restart")
-            page.click('button[type="submit"]')
+            capture(page, base, LONG_URL, "Check after restart")
             page.wait_for_url("**/items/1")
             body = page.inner_text("main")
             assert "Check after restart" in body
@@ -114,22 +121,15 @@ def run_viewport_flow(browser, viewport_name: str, viewport: dict[str, int], scr
             assert_layout_and_controls(page, viewport, f"{viewport_name}:item-1")
 
             # 3. Duplicate capture identity preserves same item and both notes.
-            page.click('a[href="/"]')
-            page.wait_for_url(base + "/")
-            capture_panel = page.locator('details.capture-panel')
-            if capture_panel.count() and capture_panel.get_attribute('open') is None:
-                capture_panel.locator('summary').click()
-            page.fill('textarea[name="url"]', DUPLICATE_URL)
-            page.fill('textarea[name="note"]', "Second private context")
-            page.click('button[type="submit"]')
+            page.goto(base + "/")
+            capture(page, base, DUPLICATE_URL, "Second private context")
             page.wait_for_url("**/items/1")
             body = page.inner_text("main")
             assert "Check after restart" in body
             assert "Second private context" in body
 
             # 4. Visible waiting item on inbox and backlog.
-            page.click('a[href="/"]')
-            page.wait_for_url(base + "/")
+            page.goto(base + "/inbox")
             inbox_text = page.inner_text("main")
             assert "1 waiting job" in inbox_text
             assert inbox_text.count(LONG_URL) == 1
@@ -137,7 +137,7 @@ def run_viewport_flow(browser, viewport_name: str, viewport: dict[str, int], scr
             if screenshots_dir is not None:
                 page.screenshot(path=str(screenshots_dir / f"{viewport_name}-inbox-waiting.png"), full_page=True)
 
-            page.click('a[href="/backlog"]')
+            page.goto(base + "/backlog")
             page.wait_for_url("**/backlog")
             assert "waiting" in page.inner_text("main").lower()
             assert_layout_and_controls(page, viewport, f"{viewport_name}:backlog")
@@ -179,8 +179,9 @@ def run_viewport_flow(browser, viewport_name: str, viewport: dict[str, int], scr
             assert "Status: correct" in page.inner_text("main")
 
             # 7. Search and open published page.
-            page.fill('#global-search', "Security")
-            page.press('#global-search', 'Enter')
+            page.goto(base + '/library')
+            page.fill('#library-query', "Security")
+            page.press('#library-query', 'Enter')
             page.wait_for_url("**/library?q=Security")
             assert_layout_and_controls(page, viewport, f"{viewport_name}:search")
             page.click('a[href="/pages/1"]')
@@ -200,11 +201,7 @@ def run_viewport_flow(browser, viewport_name: str, viewport: dict[str, int], scr
 
             # 9. Capture & review second contribution, then inspect historical page version.
             page.goto(base + "/")
-            capture_panel = page.locator('details.capture-panel')
-            if capture_panel.count() and capture_panel.get_attribute('open') is None:
-                capture_panel.locator('summary').click()
-            page.fill('textarea[name="url"]', SECOND_URL)
-            page.click('button[type="submit"]')
+            capture(page, base, SECOND_URL, "")
             page.wait_for_url("**/items/2")
             outcome2 = process_next(
                 database,
@@ -251,7 +248,7 @@ def run_viewport_flow(browser, viewport_name: str, viewport: dict[str, int], scr
             assert_layout_and_controls(page, viewport, f"{viewport_name}:map")
             if screenshots_dir is not None:
                 page.screenshot(path=str(screenshots_dir / f"{viewport_name}-map.png"), full_page=True)
-            page.click('a[href="/topics?name=Security"]')
+            page.goto(base + "/topics?name=Security")
             assert "Security Advisory" in page.inner_text("main")
             assert "Follow-up Bulletin" in page.inner_text("main")
             assert_layout_and_controls(page, viewport, f"{viewport_name}:topic")
@@ -260,8 +257,8 @@ def run_viewport_flow(browser, viewport_name: str, viewport: dict[str, int], scr
             page.goto(base + "/library?q=Security")
             assert "Security" in page.inner_text("main")
             page.goto(base + "/settings")
-            assert not page.locator('input[name="analysis_enabled"]').is_checked()
-            assert not page.locator('input[name="discovery_enabled"]').is_checked()
+            assert not page.locator('main input[name="analysis_enabled"]').is_checked()
+            assert not page.locator('main input[name="discovery_enabled"]').is_checked()
             assert_layout_and_controls(page, viewport, f"{viewport_name}:settings")
             if screenshots_dir is not None:
                 page.screenshot(path=str(screenshots_dir / f"{viewport_name}-settings.png"), full_page=True)

@@ -308,20 +308,6 @@ def describe_host_block(*, host, reason_code, approvable, scope):
     }
 
 
-def list_personal_hosts(connection):
-    """Return all durable exact-host approvals for personal captures."""
-    try:
-        rows = connection.execute(
-            "SELECT host, approved_at, reason FROM personal_approved_hosts ORDER BY host"
-        ).fetchall()
-    except sqlite3.OperationalError:
-        return []
-    return [
-        {"host": row[0], "approved_at": row[1], "reason": row[2]}
-        for row in rows
-    ]
-
-
 def blocked_host_summary(connection, item_id):
     """Return structured host-approval block data for one item, or None."""
     try:

@@ -102,7 +102,7 @@ def run_flow(browser, name, viewport):
             panel = page.locator('details.capture-panel').first
             if panel.get_attribute('open') is None:
                 panel.locator('summary').click()
-            form = page.locator('form[action="/capture"]')
+            form = page.locator('details.capture-panel form[action="/capture"]')
             form.locator('[name="url"]').fill(url)
             form.locator('[name="note"]').fill(PRIVATE)
             form.locator('button').click()
@@ -128,7 +128,7 @@ def run_flow(browser, name, viewport):
                 page.goto(base + '/settings')
                 page.fill('[name="model"]', 'fixture')
                 page.fill('[name="allowed_hosts"]', 'x.com,www.linkedin.com,t.co,publisher.example')
-                page.check('[name="hosts_consent"]')
+                page.check('main [name="hosts_consent"]')
                 page.get_by_role('button', name='Save runtime settings').click()
                 supervisor.start()
                 await_text(page, base + paths[ARTICLE], 'Retained readable content')
@@ -142,7 +142,7 @@ def run_flow(browser, name, viewport):
                     layout('selection')
                 for url in (GATED, SHELL):
                     await_text(page, base + paths[url], 'Blocked')
-                    body = require_text(page, 'Link a direct source URL', 'Paste source text')
+                    body = require_text(page, 'Unblock & analyze', 'More details')
                     assert 'Retained readable content' not in body
                     layout('blocked')
                 await_text(page, base + paths[STANDALONE], 'Retained readable content')
@@ -171,20 +171,23 @@ def run_flow(browser, name, viewport):
                 layout('truncated-standalone')
                 # Both recovery forms are exercised through the blocked captures.
                 page.goto(base + paths[GATED])
-                form = page.locator(f'form[action="{paths[GATED]}/recover/link"]')
-                form.locator('[name="url"]').fill(ARTICLE)
-                form.locator('button').click()
+                form = page.locator('main form[data-su-form]')
+                form.locator('[name="smart_input"]').fill(ARTICLE)
+                with page.expect_navigation(wait_until='domcontentloaded'):
+                    form.locator('.su-submit-btn').click()
                 page.wait_for_url('**' + paths[ARTICLE])
                 page.goto(base + paths[SHELL])
-                form = page.locator(f'form[action="{paths[SHELL]}/recover/text"]')
+                form = page.locator('main form[data-su-form]')
+                form.locator('summary').click()
                 form.locator('[name="title"]').fill('Recovered login-shell post')
-                form.locator('[name="source_text"]').fill('Owner supplied substantive post evidence after a login wall prevented public acquisition.')
+                form.locator('[name="smart_input"]').fill('Owner supplied substantive post evidence after a login wall prevented public acquisition.')
                 form.locator('[name="coverage"]').select_option('excerpt')
-                form.locator('button').click()
+                with page.expect_navigation(wait_until='domcontentloaded'):
+                    form.locator('.su-submit-btn').click()
                 require_text(page, 'Owner-supplied source text', 'Coverage: excerpt')
                 page.goto(base + '/settings')
-                page.check('[name="analysis_enabled"]')
-                page.check('[name="plan_consent"]')
+                page.check('main [name="analysis_enabled"]')
+                page.check('main [name="plan_consent"]')
                 page.get_by_role('button', name='Save runtime settings').click()
                 supervisor.start()
                 analyzed = (paths[ARTICLE], paths[LONG], paths[STANDALONE], paths[SHELL], selected_path)

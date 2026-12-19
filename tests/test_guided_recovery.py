@@ -962,8 +962,8 @@ function makeEmitter() {
       if (!listeners.has(type)) listeners.set(type, []);
       listeners.get(type).push(fn);
     },
-    emit(type) {
-      for (const fn of listeners.get(type) || []) fn({ type });
+    emit(type, event = { type }) {
+      for (const fn of listeners.get(type) || []) fn(event);
     },
   };
 }
@@ -1080,6 +1080,20 @@ function waitFor(pred, timeoutMs = 4000) {
   assert.strictEqual(statusEl.getAttribute("data-draft-state"), "saving");
   await waitFor(() => statusEl.getAttribute("data-draft-state") === "saved");
   assert(statusEl.textContent.includes("Draft saved locally"), statusEl.textContent);
+
+  // Clicking Review immediately fires change and submit before the save returns.
+  const before = Number(revInput.value);
+  const review = {};
+  const submissions = [];
+  form.requestSubmit = button => submissions.push([button, Number(revInput.value)]);
+  fields.title.value = "Edited before review";
+  fields.title.emit("change");
+  let prevented = false;
+  form.emit("submit", { submitter: review, preventDefault() { prevented = true; } });
+  assert(prevented);
+  assert.strictEqual(submissions.length, 0);
+  await waitFor(() => statusEl.getAttribute("data-draft-state") === "saved");
+  assert.deepStrictEqual(submissions, [[review, before + 1]]);
 
   // 2. Server validation failure (invalid coverage) shows truthful error state, never saved.
   fields.coverage.value = "invalid-cov";
