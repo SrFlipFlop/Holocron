@@ -33,7 +33,7 @@ class ExplanationDepthFlowTest(unittest.TestCase):
             'coverage': 'excerpt', 'note': 'PRIVATE_NOTE_SENTINEL',
         })[0], 200)
 
-    def process(self, inspect_request):
+    def process(self, inspect_request, *, takeaways=None):
         result = {
             'brief_summary': 'A database uses one file.',
             'detailed_summary': 'This excerpt describes database files and temporary journals.',
@@ -41,6 +41,8 @@ class ExplanationDepthFlowTest(unittest.TestCase):
             'claims': [{'text': 'A database uses one file.', 'passage_id': 1}],
             'topic': 'Database files', 'page_change': 'A database uses one file.',
         }
+        if takeaways is not None:
+            result['takeaways'] = takeaways
         events = ''.join('data: ' + json.dumps(event) + '\n\n' for event in [
             {'type': 'response.output_text.delta', 'delta': json.dumps(result)},
             {'type': 'response.completed'},
@@ -56,6 +58,18 @@ class ExplanationDepthFlowTest(unittest.TestCase):
         with patch('holocron.worker.urllib.request.urlopen', side_effect=provider):
             return worker.process_next(self.database, app_managed=True,
                                        runtime_credentials=self.server.credentials)
+
+    def test_modest_preserves_ten_distinct_takeaways_after_restart(self):
+        self.assertEqual(self.enable(explanation_depth='modest')[0], 200)
+        self.capture()
+        points = [{'kind': 'application', 'text': f'Check database file {i}.'}
+                  for i in range(1, 11)]
+        self.assertEqual(self.process(lambda _: None, takeaways=points), 'proposed')
+        self.stop_server()
+        self.start_server()
+        reader = self.request('/analyses/1')[1]
+        for point in points:
+            self.assertIn(point['text'], reader)
 
     def test_default_fuller_reaches_provider_and_survives_reader_restart(self):
         self.assertIn('<option value="fuller" selected>Fuller', self.request('/settings')[1])
