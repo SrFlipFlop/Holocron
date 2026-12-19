@@ -31,7 +31,7 @@ _POST_FORM_RE = re.compile(
 _CSRF_INPUT_RE = re.compile(r'<input\b[^>]*\bname=["\']csrf_token["\'][^>]*>', re.IGNORECASE)
 _DEFAULT_CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'"
 _WORKSPACE_CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; form-action 'self'; base-uri 'none'"
-_GUIDED_RECOVERY_CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'"
+_INTERACTIVE_CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'"
 _RECOVERY_DRAFT_FIELDS = frozenset({"target_url", "title", "attribution", "coverage", "source_text", "note"})
 _RECOVERY_DRAFT_POST_FIELDS = _RECOVERY_DRAFT_FIELDS | {"draft_revision", "client_token", "client_seq"}
 _RECOVERY_REVIEW_POST_FIELDS = _RECOVERY_DRAFT_FIELDS | {"draft_revision"}
@@ -301,8 +301,9 @@ class CaptureHandler(BaseHTTPRequestHandler):
             body = _inject_csrf_tokens(body, csrf_token)
         if csp is None:
             if isinstance(body, str) and content_type.startswith("text/html"):
-                if '<script src="/assets/recovery-draft.js"' in body or '<script src="/assets/smart-unblock.js"' in body:
-                    csp = _GUIDED_RECOVERY_CSP
+                if any(f'<script src="/assets/{name}.js" defer></script>' in body
+                       for name in ("recovery-draft", "smart-unblock", "workspace-reader")):
+                    csp = _INTERACTIVE_CSP
                 elif '<script src="/assets/workspace-shell.js"' in body:
                     csp = _WORKSPACE_CSP
                 else:
@@ -378,6 +379,14 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 csp="default-src 'none'",
             )
             return
+        if route == "/assets/workspace-reader.js":
+            self.respond(
+                200,
+                workspace.reader_script(),
+                content_type="application/javascript; charset=utf-8",
+                csp="default-src 'none'",
+            )
+            return
         if route == "/assets/recovery-draft.js":
             self.respond(
                 200,
@@ -391,6 +400,28 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 200,
                 recovery_ui.smart_unblock_script(),
                 content_type="application/javascript; charset=utf-8",
+                csp="default-src 'none'",
+            )
+            return
+        reader_json_get = re.fullmatch(r"/items/(\d+)/reader", route)
+        if reader_json_get:
+            raw_id = reader_json_get[1]
+            payload = None
+            if len(raw_id) <= 19 and 0 < int(raw_id) <= 2**63 - 1:
+                with connect(self.server.database) as connection:
+                    payload = reader_ui.reader_payload(connection, int(raw_id))
+            if payload is None:
+                self.respond(
+                    404,
+                    json.dumps({"error": "Not found"}),
+                    content_type="application/json; charset=utf-8",
+                    csp="default-src 'none'",
+                )
+                return
+            self.respond(
+                200,
+                json.dumps(payload),
+                content_type="application/json; charset=utf-8",
                 csp="default-src 'none'",
             )
             return
@@ -447,7 +478,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                       '/inbox' if route.startswith(('/inbox', '/items/', '/analyses/')) else
                       '/sources' if route.startswith('/sources/') else
                       '/topics' if route.startswith('/topics') else '')
-            self.respond(200, page(*rendered, active=active, shell=shell), headers)
+            self.respond(200, page(*rendered, active=active, shell=shell, include_reader=route in ("/", "/library", "/search")), headers)
             return
         with connect(self.server.database) as connection:
             activity_page = activity.render(connection, self.path)

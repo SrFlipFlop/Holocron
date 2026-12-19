@@ -270,7 +270,7 @@ def render_smart_unblock_card(
     )
 
 
-def render_home_unblock_strip(connection, *, limit=5, offset=0, blocked_count=0):
+def render_home_unblock_strip(connection, *, limit=5, offset=0, blocked_count=0, reader_items=()):
     """Render the inline 5-second smart unblock strip at the top of Home using batched queries."""
     resolved_sql = (
         "(i.status = 'resolved' OR EXISTS("
@@ -289,7 +289,16 @@ def render_home_unblock_strip(connection, *, limit=5, offset=0, blocked_count=0)
         "OR EXISTS(SELECT 1 FROM recovery_drafts rd WHERE rd.item_id = i.id AND rd.active = 1) "
         "OR EXISTS(SELECT 1 FROM social_post_contexts spc WHERE spc.item_id = i.id AND spc.resolution_state = 'needs_selection')"
         ") ORDER BY i.id DESC LIMIT ? OFFSET ?", (max(50, limit), offset),
-    ).fetchall()
+    ).fetchall() if limit else []
+    # Combine the Home strip and this page's blocked cards before batching.
+    # Reader-only forms stay hidden until the sheet borrows their DOM nodes.
+    strip_ids = {row[0] for row in rows}
+    reader_ids = {item["id"] for item in reader_items}
+    rows.extend(
+        (item["id"], item["original_url"], item["status"], item["title"],
+         item["job"], item["error"], item["job_row"].retry_at)
+        for item in reader_items if item["id"] not in strip_ids
+    )
     if not rows:
         return ""
 
@@ -342,9 +351,12 @@ def render_home_unblock_strip(connection, *, limit=5, offset=0, blocked_count=0)
     if not eligible:
         return ""
 
-    shown = eligible[:limit]
-    cards = "".join(
-        render_smart_unblock_card(
+    shown = [row for row in eligible if row[0] in strip_ids][:limit]
+    shown_ids = {row[0] for row in shown}
+    hidden = [row for row in eligible if row[0] in reader_ids and row[0] not in shown_ids]
+
+    def card(item_id, orig_url, item_status, title, failure, host_approval):
+        return render_smart_unblock_card(
             connection,
             item_id,
             item_row=(orig_url, item_status),
@@ -359,21 +371,22 @@ def render_home_unblock_strip(connection, *, limit=5, offset=0, blocked_count=0)
             context="home",
             include_script=False,
         )
-        for item_id, orig_url, item_status, title, failure, host_approval in shown
-    )
+
     more_link = ""
     if blocked_count > len(shown):
         more_link = (
             f'<p class="su-more-count"><a href="/?status=blocked">'
             f'View all {blocked_count} blocked items →</a></p>'
         )
-    return (
-        '<section class="inline-unblock-strip" aria-label="Needs 5-second unblock">'
-        + cards
-        + more_link
-        + '</section>'
-        '<script src="/assets/smart-unblock.js" defer></script>'
-    )
+    markup = ""
+    if shown:
+        markup = (
+            '<section class="inline-unblock-strip" aria-label="Needs 5-second unblock">'
+            + "".join(card(*row) for row in shown) + more_link + '</section>'
+        )
+    if hidden:
+        markup += '<div hidden>' + "".join(card(*row) for row in hidden) + '</div>'
+    return markup + '<script src="/assets/smart-unblock.js" defer></script>' if markup else ""
 
 
 def _origin_context_html(connection, item_id, original_url):

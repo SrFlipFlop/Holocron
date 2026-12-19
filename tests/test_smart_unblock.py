@@ -1102,8 +1102,11 @@ async function waitFor(pred, label, timeoutMs = 4000) {
                                 acquisition_policy.blocked_host_summaries(connection, [item])[item]):
                     self.assertFalse(summary["approvable"])
                     self.assertEqual(summary["reason_code"], f"{scope}_host_not_approved")
-            for path in ("/", f"/items/{item}"):
-                self.assertNotIn('action="/hosts/approve"', self._raw_get(path)[2])
+            for path in ("/", "/library", f"/items/{item}", f"/items/{item}/reader"):
+                body = self._raw_get(path)[2]
+                self.assertNotIn('action="/hosts/approve"', body)
+                self.assertNotIn("legacy.example needs your approval", body)
+            self.assertIsNone(json.loads(body)["approvable_host"])
 
     def test_csp_note(self):
         app.capture(self.database, "https://safe.example/", "/assets/smart-unblock.js")

@@ -328,6 +328,7 @@
       isDesktop() &&
       !isEditable(event.target) &&
       !isCaptureOpen() &&
+      !document.body.classList.contains("reader-open") &&
       !isEngineOpen() &&
       layout
     ) {
