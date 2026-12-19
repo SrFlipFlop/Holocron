@@ -416,7 +416,7 @@
         card.appendChild(targetLink);
       }
     } else {
-      card.appendChild(el("div", "reader-panel-label", "Working in background"));
+      card.appendChild(el("div", "reader-panel-label", data.status === "working" ? "Working in background" : data.status_label));
       card.appendChild(el("p", "reader-summary-text", data.working_summary || "Waiting for analysis in the background…"));
     }
     wrap.appendChild(card);

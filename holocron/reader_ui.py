@@ -176,10 +176,11 @@ def _reader(
             bool(smart_error)
             or bool(draft)
             or bool(failure and failure['is_acquisition_failure'])
-            or blocked
             or (unsupported and not aid and latest_provenance not in ('owner-supplied', 'fetched-social-post'))
         )
-        if prominent or not aid or latest_provenance == 'owner-supplied':
+        if blocked and not failure['is_acquisition_failure'] and not (draft or smart_error):
+            body += '<p>' + esc(workspace_queries.analysis_failure_summary(job[0] if job else None)) + '</p>'
+        elif prominent or not aid or latest_provenance == 'owner-supplied':
             smart_card = recovery_ui.render_smart_unblock_card(
                 connection,
                 item_id,
@@ -460,7 +461,8 @@ def reader_payload(connection, item_id):
         return None
     original_url, item_status, created_at = item
     job = connection.execute(
-        'SELECT status,last_error,blocked_host,blocked_host_reason FROM jobs WHERE item_id=?',
+        f'SELECT j.status,j.last_error,j.blocked_host,j.blocked_host_reason,{workspace_queries.ANALYSIS_FAILURE_SQL} '
+        'FROM jobs j JOIN source_items i ON i.id=j.item_id WHERE j.item_id=?',
         (item_id,),
     ).fetchone()
     job_status = job[0] if job else None
@@ -506,6 +508,7 @@ def reader_payload(connection, item_id):
         'host': host,
         'status': item_status,
         'job': job_status,
+        'analysis_failure': bool(job and job[4]),
         'error': job_error,
         'blocked_host': blocked_host,
         'blocked_host_reason': blocked_host_reason,
@@ -668,7 +671,7 @@ def reader_payload(connection, item_id):
         'proposal_url': proposal_url,
         'approvable_host': approval['host'] if status_key == 'blocked' and blocked_host_approvable else None,
         'blocker_summary': redact_text(workspace_queries.plain_blocker(item_summary)) if status_key == 'blocked' else '',
-        'working_summary': workspace_queries.working_summary(item_summary) if status_key == 'working' else '',
+        'working_summary': workspace_queries.working_summary(item_summary) if status_key in ('working', 'analysis', 'discovered') else '',
         'has_recovery_draft': has_recovery_draft,
         'resolved_target': resolved_target,
     }
