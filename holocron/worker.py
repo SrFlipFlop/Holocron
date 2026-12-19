@@ -35,13 +35,23 @@ def _read_public(url, max_bytes, *, html_only=True):
 _DEFAULT_PUBLIC_READER = _read_public
 
 
-def fetch_public_source(url, *, allowed_hosts=None):
+def fetch_public_source(
+    url,
+    *,
+    allowed_hosts=None,
+    auto_approve=False,
+    respect_robots=True,
+    acquisition_scope=None,
+):
     """Fetch approved public hosts, validating each hop and respecting published robots rules."""
     is_social = social.is_social_host(url)
     try:
         document = public_fetch.fetch_public_document(
             url,
             allowed_hosts=allowed_hosts,
+            auto_approve=auto_approve,
+            respect_robots=respect_robots,
+            acquisition_scope=acquisition_scope,
             read_hop=None if _read_public is _DEFAULT_PUBLIC_READER else _read_public,
         )
     except urllib.error.HTTPError as exc:
@@ -101,11 +111,31 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
     job_id, item_id, url = claimed.job_id, claimed.item_id, claimed.url
     refresh_requested, attempt_id = claimed.refresh_requested, claimed.attempt_id
     current = claimed.policy
+    scope = claimed.acquisition_scope
     requested_depth = current["explanation_depth"]
-    if runtime_credentials is not None:
-        model = current["model"]
-        fetcher = partial(fetch_public_source, allowed_hosts=frozenset(filter(None, current["allowed_hosts"].split(","))))
-        analyzer = partial(chatgpt_analysis, credentials=runtime_credentials, model=model)
+    if runtime_credentials is not None or (app_managed and fetcher is fetch_public_source):
+        if runtime_credentials is not None:
+            model = current["model"]
+            analyzer = partial(chatgpt_analysis, credentials=runtime_credentials, model=model)
+        settings_hosts = frozenset(filter(None, current["allowed_hosts"].split(",")))
+        if scope == "personal":
+            personal_hosts = frozenset(
+                entry["host"] for entry in (current.get("personal_approved_hosts") or ())
+            )
+            effective_hosts = settings_hosts | personal_hosts
+            effective_auto_approve = bool(current["auto_approve_personal_links"])
+            effective_respect_robots = bool(current["respect_personal_robots"])
+        else:
+            effective_hosts = settings_hosts
+            effective_auto_approve = False
+            effective_respect_robots = True
+        fetcher = partial(
+            fetch_public_source,
+            allowed_hosts=effective_hosts,
+            auto_approve=effective_auto_approve,
+            respect_robots=effective_respect_robots,
+            acquisition_scope=scope,
+        )
     stage = "prepare"
     version_id = None
     observation = None
@@ -124,7 +154,9 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
         if source is None:
             source = fetcher(url)
         resolution = source.get("resolution")
-        resolved = resolve_source(database, attempt, source, url=url, now=now, clock=clock)
+        resolved = resolve_source(
+            database, attempt, source, url=url, now=now, clock=clock, acquisition_scope=scope
+        )
         if resolved is not None:
             return resolved
         version_id = source.get("version_id")

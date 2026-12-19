@@ -1,9 +1,12 @@
 """Read durable processing policy without depending on workers or views."""
+import sqlite3
 from .schema import initialize_runtime as initialize
 
 _SETTINGS_COLUMNS = (
     "analysis_enabled",
     "discovery_enabled",
+    "auto_approve_personal_links",
+    "respect_personal_robots",
     "model", "explanation_depth",
     "allowed_hosts",
     "plan_consented_at",
@@ -32,5 +35,17 @@ def settings(connection):
     record = dict(zip(_ALL_SETTINGS_COLUMNS, row))
     record["analysis_enabled"] = bool(record["analysis_enabled"])
     record["discovery_enabled"] = bool(record["discovery_enabled"])
+    record["auto_approve_personal_links"] = bool(record["auto_approve_personal_links"])
+    record["respect_personal_robots"] = bool(record["respect_personal_robots"])
+    try:
+        host_rows = connection.execute(
+            "SELECT host, approved_at, reason FROM personal_approved_hosts ORDER BY host"
+        ).fetchall()
+    except sqlite3.OperationalError:
+        host_rows = []
+    record["personal_approved_hosts"] = [
+        {"host": host, "approved_at": approved_at, "reason": reason}
+        for host, approved_at, reason in host_rows
+    ]
     return record
 

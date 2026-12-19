@@ -794,7 +794,8 @@ class GuidedRecoveryTest(unittest.TestCase):
                 post_path,
             )
 
-        # CSP on /items/2/recover allows only same-origin script/connect (no unsafe-inline script); /items/2 keeps strict default CSP.
+        # CSP on /items/2/recover and blocked /items/2 allows only same-origin script/connect (no unsafe-inline script);
+        # non-recovery workspace routes like /settings keep the workspace CSP without connect-src.
         guide_status, guide_headers, _ = self._raw_get("/items/2/recover")
         self.assertEqual(guide_status, 200)
         guide_csp = guide_headers.get("Content-Security-Policy", "")
@@ -804,10 +805,18 @@ class GuidedRecoveryTest(unittest.TestCase):
 
         item_status, item_headers, _ = self._raw_get("/items/2")
         self.assertEqual(item_status, 200)
+        item_csp = item_headers.get("Content-Security-Policy", "")
         self.assertEqual(
-            item_headers.get("Content-Security-Policy"),
-            "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'",
+            item_csp,
+            "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'",
         )
+        self.assertNotIn("script-src 'unsafe-inline'", item_csp)
+
+        settings_status, settings_headers, _ = self._raw_get("/settings")
+        self.assertEqual(settings_status, 200)
+        settings_csp = settings_headers.get("Content-Security-Policy", "")
+        self.assertNotIn("connect-src", settings_csp)
+        self.assertNotIn("script-src 'unsafe-inline'", settings_csp)
 
         # XSS payload in every draft field is strictly escaped on both guide and review screens.
         xss = '<script>alert("xss")</script>'

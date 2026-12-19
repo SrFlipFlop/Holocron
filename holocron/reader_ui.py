@@ -4,13 +4,10 @@ import html
 import json
 from urllib.parse import urlsplit
 
-from . import activity, explanation_depth, discovery, kev, recovery, review, social, source_links, scheduling
+from . import activity, acquisition_policy, explanation_depth, discovery, kev, recovery, recovery_ui, review, social, source_links, scheduling
 from .redaction import redact_text
 
-CSS = '''<style>
-.hr-reader{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:22px;align-items:start;max-width:1320px;margin:auto}.hr-reader *{box-sizing:border-box}.hr-paper{grid-column:1;grid-row:1;background:#f0eee6;color:#263733;padding:clamp(24px,4vw,55px);border-radius:6px;min-width:0}.hr-paper a{color:#355e47}.hr-paper h1{font:400 clamp(29px,3vw,43px)/1.18 Georgia,serif;letter-spacing:-1px;margin:20px 0}.hr-kicker{font-size:11px;letter-spacing:1.6px;text-transform:uppercase;color:#637368}.hr-byline{color:#68756d;font-size:13px}.hr-paper h2,.hr-paper h3{margin-top:30px;font-weight:550}.hr-paper p,.hr-paper li{line-height:1.8}.hr-paper .hr-brief{font-size:18px;white-space:pre-line}.hr-reader pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;line-height:1.8}.hr-reader blockquote{margin:18px 0;padding:16px 20px;border-left:2px solid #9aab8f;background:#e6e8dd;white-space:pre-line;line-height:1.8}.hr-side{grid-column:2;grid-row:1;min-width:0;background:var(--panel,#192823);border:1px solid var(--line,#344b40);border-radius:5px;padding:22px;color:var(--ink,#e2e8e1)}.hr-side p{font-size:13px;line-height:1.7}.hr-side h2{font-size:20px;margin-top:8px}.hr-side h3{font-size:15px}.hr-side a{color:var(--accent,#a4d6b7)}.hr-side label{display:block;margin:14px 0;font-size:13px;line-height:1.6}.hr-side input:not([type=checkbox]),.hr-side textarea{display:block;width:100%;max-width:100%;box-sizing:border-box;background:#101d18;color:#e3e8df;border:1px solid #52685b;border-radius:3px;padding:10px;font:inherit}.hr-side textarea{min-height:100px}.hr-side input[type=checkbox]{width:auto;margin-right:8px}.hr-decisions{display:grid;grid-template-columns:1fr 1fr;gap:8px}.hr-decisions button,.hr-side button{min-height:44px;background:#24372f;color:#d4e4d7;border:1px solid #52715e;border-radius:3px;padding:8px 12px;cursor:pointer}.hr-decisions button[value=accept]{background:#a4d6b7;color:#193426}.hr-reader summary{cursor:pointer;min-height:44px;padding:12px 0}.hr-reader a,.hr-reader summary,.hr-reader button{touch-action:manipulation}.hr-reader :focus-visible{outline:2px solid #569273;outline-offset:3px}.hr-reader a{overflow-wrap:anywhere}.hr-note{border-left:2px solid #bba97e;padding-left:20px}.hr-notice{border:1px solid #bcad80;padding:14px;line-height:1.6}.hr-history{border-top:1px solid #ccd3c4;margin-top:30px;padding-top:12px}.hr-takeaways{padding-left:22px}.hr-takeaways li{padding:14px 0;border-bottom:1px solid #d5d9cd}.hr-type{display:block;text-transform:uppercase;font-size:11px;letter-spacing:1px;color:#687b68}.hr-ancillary{max-width:1000px}.hr-ancillary pre{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7}.hr-ancillary blockquote{border-left:2px solid var(--accent,#a4d6b7);padding-left:18px}.hr-ancillary p[id]{scroll-margin-top:24px;padding:18px;border:1px solid var(--line,#344b40);line-height:1.8}.hr-ancillary :target{outline:2px solid var(--gold,#c3b38b)}
-@media(max-width:800px){.hr-reader{grid-template-columns:minmax(0,1fr);gap:0}.hr-side{grid-column:1;grid-row:1;border-radius:5px 5px 0 0}.hr-paper{grid-column:1;grid-row:2;border-radius:0 0 5px 5px}.hr-decisions{grid-template-columns:repeat(4,minmax(0,1fr))}.hr-decisions button{padding:8px 4px;font-size:12px}.hr-paper h1{font-size:30px}}
-</style>'''
+CSS = ''
 
 
 def esc(value):
@@ -44,7 +41,15 @@ def _analysis(connection, aid, version_id):
     return body
 
 
-def _reader(connection, item_id, analysis_id=None):
+def _reader(
+    connection,
+    item_id,
+    analysis_id=None,
+    *,
+    smart_error=None,
+    smart_form_values=None,
+    smart_revision=None,
+):
     item = connection.execute('SELECT original_url,status,created_at FROM source_items WHERE id=?', (item_id,)).fetchone()
     if not item:
         return None
@@ -156,78 +161,43 @@ def _reader(connection, item_id, analysis_id=None):
         )
     job = connection.execute('SELECT status,last_error,id,retry_at FROM jobs WHERE item_id=?', (item_id,)).fetchone()
     if analysis_id is None and not resolved_target:
+        host_approval = acquisition_policy.blocked_host_summary(connection, item_id)
         failure = recovery.explain_acquisition_failure(
             connection,
             item_id,
             item_row=(item[0], item[1]),
             job_row=(job[0], job[1], job[3]) if job else None,
+            host_approval_override=host_approval,
         )
         draft = recovery.get_draft(connection, item_id)
         blocked = item[1] in ('needs_owner_action', 'retry_at') or bool(job and job[0] in ('needs_owner_action', 'retry_at'))
         unsupported = social.is_social_host(item[0])
         prominent = (
-            bool(draft)
+            bool(smart_error)
+            or bool(draft)
             or bool(failure and failure['is_acquisition_failure'])
             or blocked
             or (unsupported and not aid and latest_provenance not in ('owner-supplied', 'fetched-social-post'))
         )
-        guide_cta_label = 'Continue guided recovery draft →' if draft else 'Open guided recovery →'
-        guide_summary = ''
-        if failure and failure['is_acquisition_failure']:
-            guide_summary = (
-                f'<p><strong>Failed stage:</strong> {esc(failure["stage"])} · '
-                f'<strong>Reason:</strong> {esc(failure["category"])}. {esc(failure["action_summary"])}</p>'
+        if prominent or not aid or latest_provenance == 'owner-supplied':
+            smart_card = recovery_ui.render_smart_unblock_card(
+                connection,
+                item_id,
+                item_row=(item[0], item[1]),
+                display_title=title,
+                failure=failure,
+                host_approval=host_approval,
+                draft=draft,
+                context='item',
+                form_values=smart_form_values,
+                error=smart_error,
+                revision_override=smart_revision,
+                include_script=True,
             )
-        elif draft:
-            guide_summary = (
-                f'<p><strong>Unfinished recovery draft saved locally</strong> ({esc(draft["updated_at"])}). '
-                'Continue editing, review, or discard without queuing work until you confirm.</p>'
-            )
-        else:
-            guide_summary = (
-                '<p>Use guided recovery to open the original page in your browser, save an automatic local draft '
-                'with a chosen URL and/or pasted text, and review everything before queuing analysis.</p>'
-            )
-        guide_box = (
-            f'<section id="guided-recovery"><h3>Guided manual recovery</h3>'
-            f'{guide_summary}'
-            f'<p><a href="/items/{item_id}/recover"><strong>{guide_cta_label}</strong></a></p></section>'
-        )
-        link_form = (
-            f'<section id="recover-link"><h3>Link a direct source URL</h3>'
-            f'<p>Attach the direct public article or paper URL while retaining this original capture and your notes.</p>'
-            f'<form method="post" action="/items/{item_id}/recover/link">'
-            '<label for="recover-url">Direct public source URL</label>'
-            '<input id="recover-url" name="url" type="url" required maxlength="2048" placeholder="https://publisher.example/article">'
-            '<label for="recover-link-note">Private note (optional — never sent for analysis)</label>'
-            '<textarea id="recover-link-note" name="note" maxlength="4096" rows="2"></textarea>'
-            '<button type="submit">Link direct source</button></form></section>'
-        )
-        text_form = (
-            f'<section id="recover-text"><h3>Paste source text</h3>'
-            '<p>Supply source text or a standalone post explicitly. Only the source text below is retained as source content and sent to the configured analysis model; '
-            'your private notes remain separate and are never sent for analysis.</p>'
-            f'<form method="post" action="/items/{item_id}/recover/text">'
-            '<label for="recover-text-title">Title or post heading (optional)</label>'
-            '<input id="recover-text-title" name="title" type="text" maxlength="300" placeholder="Leave blank to keep current title">'
-            '<label for="recover-text-attribution">Author or source attribution (optional — leave blank rather than guessing)</label>'
-            '<input id="recover-text-attribution" name="attribution" type="text" maxlength="200" placeholder="Author name or platform">'
-            '<label for="recover-text-coverage">Coverage of pasted text</label>'
-            '<select id="recover-text-coverage" name="coverage" required>'
-            '<option value="full">full — complete standalone post or source</option>'
-            '<option value="excerpt" selected>excerpt — partial text or selected passages</option>'
-            '<option value="abstract-only">abstract-only — abstract only</option></select>'
-            '<label for="recover-source-text">Source text to retain and analyze (sent to model; separate from private notes)</label>'
-            '<textarea id="recover-source-text" name="source_text" required rows="6" maxlength="40000" placeholder="Paste the source text here…"></textarea>'
-            '<label for="recover-text-note">Private note (optional — stored separately and never sent for analysis)</label>'
-            '<textarea id="recover-text-note" name="note" maxlength="4096" rows="2"></textarea>'
-            '<button type="submit">Retain pasted source text for analysis</button></form></section>'
-        )
-        recovery_forms = guide_box + link_form + text_form
-        if prominent:
-            body += f'<section class="hr-notice" aria-label="Recovery actions"><h2>Unblock this capture</h2>{recovery_forms}</section>'
-        elif not aid or latest_provenance == 'owner-supplied':
-            body += f'<details class="hr-history"><summary>Recovery actions: guided recovery, direct source link, or pasted text</summary>{recovery_forms}</details>'
+            if prominent:
+                body += smart_card
+            else:
+                body += f'<details class="hr-history"><summary>Manual recovery: link direct source or paste text</summary>{smart_card}</details>'
     # Capture notes belong to the item; historical analyses intentionally retain their own source context.
     if analysis_id is None:
         body += '<section class="hr-note"><h2>Personal notes · yours</h2>'
@@ -461,6 +431,26 @@ def _review_queue(connection):
     for pid, topic, status, title, publisher in rows:
         body += f'<section class="hr-history"><span class="hr-type">{esc(status)}</span><h2><a href="/proposals/{pid}">{esc(topic)}</a></h2><p>{esc(title)} · {esc(publisher)}</p><a href="/proposals/{pid}">Review proposal #{pid}</a></section>'
     return 'Review proposals', CSS + '<article class="hr-paper hr-ancillary">' + body + '</article>'
+
+
+def render_item(
+    connection,
+    item_id,
+    *,
+    analysis_id=None,
+    smart_error=None,
+    smart_form_values=None,
+    smart_revision=None,
+):
+    """Render one source item reader view, optionally preserving smart unblock errors/inputs."""
+    return _reader(
+        connection,
+        item_id,
+        analysis_id=analysis_id,
+        smart_error=smart_error,
+        smart_form_values=smart_form_values,
+        smart_revision=smart_revision,
+    )
 
 
 def render(connection, path):

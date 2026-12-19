@@ -51,10 +51,11 @@ class WorkspaceTest(unittest.TestCase):
             title, body = workspace.render(connection, path)
         return workspace.page(title, body, path.split('?')[0])
 
-    def test_capture_is_visible_in_map_and_inbox_with_durable_waiting_state(self):
+    def test_capture_is_visible_in_home_and_inbox_with_durable_waiting_state(self):
         empty = self.render('/')
-        self.assertIn('Your knowledge map', empty)
-        self.assertIn('Capture a link', empty)
+        self.assertIn('<title>Home · Holocron</title>', empty)
+        self.assertIn('Your archive', empty)
+        self.assertIn('id="drop-url"', empty)
         self.assertIn('name="url"', empty)
         self.assertIn('name="note"', empty)
         app.capture(self.database, 'https://example.com/retained', 'Investigate the mechanism <carefully>')
@@ -64,24 +65,32 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(root.count('https://example.com/retained'), 1)
         self.assertIn('1 waiting job', root)
         self.assertIn('/items/1', root)
+        for path in ['/', '/library', '/sources', '/backlog', '/inbox', '/review', '/settings']:
+            self.assertIn(f'href="{path}"', root)
         inbox = self.render('/inbox')
         self.assertIn('Investigate the mechanism &lt;carefully&gt;', inbox)
         self.assertIn('A second context', inbox)
         self.assertIn('Waiting for analysis', inbox)
-        for path in ['/', '/inbox', '/review', '/library', '/sources', '/backlog', '/settings']:
+        for path in ['/', '/library', '/sources', '/backlog']:
             self.assertIn(f'href="{path}"', inbox)
         self.assertIn('action="/library"', inbox)
 
-    def test_map_capture_starts_collapsed_and_inbox_capture_starts_expanded(self):
-        for path, expanded in [('/', False), ('/inbox', True)]:
-            with self.subTest(path=path):
-                document = self.render(path)
-                reader = CaptureReader()
-                reader.feed(document)
-                self.assertEqual(reader.expanded, expanded)
-                self.assertIn('name="url"', document)
-                self.assertIn('name="note"', document)
-                self.assertIn('type="submit"', document)
+    def test_home_uses_instant_drop_bar_and_inbox_capture_starts_expanded(self):
+        home = self.render('/')
+        home_reader = CaptureReader()
+        home_reader.feed(home)
+        self.assertIsNone(home_reader.expanded)
+        self.assertIn('id="drop-url"', home)
+        self.assertIn('name="url"', home)
+        self.assertIn('type="submit"', home)
+
+        inbox = self.render('/inbox')
+        inbox_reader = CaptureReader()
+        inbox_reader.feed(inbox)
+        self.assertTrue(inbox_reader.expanded)
+        self.assertIn('name="url"', inbox)
+        self.assertIn('name="note"', inbox)
+        self.assertIn('type="submit"', inbox)
 
     def propose(self, url, title, topic='Security', passage_id=1):
         app.capture(self.database, url, 'Personal context: ' + title)

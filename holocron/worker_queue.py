@@ -13,6 +13,7 @@ class ClaimedJob:
     refresh_requested: bool
     attempt_id: int
     policy: dict
+    acquisition_scope: str = "restricted"
 
 
 def claim_next(connection, *, started, token, lease_until, acquire_only, app_managed):
@@ -38,7 +39,7 @@ def claim_next(connection, *, started, token, lease_until, acquire_only, app_man
                 return None
     rows = connection.execute(
         "SELECT j.id, j.item_id, i.canonical_url, j.refresh_requested, "
-        "j.status, j.retry_at, j.lease_until, j.attempts, j.last_error "
+        "j.status, j.retry_at, j.lease_until, j.attempts, j.last_error, j.acquisition_scope "
         "FROM jobs j JOIN source_items i ON i.id = j.item_id "
         "WHERE ((j.status IN ('waiting', 'retry_at') AND (j.retry_at IS NULL OR j.retry_at <= ?)) "
         "OR (j.status = 'running' AND j.lease_until <= ?)) "
@@ -66,8 +67,11 @@ def claim_next(connection, *, started, token, lease_until, acquire_only, app_man
     if not row:
         return None
     job_id, item_id, url, refresh_requested = row[:4]
+    acquisition_scope = row[9] or "restricted"
     connection.execute("UPDATE jobs SET status = 'running', lease_until = ?, claim_token = ?, "
-                       "attempts = attempts + 1, retry_at = NULL WHERE id = ?", (lease_until, token, job_id))
+                       "attempts = attempts + 1, retry_at = NULL, "
+                       "blocked_host = NULL, blocked_host_reason = NULL, blocked_host_approvable = 0 "
+                       "WHERE id = ?", (lease_until, token, job_id))
     connection.execute("UPDATE source_items SET status = 'preparing' WHERE id = ?", (item_id,))
     attempt_id = activity.start_attempt(
         connection,
@@ -81,4 +85,4 @@ def claim_next(connection, *, started, token, lease_until, acquire_only, app_man
         started_at=now,
         claim_token=token,
     )
-    return ClaimedJob(job_id, item_id, url, refresh_requested, attempt_id, snapshot.policy)
+    return ClaimedJob(job_id, item_id, url, refresh_requested, attempt_id, snapshot.policy, acquisition_scope)

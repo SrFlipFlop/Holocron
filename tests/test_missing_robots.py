@@ -28,7 +28,7 @@ class MissingRobotsTest(unittest.TestCase):
     request = test_source_library.SourceLibraryTest.request
 
     def test_missing_robots_retains_sources_before_permitted_analysis(self):
-        self.request('/settings', data={'allowed_hosts': 'example.com', 'hosts_consent': 'yes'})
+        self.request('/settings', data={'allowed_hosts': 'example.com', 'hosts_consent': 'yes', 'respect_personal_robots': 'yes'})
         for path in ('missing', 'gone'):
             self.request('/capture', data={'url': 'https://example.com/' + path, 'note': 'PRIVATE-NOTE'})
         credentials = Path(self.directory.name) / 'credentials.json'
@@ -80,7 +80,7 @@ class MissingRobotsTest(unittest.TestCase):
             ('robots', ssl.SSLError('TLS handshake failed'), 'Publisher robots.txt', 'SSLError', 'retry_at'),
             ('robots', 'User-agent: *\nDisallow: /\n', 'Publisher robots.txt', 'disallow', 'needs_owner_action'),
         ]
-        self.request('/settings', data={'allowed_hosts': 'example.com', 'hosts_consent': 'yes'})
+        self.request('/settings', data={'allowed_hosts': 'example.com', 'hosts_consent': 'yes', 'respect_personal_robots': 'yes'})
         supervisor = runtime.Supervisor(self.database, Path(self.directory.name) / 'unused.json')
         for item, (failed_stage, failure, label, detail, expected_state) in enumerate(cases, 1):
             with self.subTest(stage=failed_stage, detail=detail):
@@ -116,7 +116,7 @@ class MissingRobotsTest(unittest.TestCase):
                     self.assertTrue(expected_hour in detail_page or ended_hour in detail_page)
 
     def test_prior_missing_robots_block_can_be_retried_after_restart(self):
-        self.request('/settings', data={'allowed_hosts': 'example.com', 'hosts_consent': 'yes'})
+        self.request('/settings', data={'allowed_hosts': 'example.com', 'hosts_consent': 'yes', 'respect_personal_robots': 'yes'})
         self.request('/capture', data={'url': 'https://example.com/retry', 'note': 'Original capture'})
         supervisor = runtime.Supervisor(self.database, Path(self.directory.name) / 'unused.json')
         # Reproduce the pre-upgrade public fetch failure, without editing durable status.
@@ -144,7 +144,7 @@ class MissingRobotsTest(unittest.TestCase):
         self.assertEqual(self.request('/processing/attempts/3')[0], 404)
 
     def test_ui_retry_preserves_observed_robots_backoff(self):
-        self.request('/settings', data={'allowed_hosts': 'example.com', 'hosts_consent': 'yes'})
+        self.request('/settings', data={'allowed_hosts': 'example.com', 'hosts_consent': 'yes', 'respect_personal_robots': 'yes'})
         self.request('/capture', data={'url': 'https://example.com/limited'})
         supervisor = runtime.Supervisor(self.database, Path(self.directory.name) / 'unused.json')
         failure = HTTPError(
@@ -181,7 +181,7 @@ class MissingRobotsTest(unittest.TestCase):
 
     def test_invalid_zero_negative_and_past_retry_after_use_fallback_and_allow_owner_retry(self):
         self.assertEqual(
-            self.request('/settings', data={'allowed_hosts': 'example.com', 'hosts_consent': 'yes'})[0],
+            self.request('/settings', data={'allowed_hosts': 'example.com', 'hosts_consent': 'yes', 'respect_personal_robots': 'yes'})[0],
             200,
         )
         supervisor = runtime.Supervisor(self.database, Path(self.directory.name) / 'unused.json')
@@ -257,7 +257,7 @@ class MissingRobotsTest(unittest.TestCase):
 
     def test_small_positive_retry_after_enforces_minimum_backoff_floor(self):
         self.assertEqual(
-            self.request('/settings', data={'allowed_hosts': 'example.com', 'hosts_consent': 'yes'})[0],
+            self.request('/settings', data={'allowed_hosts': 'example.com', 'hosts_consent': 'yes', 'respect_personal_robots': 'yes'})[0],
             200,
         )
         self.assertEqual(self.request('/capture', data={'url': 'https://example.com/small-retry'})[0], 200)
@@ -317,6 +317,7 @@ class MissingRobotsTest(unittest.TestCase):
                     'hosts_consent': 'yes',
                     'analysis_enabled': 'yes',
                     'plan_consent': 'yes',
+                    'respect_personal_robots': 'yes',
                     'timezone': 'Europe/Madrid',
                     'hours_start': '09:00',
                     'hours_end': '17:00',
@@ -385,7 +386,7 @@ class MissingRobotsTest(unittest.TestCase):
         credentials.write_text('{}')
         self.server.credentials = credentials
         self.assertEqual(
-            self.request('/settings', data={'allowed_hosts': 'example.com', 'hosts_consent': 'yes'})[0],
+            self.request('/settings', data={'allowed_hosts': 'example.com', 'hosts_consent': 'yes', 'respect_personal_robots': 'yes'})[0],
             200,
         )
         self.assertEqual(self.request('/capture', data={'url': 'https://example.com/blocked-429'})[0], 200)
@@ -456,7 +457,7 @@ class MissingRobotsTest(unittest.TestCase):
 
     def test_future_http_date_retry_after_and_503_default_wait_override(self):
         self.assertEqual(
-            self.request('/settings', data={'allowed_hosts': 'example.com', 'hosts_consent': 'yes'})[0],
+            self.request('/settings', data={'allowed_hosts': 'example.com', 'hosts_consent': 'yes', 'respect_personal_robots': 'yes'})[0],
             200,
         )
         supervisor = runtime.Supervisor(self.database, Path(self.directory.name) / 'unused.json')
@@ -562,7 +563,7 @@ class MissingRobotsTest(unittest.TestCase):
 
     def test_social_host_robots_denial_vs_post_inaccessible_attribution(self):
         self.assertEqual(
-            self.request('/settings', data={'allowed_hosts': 'x.com', 'hosts_consent': 'yes'})[0],
+            self.request('/settings', data={'allowed_hosts': 'x.com', 'hosts_consent': 'yes', 'respect_personal_robots': 'yes'})[0],
             200,
         )
         supervisor = runtime.Supervisor(self.database, Path(self.directory.name) / 'unused.json')

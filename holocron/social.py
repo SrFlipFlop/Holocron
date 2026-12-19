@@ -4,7 +4,7 @@ from .schema import SOCIAL_SCHEMA as SCHEMA, initialize_social as initialize
 import json
 import sqlite3
 
-from . import source_links
+from . import acquisition_policy, source_links
 from .urls import canonical_url
 
 from .social_document import (
@@ -134,10 +134,13 @@ def link_social_resolution(
     provenance="social post resolution",
     note="",
     propagate_process_now=False,
+    acquisition_scope="personal",
 ):
     """Resolve an origin item onto a canonical underlying source item inside an active transaction."""
     if relation not in source_links.LINK_RELATIONS:
         raise ValueError("Unsupported source association relation.")
+    if acquisition_scope not in acquisition_policy.VALID_SCOPES:
+        raise ValueError("Unsupported acquisition scope.")
     target_identity = canonical_url(target_url)
     origin = connection.execute(
         "SELECT id, canonical_url FROM source_items WHERE id = ?",
@@ -168,8 +171,8 @@ def link_social_resolution(
         (target_item_id, target_url, note, provenance, now),
     )
     connection.execute(
-        "INSERT OR IGNORE INTO jobs (item_id, created_at) VALUES (?, ?)",
-        (target_item_id, now),
+        "INSERT OR IGNORE INTO jobs (item_id, created_at, acquisition_scope) VALUES (?, ?, ?)",
+        (target_item_id, now, acquisition_scope),
     )
     connection.execute(
         "UPDATE source_items SET status = 'captured' WHERE id = ? AND status = 'discovered'",

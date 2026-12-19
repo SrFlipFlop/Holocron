@@ -1,6 +1,8 @@
 """Batched source-library metadata and search queries."""
 from collections import defaultdict
-from . import recovery, social, source_links
+from datetime import datetime, timedelta, timezone
+from . import activity_queries, recovery, scheduling, social, source_links
+from .redaction import redact_text
 from .scheduling import JobState
 
 LATEST_EDGE = (
@@ -15,6 +17,169 @@ ANCESTORS = (
 )
 TITLE = ('COALESCE((SELECT title FROM source_versions WHERE item_id=i.id ORDER BY id DESC LIMIT 1),'
          '(SELECT title FROM discoveries WHERE item_id=i.id ORDER BY id LIMIT 1),i.original_url)')
+
+_RESOLVED_SQL = (
+    "(i.status = 'resolved' OR EXISTS("
+    "SELECT 1 FROM source_associations sa WHERE sa.origin_item_id = i.id "
+    f"AND sa.relation IN {source_links.RELATIONS_SQL}))"
+)
+_BLOCKED_SQL = (
+    f"(NOT {_RESOLVED_SQL} AND ("
+    "i.status IN ('needs_owner_action','retry_at') "
+    "OR j.status IN ('needs_owner_action','retry_at') "
+    "OR EXISTS(SELECT 1 FROM recovery_drafts rd WHERE rd.item_id = i.id AND rd.active = 1) "
+    "OR EXISTS(SELECT 1 FROM social_post_contexts spc WHERE spc.item_id = i.id AND spc.resolution_state = 'needs_selection')"
+    "))"
+)
+_READY_SQL = (
+    f"(NOT {_RESOLVED_SQL} AND NOT {_BLOCKED_SQL} AND ("
+    "i.status = 'proposed' OR j.status = 'proposed'"
+    "))"
+)
+_WORKING_SQL = (
+    f"(NOT {_RESOLVED_SQL} AND NOT {_BLOCKED_SQL} AND NOT {_READY_SQL} AND ("
+    "i.status IN ('captured','preparing','waiting_for_inference','analyzing') "
+    "OR j.status IN ('waiting','preparing','running')"
+    "))"
+)
+_STATUS_SQL = {
+    'blocked': _BLOCKED_SQL,
+    'ready': _READY_SQL,
+    'working': _WORKING_SQL,
+}
+_EFFECTIVE_TOPIC_SQL = (
+    "COALESCE((SELECT topic FROM review_decisions WHERE proposal_id = p.id ORDER BY id DESC LIMIT 1), p.topic)"
+)
+_TOPIC_ITEMS_SQL = (
+    f"SELECT {_EFFECTIVE_TOPIC_SQL} AS topic, v.item_id "
+    "FROM proposals p JOIN analyses a ON a.id = p.analysis_id "
+    "JOIN source_versions v ON v.id = a.version_id "
+    "UNION "
+    "SELECT kp.topic AS topic, sv.item_id "
+    "FROM knowledge_pages kp "
+    "JOIN page_versions pv ON pv.id = (SELECT id FROM page_versions WHERE page_id = kp.id ORDER BY id DESC LIMIT 1) "
+    "JOIN json_each(pv.citations) c "
+    "JOIN source_versions sv ON sv.id = json_extract(c.value, '$.version')"
+)
+
+
+def _usage_rollup(connection, now_iso):
+    """Combine provider aggregate buckets while keeping measured, estimated, and unavailable separate."""
+    buckets = activity_queries.aggregates(connection, None, None, now_iso, "provider")
+    rollup = {
+        "total_attempts": 0,
+        "measured_attempts": 0,
+        "estimated_attempts": 0,
+        "unavailable_attempts": 0,
+        "no_inference_attempts": 0,
+        "partial_measured": 0,
+        "in_qty": None,
+        "in_known": 0,
+        "out_qty": None,
+        "out_known": 0,
+        "tot_qty": None,
+        "tot_known": 0,
+        "est_in": None,
+        "est_in_known": 0,
+        "est_out": None,
+        "est_out_known": 0,
+        "units": set(),
+        "est_units": set(),
+        "billing_modes": set(),
+    }
+    for bucket in buckets.values():
+        rollup["total_attempts"] += bucket["attempts"] or 0
+        rollup["measured_attempts"] += bucket["measured_attempts"] or 0
+        rollup["estimated_attempts"] += bucket["estimated_attempts"] or 0
+        rollup["unavailable_attempts"] += bucket["unavailable_attempts"] or 0
+        rollup["no_inference_attempts"] += bucket["no_inference_attempts"] or 0
+        rollup["partial_measured"] += bucket["partial_measured"] or 0
+        for qty_key, known_key in (
+            ("in_qty", "in_known"),
+            ("out_qty", "out_known"),
+            ("tot_qty", "tot_known"),
+            ("est_in", "est_in_known"),
+            ("est_out", "est_out_known"),
+        ):
+            qty = bucket.get(qty_key)
+            known = bucket.get(known_key) or 0
+            if known and qty is not None:
+                rollup[qty_key] = (rollup[qty_key] or 0) + qty
+                rollup[known_key] += known
+        rollup["units"].update(bucket["units"])
+        rollup["est_units"].update(bucket["est_units"])
+        rollup["billing_modes"].update(bucket["billing_modes"])
+    rollup["units"] = sorted(rollup["units"])
+    rollup["est_units"] = sorted(rollup["est_units"])
+    rollup["billing_modes"] = sorted(rollup["billing_modes"])
+    return rollup
+
+
+def shell_summary(connection, *, now=None):
+    """Return bounded aggregate counts, topics, and engine status for the workspace shell."""
+    now_dt = now or datetime.now(timezone.utc)
+    now_iso = now_dt.isoformat()
+    total_items, blocked_count, ready_count, working_count = connection.execute(
+        f"SELECT COUNT(*), "
+        f"COALESCE(SUM(CASE WHEN {_BLOCKED_SQL} THEN 1 ELSE 0 END), 0), "
+        f"COALESCE(SUM(CASE WHEN {_READY_SQL} THEN 1 ELSE 0 END), 0), "
+        f"COALESCE(SUM(CASE WHEN {_WORKING_SQL} THEN 1 ELSE 0 END), 0) "
+        "FROM source_items i LEFT JOIN jobs j ON j.item_id = i.id"
+    ).fetchone()
+    waiting_count, running_count = connection.execute(
+        "SELECT "
+        "COALESCE(SUM(CASE WHEN status = 'waiting' THEN 1 ELSE 0 END), 0), "
+        "COALESCE(SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END), 0) "
+        "FROM jobs"
+    ).fetchone()
+    sources_count = connection.execute("SELECT COUNT(*) FROM discovery_sources").fetchone()[0]
+    topic_rows = connection.execute(
+        f"WITH topic_items(topic, item_id) AS ({_TOPIC_ITEMS_SQL}) "
+        "SELECT topic, COUNT(DISTINCT item_id) FROM topic_items "
+        "WHERE TRIM(topic) <> '' "
+        "GROUP BY topic ORDER BY LOWER(topic), topic LIMIT 20"
+    ).fetchall()
+    snapshot = scheduling.load_snapshot(connection, now_dt)
+    policy = snapshot.policy
+    cutoff = (now_dt - timedelta(hours=24)).isoformat()
+    admitted_24h = connection.execute(
+        "SELECT COUNT(*) FROM analysis_admissions WHERE admitted_at > ?",
+        (cutoff,),
+    ).fetchone()[0]
+    auth_pause = redact_text(snapshot.auth_pause) if snapshot.auth_pause else None
+    provider_pause = (
+        (redact_text(snapshot.provider_pause[0]), snapshot.provider_pause[1])
+        if snapshot.provider_pause
+        else None
+    )
+    last_error = redact_text(policy["last_analysis_error"]) if policy["last_analysis_error"] else None
+    return {
+        "total_items": total_items,
+        "blocked_count": blocked_count,
+        "ready_count": ready_count,
+        "working_count": working_count,
+        "waiting_count": waiting_count,
+        "running_count": running_count,
+        "sources_count": sources_count,
+        "topics": [(topic, count) for topic, count in topic_rows],
+        "analysis_enabled": bool(policy["analysis_enabled"]),
+        "discovery_enabled": bool(policy["discovery_enabled"]),
+        "auto_approve_personal_links": bool(policy["auto_approve_personal_links"]),
+        "respect_personal_robots": bool(policy["respect_personal_robots"]),
+        "explanation_depth": policy["explanation_depth"],
+        "model": policy["model"],
+        "plan_consented_at": policy["plan_consented_at"],
+        "personal_approved_hosts": list(policy.get("personal_approved_hosts") or []),
+        "workload_cap": policy["workload_cap"],
+        "admitted_24h": admitted_24h,
+        "has_pause": bool(snapshot.auth_pause or snapshot.provider_pause),
+        "auth_pause": auth_pause,
+        "provider_pause": provider_pause,
+        "last_analysis_status": policy["last_analysis_status"],
+        "last_analysis_at": policy["last_analysis_at"],
+        "last_analysis_error": last_error,
+        "usage": _usage_rollup(connection, now_iso),
+    }
 
 
 def matching_source_ids(connection, query, *, limit=None, offset=0):
@@ -41,13 +206,21 @@ def matching_source_ids(connection, query, *, limit=None, offset=0):
     )]
 
 
-def source_items(connection, *, item_ids=None, limit=None, offset=0):
-    where, params = '', []
+def source_items(connection, *, item_ids=None, status_filter=None, topic_filter=None, limit=None, offset=0):
+    clauses, params = [], []
     if item_ids is not None:
         if not item_ids:
             return []
-        where = ' WHERE i.id IN (' + ','.join('?' for _ in item_ids) + ')'
+        clauses.append('i.id IN (' + ','.join('?' for _ in item_ids) + ')')
         params.extend(item_ids)
+    if status_filter in _STATUS_SQL:
+        clauses.append(_STATUS_SQL[status_filter])
+    if topic_filter:
+        clauses.append(
+            f'EXISTS(SELECT 1 FROM ({_TOPIC_ITEMS_SQL}) ti WHERE ti.item_id = i.id AND ti.topic = ?)'
+        )
+        params.append(topic_filter)
+    where = (' WHERE ' + ' AND '.join(clauses)) if clauses else ''
     tail = ' ORDER BY i.id DESC'
     if limit is not None:
         tail += ' LIMIT ? OFFSET ?'

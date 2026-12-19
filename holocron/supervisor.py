@@ -148,7 +148,7 @@ class Supervisor:
             with self._lifecycle_lock:
                 if self._stop.is_set():
                     return "stopped"
-            if allowed_hosts and (not current["analysis_enabled"] or provider_paused or policy_wait):
+            if not current["analysis_enabled"] or provider_paused or policy_wait:
                 acquired = worker.process_next(self.database,
                     acquire_only=True, app_managed=True, runtime_credentials=self.credentials)
                 if acquired != "idle":
