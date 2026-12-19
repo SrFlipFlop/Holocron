@@ -103,11 +103,11 @@ def run_flow(browser, name, viewport):
         def configure(enabled=True, **policy):
             page.goto(base + '/settings')
             for field, value in policy.items():
-                page.locator(f'[name="{field}"]').fill(value)
-            page.locator('[name="analysis_enabled"]').set_checked(enabled)
+                page.locator(f'main [name="{field}"]').fill(value)
+            page.locator('main [name="analysis_enabled"]').set_checked(enabled)
             if enabled:
-                page.check('[name="plan_consent"]')
-            page.check('[name="hosts_consent"]')
+                page.check('main [name="plan_consent"]')
+            page.check('main [name="hosts_consent"]')
             page.get_by_role('button', name='Save runtime settings').click()
             page.wait_for_url('**/settings')
             layout('settings')
@@ -117,7 +117,7 @@ def run_flow(browser, name, viewport):
             panel = page.locator('details.capture-panel').first
             if panel.get_attribute('open') is None:
                 panel.locator('summary').click()
-            form = page.locator('form[action="/capture"]')
+            form = page.locator('details.capture-panel form[action="/capture"]')
             form.locator('[name="url"]').fill('\n'.join(f'https://example.com/schedule-{n}' for n in numbers))
             form.locator('[name="note"]').fill(PRIVATE)
             form.locator('button').click()
