@@ -157,33 +157,7 @@ def _render_agg_cells(bucket):
     )
 
 
-_CSS = """<style>
-.pu-wrap{display:grid;gap:22px}
-.pu-card{min-width:0;background:var(--panel,#151f25);border:1px solid var(--line,#2c383e);border-radius:6px;padding:20px}
-.pu-card h2,.pu-card h3{margin-top:0}
-.pu-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin:12px 0}
-.pu-stat{background:var(--bg,#0e161b);border:1px solid var(--line,#2c383e);border-radius:5px;padding:12px}
-.pu-stat small{display:block;color:var(--muted,#a0afa9);margin-bottom:4px}
-.pu-stat strong{font-size:16px}
-.pu-banner{border:1px solid var(--gold,#c8aa73);background:#1b1a14;color:#f1dfb8;padding:12px 16px;border-radius:5px;margin:10px 0}
-.pu-note{border-left:2px solid var(--accent,#8edbc3);padding-left:14px;color:var(--muted,#a0afa9);font-size:13px}
-.pu-filters{display:flex;flex-wrap:wrap;gap:12px;align-items:end;margin:12px 0}
-.pu-filters label{min-width:160px;flex:1}
-.pu-filters select{margin:4px 0 0}
-.pu-table-wrap{overflow-x:auto;margin:10px 0}
-.pu-table{width:100%;border-collapse:collapse;font-size:13px}
-.pu-table th,.pu-table td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line,#2c383e);vertical-align:top}
-.pu-table th{color:var(--muted,#a0afa9);font-weight:600;white-space:nowrap}
-.pu-job{border-top:1px solid var(--line,#2c383e);padding:16px 0}
-.pu-job:first-of-type{border-top:0;padding-top:0}
-.pu-controls{display:flex;flex-wrap:wrap;gap:12px;align-items:end;margin-top:8px}
-.pu-controls form{margin:0;display:flex;gap:8px;align-items:end;flex-wrap:wrap}
-.pu-controls input{width:100px;margin:4px 0 0}
-.pu-kv{display:grid;grid-template-columns:minmax(150px,220px) minmax(0,1fr);gap:8px 16px;margin:12px 0}
-.pu-kv dt{color:var(--muted,#a0afa9);font-size:13px}
-.pu-kv dd{margin:0}
-@media(max-width:700px){.pu-kv{grid-template-columns:1fr}}
-</style>"""
+_CSS = ""
 
 
 _ATTEMPT_SELECT_COLS = (

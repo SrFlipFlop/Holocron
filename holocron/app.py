@@ -30,6 +30,7 @@ _POST_FORM_RE = re.compile(
 )
 _CSRF_INPUT_RE = re.compile(r'<input\b[^>]*\bname=["\']csrf_token["\'][^>]*>', re.IGNORECASE)
 _DEFAULT_CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'"
+_WORKSPACE_CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; form-action 'self'; base-uri 'none'"
 _GUIDED_RECOVERY_CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'"
 _RECOVERY_DRAFT_FIELDS = frozenset({"target_url", "title", "attribution", "coverage", "source_text", "note"})
 _RECOVERY_DRAFT_POST_FIELDS = _RECOVERY_DRAFT_FIELDS | {"draft_revision", "client_token", "client_seq"}
@@ -153,19 +154,28 @@ class CaptureHandler(BaseHTTPRequestHandler):
             and hmac.compare_digest(password.encode("utf-8"), self.server.password.encode("utf-8"))
         ):
             return True
-        self.respond(401, page("Sign in", "<p>Sign in as owner to view your private inbox.</p>"), {"WWW-Authenticate": 'Basic realm="Holocron"'})
+        self.respond(
+            401,
+            page("Sign in", "<p>Sign in as owner to view your private inbox.</p>", include_script=False),
+            {"WWW-Authenticate": 'Basic realm="Holocron"'},
+        )
         return False
 
     def respond(self, status, body, extra=None, *, content_type="text/html; charset=utf-8", csp=None):
         csrf_token = getattr(self.server, "csrf_token", None)
         if body and csrf_token and content_type.startswith("text/html"):
             body = _inject_csrf_tokens(body, csrf_token)
+        if csp is None:
+            if isinstance(body, str) and content_type.startswith("text/html") and "/assets/workspace-shell.js" in body:
+                csp = _WORKSPACE_CSP
+            else:
+                csp = _DEFAULT_CSP
         content = body.encode("utf-8") if isinstance(body, str) else body
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(content)))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Security-Policy", _DEFAULT_CSP if csp is None else csp)
+        self.send_header("Content-Security-Policy", csp)
         self.send_header("Referrer-Policy", "same-origin")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
@@ -184,8 +194,10 @@ class CaptureHandler(BaseHTTPRequestHandler):
         draft_revision=None,
     ):
         rendered = None
+        shell = None
         try:
             with connect(self.server.database) as connection:
+                shell = workspace.shell_context(connection, self.path)
                 if view == "review":
                     rendered = recovery_ui.render_review(connection, item_id, error=message)
                 else:
@@ -199,6 +211,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     )
         except (sqlite3.Error, OSError):
             rendered = None
+            shell = None
         if rendered is None:
             rendered = recovery_ui.render_storage_fallback(
                 item_id,
@@ -206,14 +219,22 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 form_values=form_values,
                 draft_revision=draft_revision,
             )
-        csp = _GUIDED_RECOVERY_CSP if "/assets/recovery-draft.js" in rendered[1] else _DEFAULT_CSP
-        self.respond(500, page(*rendered, active="/inbox"), csp=csp)
+        csp = _GUIDED_RECOVERY_CSP if "/assets/recovery-draft.js" in rendered[1] else None
+        self.respond(500, page(*rendered, active="/inbox", shell=shell), csp=csp)
 
     def do_GET(self):
         if not self.authenticated():
             return
         parsed_url = urlsplit(self.path)
         route = parsed_url.path
+        if route == "/assets/workspace-shell.js":
+            self.respond(
+                200,
+                workspace.shell_script(),
+                content_type="application/javascript; charset=utf-8",
+                csp="default-src 'none'",
+            )
+            return
         if route == "/assets/recovery-draft.js":
             self.respond(
                 200,
@@ -231,28 +252,32 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     int(recover_get[1]),
                     saved_notice=bool(qs.get("saved")),
                 )
+                shell = workspace.shell_context(connection, self.path)
             if rendered is None:
-                self.respond(404, page("Not found", "<p>Page not found.</p>"))
+                self.respond(404, page("Not found", "<p>Page not found.</p>", shell=shell))
                 return
-            csp = _GUIDED_RECOVERY_CSP if "/assets/recovery-draft.js" in rendered[1] else _DEFAULT_CSP
-            self.respond(200, page(*rendered, active="/inbox"), csp=csp)
+            csp = _GUIDED_RECOVERY_CSP if "/assets/recovery-draft.js" in rendered[1] else None
+            self.respond(200, page(*rendered, active="/inbox", shell=shell), csp=csp)
             return
         recover_review_get = re.fullmatch(r"/items/(\d+)/recover/review", route)
         if recover_review_get:
             with connect(self.server.database) as connection:
                 rendered = recovery_ui.render_review(connection, int(recover_review_get[1]))
+                shell = workspace.shell_context(connection, self.path)
             if rendered is None:
-                self.respond(404, page("Not found", "<p>Page not found.</p>"))
+                self.respond(404, page("Not found", "<p>Page not found.</p>", shell=shell))
                 return
-            csp = _GUIDED_RECOVERY_CSP if "/assets/recovery-draft.js" in rendered[1] else _DEFAULT_CSP
-            self.respond(200, page(*rendered, active="/inbox"), csp=csp)
+            csp = _GUIDED_RECOVERY_CSP if "/assets/recovery-draft.js" in rendered[1] else None
+            self.respond(200, page(*rendered, active="/inbox", shell=shell), csp=csp)
             return
         if route == "/settings":
             with connect(self.server.database) as connection:
                 body = runtime.render(connection, self.server.credentials, getattr(self.server, "supervisor", None))
-            self.respond(200, page("Settings", body))
+                shell = workspace.shell_context(connection, self.path)
+            self.respond(200, page("Settings", body, active="/settings", shell=shell))
             return
         with connect(self.server.database) as connection:
+            shell = workspace.shell_context(connection, self.path)
             rendered = workspace.render(connection, self.path) or reader_ui.render(connection, self.path)
         if rendered is not None:
             headers = None
@@ -264,18 +289,18 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 if enabled and job and job[0] in ("waiting", "running"):
                     headers = {"Refresh": "5"}
             route = urlsplit(self.path).path
-            active = ('/review' if route.startswith(('/proposals/', '/review')) else
+            active = ('/' if route == '/' else
+                      '/review' if route.startswith(('/proposals/', '/review')) else
                       '/library' if route.startswith(('/pages/', '/library', '/search')) else
-                      '/inbox' if route.startswith(('/items/', '/analyses/')) else
+                      '/inbox' if route.startswith(('/inbox', '/items/', '/analyses/')) else
                       '/sources' if route.startswith('/sources/') else
-                      '/' if route.startswith('/topics') else '')
-            self.respond(200, page(*rendered, active=active), headers)
+                      '/topics' if route.startswith('/topics') else '')
+            self.respond(200, page(*rendered, active=active, shell=shell), headers)
             return
         with connect(self.server.database) as connection:
             activity_page = activity.render(connection, self.path)
         if activity_page is not None:
-            self.respond(200, page(*activity_page, active="/backlog"))
-
+            self.respond(200, page(*activity_page, active="/backlog", shell=shell))
             return
         with connect(self.server.database) as connection:
             review_body = discovery.render(connection, self.path)
@@ -285,9 +310,9 @@ class CaptureHandler(BaseHTTPRequestHandler):
             if review_body is None:
                 review_body = review.render(connection, self.path)
         if review_body is not None:
-            self.respond(200, page("Sources", review_body, active="/sources"))
+            self.respond(200, page("Sources", review_body, active="/sources", shell=shell))
             return
-        self.respond(404, page("Not found", "<p>Page not found.</p>"))
+        self.respond(404, page("Not found", "<p>Page not found.</p>", shell=shell))
 
     def do_POST(self):
         if not self.authenticated():
@@ -678,9 +703,10 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         stale_conflict=True,
                         revision_override=submitted_client_revision,
                     )
+                    shell = workspace.shell_context(connection, self.path)
                 if rendered is not None:
-                    csp = _GUIDED_RECOVERY_CSP if "/assets/recovery-draft.js" in rendered[1] else _DEFAULT_CSP
-                    self.respond(409, page(*rendered, active="/inbox"), csp=csp)
+                    csp = _GUIDED_RECOVERY_CSP if "/assets/recovery-draft.js" in rendered[1] else None
+                    self.respond(409, page(*rendered, active="/inbox", shell=shell), csp=csp)
                     return
             if recover_review_post:
                 with connect(self.server.database) as connection:
@@ -692,9 +718,10 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         stale_conflict=True,
                         revision_override=submitted_client_revision,
                     )
+                    shell = workspace.shell_context(connection, self.path)
                 if rendered is not None:
-                    csp = _GUIDED_RECOVERY_CSP if "/assets/recovery-draft.js" in rendered[1] else _DEFAULT_CSP
-                    self.respond(409, page(*rendered, active="/inbox"), csp=csp)
+                    csp = _GUIDED_RECOVERY_CSP if "/assets/recovery-draft.js" in rendered[1] else None
+                    self.respond(409, page(*rendered, active="/inbox", shell=shell), csp=csp)
                     return
             self.respond(409, page("Draft out of date", f'<p role="alert">{html.escape(str(error))}</p><p><a href="/">Back to inbox</a></p>'))
             return
@@ -716,9 +743,10 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         error=str(error),
                         revision_override=submitted_client_revision,
                     )
+                    shell = workspace.shell_context(connection, self.path)
                 if rendered is not None:
-                    csp = _GUIDED_RECOVERY_CSP if "/assets/recovery-draft.js" in rendered[1] else _DEFAULT_CSP
-                    self.respond(400, page(*rendered, active="/inbox"), csp=csp)
+                    csp = _GUIDED_RECOVERY_CSP if "/assets/recovery-draft.js" in rendered[1] else None
+                    self.respond(400, page(*rendered, active="/inbox", shell=shell), csp=csp)
                     return
             if recover_review_post:
                 with connect(self.server.database) as connection:
@@ -729,9 +757,10 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         error=str(error),
                         revision_override=submitted_client_revision,
                     )
+                    shell = workspace.shell_context(connection, self.path)
                 if rendered is not None:
-                    csp = _GUIDED_RECOVERY_CSP if "/assets/recovery-draft.js" in rendered[1] else _DEFAULT_CSP
-                    self.respond(400, page(*rendered, active="/inbox"), csp=csp)
+                    csp = _GUIDED_RECOVERY_CSP if "/assets/recovery-draft.js" in rendered[1] else None
+                    self.respond(400, page(*rendered, active="/inbox", shell=shell), csp=csp)
                     return
             if recover_confirm_post:
                 with connect(self.server.database) as connection:
@@ -740,14 +769,16 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         int(recover_confirm_post[1]),
                         error=str(error),
                     )
+                    shell = workspace.shell_context(connection, self.path)
                 if rendered is not None:
-                    csp = _GUIDED_RECOVERY_CSP if "/assets/recovery-draft.js" in rendered[1] else _DEFAULT_CSP
-                    self.respond(400, page(*rendered, active="/inbox"), csp=csp)
+                    csp = _GUIDED_RECOVERY_CSP if "/assets/recovery-draft.js" in rendered[1] else None
+                    self.respond(400, page(*rendered, active="/inbox", shell=shell), csp=csp)
                     return
             if self.path == "/settings":
                 with connect(self.server.database) as connection:
                     body = runtime.render(connection, self.server.credentials, getattr(self.server, "supervisor", None))
-                self.respond(400, page("Settings", f'<p class="error" role="alert">{html.escape(str(error))}</p>' + body))
+                    shell = workspace.shell_context(connection, self.path)
+                self.respond(400, page("Settings", f'<p class="error" role="alert">{html.escape(str(error))}</p>' + body, active="/settings", shell=shell))
                 return
             self.respond(400, page("Invalid capture", f'<p>{html.escape(str(error))}</p><p><a href="/">Back to inbox</a></p>'))
             return

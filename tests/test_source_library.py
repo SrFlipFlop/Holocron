@@ -187,7 +187,11 @@ class SourceLibraryTest(unittest.TestCase):
         if analyze_first:
             self.assertIn('Explanation of full', self.request('/analyses/1')[1])
             self.assertIn('Status: accept', self.request('/proposals/1')[1])
-            self.assertEqual(reviewed_page, self.request('/pages/1')[1])
+            import re
+            self.assertEqual(
+                re.sub(r'name="csrf_token" value="[^"]+"', 'name="csrf_token" value="TOKEN"', reviewed_page),
+                re.sub(r'name="csrf_token" value="[^"]+"', 'name="csrf_token" value="TOKEN"', self.request('/pages/1')[1]),
+            )
         # Equal retained text AND scope continue to reuse the current observation.
         self.request('/items/1/refresh', data={})
         self.assertEqual(process_next(self.database, lambda _: changed, explain), 'proposed')

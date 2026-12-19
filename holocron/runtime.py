@@ -204,23 +204,6 @@ def render(connection, credentials, supervisor=None, *, error=None):
         for key, (label, _) in explanation_depth.PROFILES.items()
     )
     return (
-        "<style>"
-        ".rt-wrap{display:grid;gap:1.25rem;max-width:48rem}"
-        ".rt-card{background:var(--panel,#141922);border:1px solid var(--line,#273142);border-radius:.75rem;padding:1.1rem 1.25rem;color:var(--ink,#e8edf5)}"
-        ".rt-card h2,.rt-card h3{margin-top:0;color:var(--ink,#e8edf5)}"
-        ".rt-meta{display:grid;grid-template-columns:repeat(auto-fit,minmax(12rem,1fr));gap:.75rem;margin:.75rem 0}"
-        ".rt-stat{background:var(--bg,#0d1117);border:1px solid var(--line,#273142);border-radius:.5rem;padding:.65rem .8rem}"
-        ".rt-stat small{display:block;color:var(--muted,#9aa7b8);margin-bottom:.2rem}"
-        ".rt-stat strong{color:var(--ink,#e8edf5)}"
-        ".rt-badge-on{color:var(--accent,#5ea8ff)}.rt-badge-warn{color:var(--gold,#e0b45c)}"
-        ".rt-muted{color:var(--muted,#9aa7b8);font-size:.92rem}"
-        ".rt-alert{border:1px solid var(--gold,#e0b45c);background:var(--bg,#0d1117);color:var(--gold,#e0b45c);padding:.65rem .8rem;border-radius:.5rem}"
-        ".rt-err{color:var(--gold,#e0b45c);margin:.35rem 0 0}"
-        ".rt-form{display:grid;gap:.9rem}"
-        ".rt-field label{display:block;font-weight:600;margin-bottom:.25rem}"
-        ".rt-check{display:flex;align-items:flex-start;gap:.55rem;cursor:pointer}"
-        ".rt-check input[type=checkbox]{width:auto;margin:.25rem 0 0;flex:0 0 auto}"
-        "</style>"
         '<section class="rt-wrap">'
         '<div class="rt-card">'
         "<h2>Runtime status</h2>"

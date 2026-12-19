@@ -6,38 +6,7 @@ from pathlib import Path
 
 from . import recovery, social, source_links
 
-CSS = '''<style>
-.hr-recover{max-width:960px;margin:auto;min-width:0}
-.hr-recover *{box-sizing:border-box}
-.hr-recover-card{background:#f0eee6;color:#263733;padding:clamp(20px,3.5vw,40px);border-radius:6px;min-width:0}
-.hr-recover-card a{color:#29523d;overflow-wrap:anywhere}
-.hr-recover-card h1{font:400 clamp(26px,3vw,38px)/1.2 Georgia,serif;letter-spacing:-.6px;margin:14px 0}
-.hr-recover-card h2{margin-top:26px;font:400 22px/1.3 Georgia,serif;color:#1e2f2b}
-.hr-recover-card h3{font-size:16px;margin-top:18px;color:#1e2f2b}
-.hr-recover-card p,.hr-recover-card li{line-height:1.7}
-.hr-recover-kicker{font-size:11px;letter-spacing:1.6px;text-transform:uppercase;color:#55685d}
-.hr-recover-box{border:1px solid #b5beae;background:#e7e9df;padding:16px 18px;border-radius:4px;margin:16px 0}
-.hr-recover-boundary{border:1px solid #a89968;background:#efe9d5;padding:16px 18px;border-radius:4px;margin:18px 0}
-.hr-recover-error{border:2px solid #9d302b;background:#f8e2e0;color:#5a1614;padding:14px 16px;border-radius:4px;margin:16px 0;font-weight:500}
-.hr-recover-note{border-left:3px solid #9b8858;background:#ece8da;padding:14px 18px;margin:16px 0}
-.hr-recover-card blockquote{margin:12px 0;padding:14px 18px;border-left:3px solid #7d9276;background:#e3e7dc;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;color:#1f302c}
-.hr-recover-card label{display:block;color:#23342f;font-size:14px;font-weight:600;margin:16px 0 4px}
-.hr-recover-help{color:#4d5f56;font-size:13px;margin:0 0 8px}
-.hr-recover-card input[type=text],.hr-recover-card input[type=url],.hr-recover-card textarea,.hr-recover-card select{display:block;width:100%;max-width:100%;padding:10px 12px;border:1px solid #6b7f74;border-radius:4px;background:#faf9f5;color:#1a2925;margin:4px 0 10px;font:inherit}
-.hr-recover-card textarea{min-height:110px}
-.hr-recover-actions{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-top:20px}
-.hr-recover-actions button,.hr-recover-link-btn{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:10px 18px;border-radius:4px;font-weight:600;text-decoration:none;cursor:pointer;max-width:100%}
-.hr-recover-primary{background:#214b37;color:#f4f7f2;border:1px solid #1b3f2e}
-.hr-recover-secondary{background:#e2e6dc;color:#1f332d;border:1px solid #6f8278}
-.hr-recover-danger{background:#f3e3e1;color:#6b1f1c;border:1px solid #a95450}
-.hr-draft-status{padding:10px 14px;border-radius:4px;font-size:13px;margin:12px 0;line-height:1.5}
-.hr-draft-ok{background:#e1ece4;border:1px solid #799e84;color:#1d3b2b}
-.hr-draft-error{background:#f8e2e0;border:2px solid #9d302b;color:#5a1614;font-weight:600}
-.hr-recover-dl{display:grid;grid-template-columns:minmax(130px,200px) minmax(0,1fr);gap:8px 16px;margin:12px 0}
-.hr-recover-dl dt{font-weight:600;color:#3d5047}
-.hr-recover-dl dd{margin:0;overflow-wrap:anywhere}
-@media(max-width:700px){.hr-recover-card{padding:18px 16px}.hr-recover-dl{grid-template-columns:minmax(0,1fr)}.hr-recover-actions{flex-direction:column;align-items:stretch}.hr-recover-actions button,.hr-recover-link-btn{width:100%}}
-</style>'''
+CSS = ''
 
 
 def _esc(value):

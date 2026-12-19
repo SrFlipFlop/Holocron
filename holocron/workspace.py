@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from . import social, scheduling
 from .redaction import redact_text
 from .pagination import PAGE_SIZE, page_number, navigation
-from .workspace_queries import source_items, matching_source_ids, matching_page_ids
+from .workspace_queries import shell_summary, source_items, matching_source_ids, matching_page_ids
 
 
 def _esc(value):
@@ -20,29 +20,272 @@ def _stylesheet():
     return Path(__file__).with_name("workspace.css").read_text(encoding="utf-8")
 
 
-def page(title, body, active=''):
-    """Wrap server-rendered content in the private Holocron workspace."""
-    active = active or {'Knowledge map': '/', 'Source inbox': '/inbox', 'Knowledge library': '/library',
-                        'Work backlog': '/backlog', 'Processing & usage': '/backlog',
-                        'Settings': '/settings'}.get(title, '')
-    navigation = [('/', '◇', 'Map'), ('/inbox', '▤', 'Inbox'), ('/review', '⌕', 'Review'),
-                  ('/library', '▥', 'Library'), ('/sources', '⌁', 'Sources'),
-                  ('/backlog', '◷', 'Processing & usage'), ('/settings', '⚙', 'Settings')]
-    links = ''.join(f'<a href="{path}"{(" aria-current=\"page\"" if active == path else "")}>'
-                    f'<span aria-hidden="true">{icon}</span>{label}</a>' for path, icon, label in navigation)
+@lru_cache(maxsize=1)
+def shell_script():
+    return Path(__file__).with_name("workspace_shell.js").read_text(encoding="utf-8")
+
+
+_ICONS = {
+    'home': (
+        '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+        'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+        '<path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/></svg>'
+    ),
+    'library': (
+        '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+        'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+        '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>'
+        '<path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>'
+    ),
+    'sources': (
+        '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+        'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+        '<path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1.5"/></svg>'
+    ),
+    'engine': (
+        '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+        'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+        '<circle cx="12" cy="12" r="3"/>'
+        '<path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 '
+        '1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 '
+        '0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 '
+        '0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 '
+        '1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 '
+        '1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg>'
+    ),
+}
+
+
+def _holocron_mark(spinning=False):
+    cls = 'holo-mark spin' if spinning else 'holo-mark'
+    return (
+        f'<span class="{cls}" aria-hidden="true">'
+        '<svg width="24" height="24" viewBox="0 0 24 24" fill="none">'
+        '<g class="hm-outer"><polygon points="12,2 21,7 21,17 12,22 3,17 3,7" '
+        'stroke="#4cc9f0" stroke-width="1.5" fill="rgba(76,201,240,0.08)"/></g>'
+        '<polygon points="12,6.5 17,9.5 17,14.5 12,17.5 7,14.5 7,9.5" '
+        'stroke="#e6b84c" stroke-width="1.2" fill="rgba(230,184,76,0.08)"/>'
+        '<circle cx="12" cy="12" r="2" fill="#4cc9f0"/></svg></span>'
+    )
+
+
+def _empty_shell():
+    return {
+        'total_items': 0,
+        'blocked_count': 0,
+        'ready_count': 0,
+        'working_count': 0,
+        'waiting_count': 0,
+        'running_count': 0,
+        'sources_count': 0,
+        'topics': [],
+        'analysis_enabled': False,
+        'workload_cap': None,
+        'admitted_24h': 0,
+        'has_pause': False,
+        'status_filter': '',
+        'topic_filter': '',
+        'search_query': '',
+    }
+
+
+def shell_context(connection, path=''):
+    """Build bounded navigation, filter, and engine context for workspace.page."""
+    data = shell_summary(connection)
+    location = urlsplit(path) if path else urlsplit('/')
+    fields = parse_qs(location.query)
+    status_filter = fields.get('status', [''])[0].strip() if location.path == '/' else ''
+    if status_filter not in ('blocked', 'ready', 'working'):
+        status_filter = ''
+    topic_filter = fields.get('topic', [''])[0].strip() if location.path == '/' else ''
+    search_query = fields.get('q', [''])[0].strip() if location.path in ('/library', '/search') else ''
+    data.update(
+        status_filter=status_filter,
+        topic_filter=topic_filter,
+        search_query=search_query,
+    )
+    return data
+
+
+def _current_attr(is_active):
+    return ' aria-current="page"' if is_active else ''
+
+
+def page(title, body, active='', *, shell=None, include_script=True):
+    """Wrap server-rendered content in the responsive dark Holocron workspace shell."""
+    active = active or {
+        'Home': '/',
+        'Knowledge map': '/',
+        'Source inbox': '/inbox',
+        'Knowledge library': '/library',
+        'Sources': '/sources',
+        'Work backlog': '/backlog',
+        'Processing & usage': '/backlog',
+        'Review proposals': '/review',
+        'Settings': '/settings',
+    }.get(title, '')
+    ctx = {**_empty_shell(), **(shell or {})}
+    status_filter = ctx['status_filter']
+    topic_filter = ctx['topic_filter']
+    search_query = ctx['search_query']
     css = _stylesheet()
-    return (f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
-            '<meta name="viewport" content="width=device-width, initial-scale=1">'
-            f'<title>{_esc(title)} · Holocron</title><style>{css}</style></head><body>'
-            '<a class="skip-link" href="#content">Skip to content</a><div class="workspace">'
-            '<aside class="sidebar"><a class="brand" href="/"><span class="brand-mark" aria-hidden="true">◇</span>'
-            '<span>Holocron<small>A LIVING KNOWLEDGE ARCHIVE</small></span></a>'
-            f'<nav aria-label="Workspace">{links}</nav><p class="sidebar-note">Private knowledge.<br>Retained evidence.<br>Your review.</p></aside>'
-            '<div class="workspace-content"><header class="toolbar">'
-            f'<span>Workspace <span aria-hidden="true">/</span> <strong>{_esc(title)}</strong></span>'
-            '<form method="get" action="/library" role="search"><label class="visually-hidden" for="global-search">Search knowledge</label>'
-            '<input id="global-search" type="search" name="q" placeholder="Search knowledge…"></form></header>'
-            f'<main id="content">{body}</main></div></div></body></html>')
+
+    # Engine live state
+    is_live = bool(ctx['analysis_enabled'] and not ctx['has_pause'])
+    dot_cls = 'working' if is_live else 'paused'
+    engine_label = 'Engine running' if is_live else ('Engine paused · alert' if ctx['has_pause'] else 'Engine paused')
+    if is_live:
+        mob_status = f"{ctx['running_count']} working" if ctx['running_count'] else (
+            f"{ctx['waiting_count']} queued" if ctx['waiting_count'] else 'Live'
+        )
+    else:
+        mob_status = 'Alert' if ctx['has_pause'] else 'Paused'
+    if ctx['workload_cap']:
+        usage_line = f"{ctx['admitted_24h']}/{ctx['workload_cap']} today"
+    elif ctx['admitted_24h']:
+        usage_line = f"{ctx['admitted_24h']} today"
+    elif ctx['waiting_count']:
+        usage_line = f"{ctx['waiting_count']} queued"
+    else:
+        usage_line = 'Idle'
+
+    home_active = active == '/' and not status_filter and not topic_filter
+    lib_active = active == '/library'
+    src_active = active == '/sources'
+    eng_active = active == '/backlog'
+    blocked_count = ctx['blocked_count']
+    blocked_badge = (
+        f'<span class="pill blocked side-count">{blocked_count}</span>'
+        if blocked_count else '<span class="muted side-count">0</span>'
+    )
+    topics_html = ''.join(
+        f'<a class="side-btn{" active" if topic_filter == tname else ""}" '
+        f'href="{_esc("/?" + urlencode({"topic": tname}))}"{_current_attr(topic_filter == tname)} '
+        f'title="{_esc(tname)}">'
+        f'<span class="side-topic-name">{_esc(tname)}</span>'
+        f'<span class="muted">{tcount}</span></a>'
+        for tname, tcount in ctx['topics']
+    ) or '<p class="muted side-empty">No topics yet</p>'
+
+    sidebar = (
+        '<aside class="sidebar desktop-only" aria-label="Workspace">'
+        '<div class="brand-row">'
+        f'<a class="brand-link" href="/">{_holocron_mark(is_live and bool(ctx["running_count"] or ctx["waiting_count"]))}'
+        '<span class="brand-name side-label">Holocron</span></a>'
+        '<button class="collapse-btn" id="sidebar-toggle" type="button" '
+        'aria-expanded="true" aria-label="Minimize sidebar" title="Minimize sidebar ([)">«</button>'
+        '</div>'
+        '<nav class="side-nav" aria-label="Primary">'
+        f'<a class="side-btn{" active" if home_active else ""}" href="/"{_current_attr(home_active)} title="Home">'
+        f'<span class="side-btn-left">{_ICONS["home"]}<span class="side-label">Home</span></span>'
+        f'<span class="muted side-count">{ctx["total_items"]}</span></a>'
+        f'<a class="side-btn{" active" if lib_active else ""}" href="/library"{_current_attr(lib_active)} title="Library">'
+        f'<span class="side-btn-left">{_ICONS["library"]}<span class="side-label">Library</span></span>'
+        f'<span class="muted side-count">{ctx["ready_count"]}</span></a>'
+        f'<a class="side-btn{" active" if src_active else ""}" href="/sources"{_current_attr(src_active)} title="Sources">'
+        f'<span class="side-btn-left">{_ICONS["sources"]}<span class="side-label">Sources</span></span>'
+        f'<span class="muted side-count">{ctx["sources_count"]}</span></a>'
+        '<div class="side-group">Status</div>'
+        f'<a class="side-btn{" active" if status_filter == "blocked" else ""}" '
+        f'href="/?status=blocked"{_current_attr(status_filter == "blocked")} title="Needs 5s fix ({blocked_count})">'
+        '<span class="side-btn-left"><span class="dot blocked" aria-hidden="true"></span>'
+        f'<span class="side-label">Needs 5s fix</span></span>{blocked_badge}</a>'
+        f'<a class="side-btn{" active" if status_filter == "ready" else ""}" '
+        f'href="/?status=ready"{_current_attr(status_filter == "ready")} title="Ready ({ctx["ready_count"]})">'
+        '<span class="side-btn-left"><span class="dot ready" aria-hidden="true"></span>'
+        f'<span class="side-label">Ready</span></span><span class="muted side-count">{ctx["ready_count"]}</span></a>'
+        f'<a class="side-btn{" active" if status_filter == "working" else ""}" '
+        f'href="/?status=working"{_current_attr(status_filter == "working")} title="Working ({ctx["working_count"]})">'
+        '<span class="side-btn-left"><span class="dot working" aria-hidden="true"></span>'
+        f'<span class="side-label">Working</span></span><span class="muted side-count">{ctx["working_count"]}</span></a>'
+        '<div class="side-group">Topics</div>'
+        f'<div class="side-topics">{topics_html}</div>'
+        '</nav>'
+        f'<a class="engine-card{" active" if eng_active else ""}" href="/backlog"{_current_attr(eng_active)} '
+        f'title="Engine &amp; Settings ({_esc(usage_line)})">'
+        f'<span class="engine-rail-icon">{_ICONS["engine"]}<span class="dot {dot_cls}" aria-hidden="true"></span></span>'
+        f'<span class="engine-text"><span class="engine-title"><span class="dot {dot_cls}" aria-hidden="true"></span>'
+        f'{_esc(engine_label)}</span>'
+        f'<span class="muted engine-sub">{_esc(usage_line)} · Queue &amp; activity →</span></span></a>'
+        '</aside>'
+    )
+
+    mob_header = (
+        '<header class="mob-header mobile-only">'
+        f'<div class="mob-header-left">{_holocron_mark(is_live and bool(ctx["running_count"]))}'
+        f'<strong class="mob-header-title">{_esc(title)}</strong></div>'
+        f'<a class="btn sm mob-status-pill" href="/backlog">'
+        f'<span class="dot {dot_cls}" aria-hidden="true"></span><span>{_esc(mob_status)}</span></a>'
+        '</header>'
+    )
+
+    drop_header = (
+        '<header class="drop-header desktop-only">'
+        '<div class="drop-bar">'
+        '<span class="drop-plus" aria-hidden="true">+</span>'
+        '<form method="post" action="/capture">'
+        '<label class="visually-hidden" for="drop-url">Drop a URL or multiline batch</label>'
+        '<textarea id="drop-url" class="drop-input" name="url" rows="1" required '
+        'placeholder="Drop a URL (article, paper, LinkedIn, X) and hit Enter — Holocron handles the rest…"></textarea>'
+        '<button class="btn primary sm" type="submit">Send</button>'
+        '</form></div>'
+        '<div class="search-box">'
+        '<form method="get" action="/library" role="search">'
+        '<label class="visually-hidden" for="global-search">Search knowledge</label>'
+        f'<input id="global-search" type="search" name="q" value="{_esc(search_query)}" placeholder="Filter or search…">'
+        '</form></div>'
+        '</header>'
+    )
+
+    mob_nav = (
+        '<a class="mob-fab mobile-only" id="mob-capture-fab" href="/inbox#url" role="button" '
+        'aria-label="Capture URL or batch" aria-controls="capture-sheet" aria-expanded="false">+</a>'
+        '<nav class="mob-tabbar mobile-only" aria-label="Mobile navigation">'
+        f'<a class="{"active" if active == "/" else ""}" href="/"{_current_attr(active == "/")}>'
+        f'{_ICONS["home"]}<span>Home</span>'
+        f'{("<span class=\"mb-badge\" aria-hidden=\"true\"></span>" if blocked_count else "")}</a>'
+        f'<a class="{"active" if lib_active else ""}" href="/library"{_current_attr(lib_active)}>'
+        f'{_ICONS["library"]}<span>Library</span></a>'
+        f'<a class="{"active" if src_active else ""}" href="/sources"{_current_attr(src_active)}>'
+        f'{_ICONS["sources"]}<span>Sources</span></a>'
+        f'<a class="{"active" if eng_active else ""}" href="/backlog"{_current_attr(eng_active)}>'
+        f'{_ICONS["engine"]}<span>Engine</span></a>'
+        '</nav>'
+    )
+
+    capture_sheet = (
+        '<div class="overlay capture-sheet-overlay" id="capture-sheet" hidden '
+        'role="dialog" aria-modal="true" aria-labelledby="capture-sheet-title">'
+        '<div class="modal-card">'
+        '<div class="modal-head"><div>'
+        '<h3 id="capture-sheet-title">Send to Holocron</h3>'
+        '<div class="muted">Paste URL(s) or a batch — saved durably in your archive</div></div>'
+        '<button type="button" class="btn ghost sm" data-close-capture aria-label="Close capture sheet">✕</button>'
+        '</div>'
+        '<form method="post" action="/capture">'
+        '<label class="visually-hidden" for="mobile-capture-url">Public URL or multiline batch</label>'
+        '<textarea class="field-input sheet-textarea" id="mobile-capture-url" name="url" rows="4" required '
+        'placeholder="https://arxiv.org/html/…&#10;https://lnkd.in/p/…"></textarea>'
+        '<label class="visually-hidden" for="mobile-capture-note">Private note</label>'
+        '<input class="field-input" id="mobile-capture-note" name="note" type="text" maxlength="4096" '
+        'placeholder="Optional private note (never sent to AI)…">'
+        '<div class="modal-actions">'
+        '<button type="button" class="btn ghost" data-close-capture>Cancel</button>'
+        '<button type="submit" class="btn primary">Send</button>'
+        '</div></form></div></div>'
+    )
+
+    script_tag = '<script src="/assets/workspace-shell.js" defer></script>' if include_script else ''
+    return (
+        f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">'
+        f'<title>{_esc(title)} · Holocron</title><style>{css}</style></head><body>'
+        '<a class="skip-link" href="#content">Skip to content</a>'
+        f'<div class="app-layout" id="app-layout">{sidebar}'
+        f'<div class="main-area">{mob_header}{drop_header}'
+        f'<main id="content" class="content-pad">{body}</main></div></div>'
+        f'{mob_nav}{capture_sheet}{script_tag}</body></html>'
+    )
 
 
 def _capture(expanded=False):
@@ -301,18 +544,29 @@ def render(connection, path):
     fields = parse_qs(location.query)
     current_page = page_number(fields)
     query = fields.get('q', [''])[0].strip()
-    bounded = location.path in ('/inbox', '/library', '/search')
+    status_filter = fields.get('status', [''])[0].strip() if location.path == '/' else ''
+    if status_filter not in ('blocked', 'ready', 'working'):
+        status_filter = ''
+    topic_filter = fields.get('topic', [''])[0].strip() if location.path == '/' else ''
+    bounded = location.path in ('/', '/inbox', '/library', '/search')
     start = (current_page - 1) * PAGE_SIZE
     matching = matching_source_ids(connection, query, limit=PAGE_SIZE + 1, offset=start) if query and location.path in ('/library', '/search') else None
     library = location.path in ('/library', '/search')
     page_ids = matching_page_ids(connection, query, limit=PAGE_SIZE + 1, offset=start) if library and query else None
-    proposals = [] if bounded else _proposals(connection)
+    proposals = [] if bounded and location.path != '/' else _proposals(connection)
     pages = _pages(connection, page_ids=page_ids, limit=PAGE_SIZE + 1 if library else None,
                    offset=start if library and page_ids is None else 0) if location.path != '/inbox' else []
     has_more_pages = library and len(pages) > PAGE_SIZE
     if library:
         pages = pages[:PAGE_SIZE]
-    items = _items(connection, item_ids=matching, limit=PAGE_SIZE + 1 if bounded else None, offset=start if bounded and matching is None else 0)
+    items = _items(
+        connection,
+        item_ids=matching,
+        status_filter=status_filter or None,
+        topic_filter=topic_filter or None,
+        limit=PAGE_SIZE + 1 if bounded else None,
+        offset=start if bounded and matching is None else 0,
+    )
     has_more_sources = len(items) > PAGE_SIZE if bounded else False
     if bounded:
         items = items[:PAGE_SIZE]
@@ -338,7 +592,7 @@ def render(connection, path):
         return 'Knowledge library', ('<p class="eyebrow">SOURCES AND REVIEWED KNOWLEDGE</p><h1>Your library</h1>'
                                      '<p class="lead">Sources, retained explanations and reviewed knowledge, organized by topic.</p>'
                                      + search + results + pager)
-    if location.path == "/inbox":
+    if location.path in ("/", "/inbox"):
         pager = navigation(location.path, fields, current_page, has_more_sources)
     else:
         pager = ""
@@ -347,25 +601,70 @@ def render(connection, path):
         if item['job_id'] is not None:
             item['eligibility'] = scheduling.description(connection, item['job_id'], snapshot=snapshot,
                                                         job_row=item['job_row'], resolved=item['resolved'])
-    title = 'Knowledge map' if location.path == '/' else 'Source inbox'
-    heading = 'Your knowledge map' if location.path == '/' else 'Your reading queue'
     waiting = connection.execute("SELECT COUNT(*) FROM jobs WHERE status='waiting'").fetchone()[0]
-    body = (f'<p class="eyebrow">COLLECT → UNDERSTAND → CONNECT</p><h1>{heading}</h1>'
-            '<p class="lead">Capture what matters. Connect it through retained evidence and your review.</p>'
-            + _capture(expanded=location.path == '/inbox') + f'<p class="meta">{waiting} waiting {"job" if waiting == 1 else "jobs"} · '
-            '<a href="/backlog">View work backlog</a></p>')
-    if location.path == '/inbox':
-        body += _text_capture()
-        batch_param = fields.get('batch', [''])[0].strip()
-        if batch_param.isdigit():
-            body += _batch_report(connection, int(batch_param))
-        body += _recent_batches(connection)
+    if location.path == '/':
+        counts = shell_summary(connection)
+        heading = (
+            topic_filter if topic_filter else
+            {'blocked': 'Needs 5s fix', 'ready': 'Ready to read', 'working': 'Working in background'}.get(
+                status_filter, 'Your archive'
+            )
+        )
+        clear_links = ''
+        if topic_filter:
+            clear_links = (
+                f' <a class="btn ghost sm" href="/">Clear</a>'
+                f' <a class="btn ghost sm" href="{_esc(_topic_url(topic_filter))}">Topic index →</a>'
+            )
+        elif status_filter:
+            clear_links = ' <a class="btn ghost sm" href="/">Clear</a>'
+        mob_filters = (
+            '<div class="mob-filter-bar mobile-only" aria-label="Status filters">'
+            f'<a class="btn sm{" primary" if not status_filter and not topic_filter else ""}" href="/">All ({counts["total_items"]})</a>'
+            f'<a class="btn sm{" primary" if status_filter == "blocked" else ""}" href="/?status=blocked">5s fix ({counts["blocked_count"]})</a>'
+            f'<a class="btn sm{" primary" if status_filter == "ready" else ""}" href="/?status=ready">Ready ({counts["ready_count"]})</a>'
+            f'<a class="btn sm{" primary" if status_filter == "working" else ""}" href="/?status=working">Working ({counts["working_count"]})</a>'
+            '</div>'
+        )
+        body = (
+            mob_filters
+            + '<div class="section-bar">'
+            f'<div class="section-bar-left"><h1>{_esc(heading)}</h1>{clear_links}</div>'
+            f'<p class="meta">{waiting} waiting {"job" if waiting == 1 else "jobs"} · '
+            '<a href="/backlog">View work backlog</a> · <a href="/inbox">Inbox</a> · '
+            '<a href="/review">Review</a> · <a href="/settings">Settings</a></p>'
+            '</div>'
+        )
+        if not snapshot.policy['analysis_enabled']:
+            body += (
+                '<p class="warning"><strong>Background analysis is paused.</strong> '
+                'Links and notes are saved. Queued background work will resume when analysis is enabled. '
+                'An active analysis may finish. '
+                '<a href="/settings">Enable analysis in Settings</a>.</p>'
+            )
+        body += '<h2>Source items</h2>' + _source_list(items) + pager
+        if not status_filter and not topic_filter and (proposals or pages):
+            body += (
+                '<h2>Topics in your archive</h2>'
+                '<p class="meta">Membership comes from proposed topics and your corrections.</p>'
+                + _topic_cards(proposals, pages, overview=False)
+            )
+        return 'Home', body
+
+    body = (
+        '<p class="eyebrow">COLLECT → UNDERSTAND → CONNECT</p><h1>Your reading queue</h1>'
+        '<p class="lead">Capture what matters. Connect it through retained evidence and your review.</p>'
+        + _capture(expanded=True) + f'<p class="meta">{waiting} waiting {"job" if waiting == 1 else "jobs"} · '
+        '<a href="/backlog">View work backlog</a></p>'
+        + _text_capture()
+    )
+    batch_param = fields.get('batch', [''])[0].strip()
+    if batch_param.isdigit():
+        body += _batch_report(connection, int(batch_param))
+    body += _recent_batches(connection)
     if not snapshot.policy['analysis_enabled']:
         body += ('<p class="warning"><strong>Background analysis is paused.</strong> '
                  'Links and notes are saved. Queued background work will resume when analysis is enabled. '
                  'An active analysis may finish. '
                  '<a href="/settings">Enable analysis in Settings</a>.</p>')
-    if location.path == '/':
-        body += ('<h2>Topics in your archive</h2><p class="meta">Membership comes from proposed topics and your corrections.</p>'
-                 + _topic_cards(proposals, pages, overview=True))
-    return title, body + '<h2>Source items</h2>' + _source_list(items) + pager
+    return 'Source inbox', body + '<h2>Source items</h2>' + _source_list(items) + pager
