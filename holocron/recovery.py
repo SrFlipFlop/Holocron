@@ -1,7 +1,6 @@
 """Durable guided manual recovery drafts, failure explanations, review plans, and commit."""
 
 from datetime import datetime, timezone
-import hashlib
 import re
 import sqlite3
 import uuid
@@ -13,12 +12,12 @@ from .db import connect
 from .redaction import redact_text
 from .urls import canonical_url
 
-VALID_COVERAGES = ("full", "excerpt", "abstract-only")
+VALID_COVERAGES = source_versions.VALID_COVERAGES
 MAX_URL_LENGTH = 2048
-MAX_TITLE_LENGTH = 300
-MAX_ATTRIBUTION_LENGTH = 200
-MAX_SOURCE_TEXT_LENGTH = 40_000
-MIN_SOURCE_TEXT_LENGTH = 20
+MAX_TITLE_LENGTH = source_versions.MAX_TITLE_LENGTH
+MAX_ATTRIBUTION_LENGTH = source_versions.MAX_ATTRIBUTION_LENGTH
+MAX_SOURCE_TEXT_LENGTH = source_versions.MAX_SOURCE_TEXT_LENGTH
+MIN_SOURCE_TEXT_LENGTH = source_versions.MIN_SOURCE_TEXT_LENGTH
 MAX_NOTE_LENGTH = 4096
 MAX_TOKEN_LENGTH = 128
 
@@ -171,20 +170,6 @@ def _plain_failure_summary(
         return f"{host_label} couldn't be reached right now, so retry later or paste the link or text."
 
     return f"Holocron couldn't automatically read this page from {host_label}, so paste the direct link or text below."
-
-
-def _normalize_text(source_text):
-    if not isinstance(source_text, str):
-        raise ValueError("Enter source text to retain and analyze.")
-    passages = [
-        part.strip()
-        for part in source_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-        if part.strip()
-    ]
-    normalized = "\n".join(passages)
-    if len(passages) > 80:
-        passages = passages[:79] + ["\n".join(passages[79:])]
-    return normalized, passages
 
 
 def _latest_attempt(connection, item_id):
@@ -840,69 +825,6 @@ def discard_draft(database, item_id):
         return _deactivate_draft_in_tx(connection, item_id, now=now)
 
 
-def _evaluate_version_reuse(connection, target_item_id, *, fingerprint, coverage, explicit_title, explicit_attribution, passages):
-    """Apply existing version/coverage reuse rules while preserving source history and explicit edits."""
-    latest = None
-    if target_item_id is not None:
-        latest = connection.execute(
-            "SELECT id, content_fingerprint, coverage, provenance, title, publisher "
-            "FROM source_versions WHERE item_id = ? ORDER BY id DESC LIMIT 1",
-            (target_item_id,),
-        ).fetchone()
-
-    prior_title = ""
-    if latest:
-        prior_title = latest[4] or ""
-    elif target_item_id is not None:
-        row = connection.execute(
-            "SELECT title FROM discoveries WHERE item_id = ? ORDER BY id LIMIT 1",
-            (target_item_id,),
-        ).fetchone()
-        prior_title = row[0] if row else ""
-
-    resolved_title = explicit_title or prior_title or passages[0][:120]
-    default_publisher = (
-        f"Owner-supplied ({explicit_attribution})"
-        if explicit_attribution
-        else "Owner-supplied text (publisher not verified)"
-    )
-
-    reused_version_id = None
-    resolved_publisher = default_publisher
-    if latest and (latest[1], latest[2]) == (fingerprint, coverage):
-        latest_id, _fp, _cov, latest_prov, latest_title, latest_pub = latest
-        title_compatible = (not explicit_title) or (explicit_title == latest_title)
-        if latest_prov == "fetched":
-            pub_compatible = (
-                (not explicit_attribution)
-                or (explicit_attribution == latest_pub)
-                or (f"Owner-supplied ({explicit_attribution})" == latest_pub)
-            )
-        else:
-            pub_compatible = (
-                (not explicit_attribution)
-                or (f"Owner-supplied ({explicit_attribution})" == latest_pub)
-            )
-        if title_compatible and pub_compatible:
-            reused_version_id = latest_id
-            resolved_title = latest_title
-            resolved_publisher = latest_pub
-
-    reused_analysis = False
-    if reused_version_id is not None:
-        reused_analysis = connection.execute(
-            "SELECT 1 FROM analyses a JOIN proposals p ON p.analysis_id = a.id WHERE a.version_id = ?",
-            (reused_version_id,),
-        ).fetchone() is not None
-
-    return {
-        "reused_version_id": reused_version_id,
-        "reused_analysis": reused_analysis,
-        "resolved_title": resolved_title,
-        "resolved_publisher": resolved_publisher,
-    }
-
-
 def plan_recovery(
     connection,
     origin_item_id,
@@ -931,13 +853,20 @@ def plan_recovery(
         raise ValueError("Source item not found.")
 
     raw_url = target_url.strip()
-    normalized_text, passages = _normalize_text(source_text)
+    normalized_text, passages = source_versions.normalize_source_text(source_text)
     has_text = bool(normalized_text)
+    prepared = None
+    fingerprint = None
     if has_text:
-        if len(normalized_text) < MIN_SOURCE_TEXT_LENGTH:
-            raise ValueError("Pasted source text must contain at least 20 non-whitespace characters.")
-        if len(normalized_text) > MAX_SOURCE_TEXT_LENGTH:
-            raise ValueError("Pasted source text must be 40,000 characters or fewer.")
+        prepared = source_versions.prepare_supplied_text(
+            source_text,
+            coverage=coverage,
+            title=title,
+            attribution=attribution,
+        )
+        normalized_text = prepared.normalized_text
+        passages = list(prepared.passages)
+        fingerprint = prepared.fingerprint
 
     target_identity = canonical_url(raw_url) if raw_url else None
     same_source = (target_identity is None) or (target_identity == origin[1])
@@ -1016,18 +945,19 @@ def plan_recovery(
         ).fetchone() is not None
 
     version_plan = None
-    fingerprint = None
-    if has_text:
-        fingerprint = hashlib.sha256(normalized_text.encode()).hexdigest()
-        version_plan = _evaluate_version_reuse(
+    if prepared is not None:
+        retention_plan = source_versions.plan_supplied_text_retention(
             connection,
             resolved_target_id,
-            fingerprint=fingerprint,
-            coverage=coverage,
-            explicit_title=title.strip(),
-            explicit_attribution=attribution.strip(),
-            passages=passages,
+            prepared,
+            reuse_policy="compatible_fetched",
         )
+        version_plan = {
+            "reused_version_id": retention_plan.reused_version_id,
+            "reused_analysis": retention_plan.reused_analysis,
+            "resolved_title": retention_plan.resolved_title,
+            "resolved_publisher": retention_plan.resolved_publisher,
+        }
 
     return {
         "mode": mode,
@@ -1302,85 +1232,24 @@ def commit_recovery(
                 )
         else:
             # Re-evaluate reuse inside the locked write transaction for the resolved target_item_id.
-            vplan = _evaluate_version_reuse(
-                connection,
-                target_item_id,
-                fingerprint=plan["fingerprint"],
+            prepared = source_versions.prepare_supplied_text(
+                source_text,
                 coverage=plan["coverage"],
-                explicit_title=plan["title_input"].strip(),
-                explicit_attribution=plan["attribution_input"].strip(),
-                passages=plan["passages"],
+                title=plan["title_input"],
+                attribution=plan["attribution_input"],
             )
             connection.execute(
                 "INSERT INTO captures (item_id, original_url, note, provenance, captured_at) "
                 "VALUES (?, ?, ?, 'owner-supplied source text', ?)",
                 (target_item_id, capture_url, note, now),
             )
-            if vplan["reused_version_id"] is not None:
-                version_id = vplan["reused_version_id"]
-            else:
-                latest_row = connection.execute(
-                    "SELECT id FROM source_versions WHERE item_id = ? ORDER BY id DESC LIMIT 1",
-                    (target_item_id,),
-                ).fetchone()
-                version_id = source_versions.append_version(
-                    connection,
-                    target_item_id,
-                    previous_version_id=latest_row[0] if latest_row else None,
-                    content_fingerprint=plan["fingerprint"],
-                    title=vplan["resolved_title"],
-                    publisher=vplan["resolved_publisher"],
-                    published_at=None,
-                    observed_at=now,
-                    extraction_version="owner-supplied-v1",
-                    coverage=plan["coverage"],
-                    provenance="owner-supplied",
-                    passages=plan["passages"],
-                )
-            completed = connection.execute(
-                "SELECT 1 FROM analyses a JOIN proposals p ON p.analysis_id = a.id WHERE a.version_id = ?",
-                (version_id,),
-            ).fetchone()
-            existing_job = connection.execute(
-                "SELECT id FROM jobs WHERE item_id = ?",
-                (target_item_id,),
-            ).fetchone()
-            if existing_job:
-                connection.execute("DELETE FROM automatic_failures WHERE job_id = ?", (existing_job[0],))
-            if completed:
-                if existing_job:
-                    connection.execute(
-                        "UPDATE jobs SET status = 'proposed', last_error = NULL, retry_at = NULL, "
-                        "refresh_requested = 0, lease_until = NULL, claim_token = NULL, "
-                        "blocked_host = NULL, blocked_host_reason = NULL, blocked_host_approvable = 0 WHERE item_id = ?",
-                        (target_item_id,),
-                    )
-                else:
-                    connection.execute(
-                        "INSERT INTO jobs (item_id, status, created_at, acquisition_scope) VALUES (?, 'proposed', ?, 'personal')",
-                        (target_item_id, now),
-                    )
-                connection.execute(
-                    "UPDATE source_items SET status = 'proposed' WHERE id = ?",
-                    (target_item_id,),
-                )
-            else:
-                if existing_job:
-                    connection.execute(
-                        "UPDATE jobs SET status = 'waiting', last_error = NULL, retry_at = NULL, "
-                        "refresh_requested = 0, lease_until = NULL, claim_token = NULL, "
-                        "blocked_host = NULL, blocked_host_reason = NULL, blocked_host_approvable = 0 WHERE item_id = ?",
-                        (target_item_id,),
-                    )
-                else:
-                    connection.execute(
-                        "INSERT INTO jobs (item_id, status, created_at, acquisition_scope) VALUES (?, 'waiting', ?, 'personal')",
-                        (target_item_id, now),
-                    )
-                connection.execute(
-                    "UPDATE source_items SET status = 'waiting_for_inference' WHERE id = ?",
-                    (target_item_id,),
-                )
+            source_versions.retain_supplied_text(
+                connection,
+                target_item_id,
+                prepared,
+                observed_at=now,
+                reuse_policy="compatible_fetched",
+            )
             if plan["mode"] == "same_source_text":
                 connection.execute(
                     "UPDATE social_post_contexts SET resolution_state = 'standalone_post', candidates_json = '[]' "

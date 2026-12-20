@@ -1487,5 +1487,265 @@ function waitFor(pred, timeoutMs = 4000) {
         self.assertIn("Saved draft that must survive simulated storage failure", intact_guide)
 
 
+class GuidedRecoveryRetentionCharacterizationTest(unittest.TestCase):
+    """Isolated SQLite characterization tests for guided recovery retention policy (#46)."""
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        from holocron import db
+        self._tmp = tempfile.TemporaryDirectory()
+        self.database = Path(self._tmp.name) / "holocron.sqlite3"
+        db.initialize(self.database)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _seed_item_with_version(
+        self,
+        *,
+        url="https://publisher.example/article",
+        text="Fetched article body text for guided recovery reuse checks.",
+        title="Fetched Title",
+        publisher="Example Press",
+        coverage="full",
+        provenance="fetched",
+        with_completed_analysis=False,
+        failure_count=0,
+    ):
+        import hashlib
+        from datetime import datetime, timezone
+        from holocron import db, source_versions
+
+        now = datetime.now(timezone.utc).isoformat()
+        passages = [p.strip() for p in text.split("\n") if p.strip()]
+        fp = hashlib.sha256("\n".join(passages).encode()).hexdigest()
+        with db.connect(self.database) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            item_id = conn.execute(
+                "INSERT INTO source_items (canonical_url, original_url, status, created_at) VALUES (?, ?, 'needs_owner_action', ?)",
+                (url, url, now),
+            ).lastrowid
+            job_id = conn.execute(
+                "INSERT INTO jobs (item_id, status, created_at, acquisition_scope, last_error, retry_at) "
+                "VALUES (?, 'needs_owner_action', ?, 'personal', 'blocked error', '2099-01-01T00:00:00+00:00')",
+                (item_id, now),
+            ).lastrowid
+            version_id = source_versions.append_version(
+                conn,
+                item_id,
+                previous_version_id=None,
+                content_fingerprint=fp,
+                title=title,
+                publisher=publisher,
+                published_at=None,
+                observed_at=now,
+                extraction_version="fetched-v1" if provenance == "fetched" else "owner-supplied-v1",
+                coverage=coverage,
+                provenance=provenance,
+                passages=passages,
+            )
+            if with_completed_analysis:
+                analysis_id = conn.execute(
+                    "INSERT INTO analyses (version_id, brief_summary, detailed_summary, model, prompt_version, created_at) "
+                    "VALUES (?, 'Brief', 'Detailed', 'fixture-model', 'v1', ?)",
+                    (version_id, now),
+                ).lastrowid
+                conn.execute(
+                    "INSERT INTO proposals (analysis_id, topic, body, claims, findings, status) "
+                    "VALUES (?, 'Topic', 'Contribution', '[]', '[]', 'pending')",
+                    (analysis_id,),
+                )
+            if failure_count:
+                conn.execute(
+                    "INSERT INTO automatic_failures (job_id, failures) VALUES (?, ?)",
+                    (job_id, failure_count),
+                )
+        return item_id, version_id, job_id
+
+    def _versions(self, item_id):
+        from holocron import db
+        with db.connect(self.database) as conn:
+            return conn.execute(
+                "SELECT id, fingerprint, content_fingerprint, title, publisher, coverage, provenance "
+                "FROM source_versions WHERE item_id = ? ORDER BY id",
+                (item_id,),
+            ).fetchall()
+
+    def test_compatible_fetched_preview_is_write_free_and_reuses_fetched_version(self):
+        from holocron import db, recovery
+        text = "Fetched article body text for guided recovery reuse checks."
+        item_id, fetched_vid, job_id = self._seed_item_with_version(
+            text=text,
+            title="Fetched Title",
+            publisher="Example Press",
+            coverage="full",
+            provenance="fetched",
+            with_completed_analysis=True,
+            failure_count=2,
+        )
+
+        # Preview with omitted attribution must be write-free and plan reuse of fetched version.
+        with db.connect(self.database) as conn:
+            plan = recovery.plan_recovery(conn, item_id, source_text=text, coverage="full")
+            self.assertEqual(plan["version_plan"]["reused_version_id"], fetched_vid)
+            self.assertTrue(plan["version_plan"]["reused_analysis"])
+            self.assertEqual(plan["version_plan"]["resolved_title"], "Fetched Title")
+            self.assertEqual(plan["version_plan"]["resolved_publisher"], "Example Press")
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM captures").fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM source_versions").fetchone()[0], 1)
+
+        # Commit reuses fetched version preserving provenance, marks proposed, clears failures.
+        result_id = recovery.commit_recovery(
+            self.database,
+            item_id,
+            source_text=text,
+            coverage="full",
+            note="PRIVATE-RECOVERY-NOTE",
+            confirm_token="tok-reuse-fetched",
+        )
+        self.assertEqual(result_id, item_id)
+        versions = self._versions(item_id)
+        self.assertEqual(len(versions), 1)
+        self.assertEqual(versions[0][0], fetched_vid)
+        self.assertEqual(versions[0][3], "Fetched Title")
+        self.assertEqual(versions[0][4], "Example Press")
+        self.assertEqual(versions[0][6], "fetched")
+
+        with db.connect(self.database) as conn:
+            item_status = conn.execute("SELECT status FROM source_items WHERE id = ?", (item_id,)).fetchone()[0]
+            job = conn.execute("SELECT status, last_error, retry_at FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            failures = conn.execute("SELECT failures FROM automatic_failures WHERE job_id = ?", (job_id,)).fetchone()
+            passages = [r[0] for r in conn.execute("SELECT text FROM passages WHERE version_id = ?", (fetched_vid,))]
+            notes = [r[0] for r in conn.execute("SELECT note FROM captures WHERE item_id = ?", (item_id,))]
+        self.assertEqual(item_status, "proposed")
+        self.assertEqual(job, ("proposed", None, None))
+        self.assertIsNone(failures)
+        self.assertEqual(notes, ["PRIVATE-RECOVERY-NOTE"])
+        for p in passages:
+            self.assertNotIn("PRIVATE-RECOVERY-NOTE", p)
+
+        # Matching explicit fetched publisher also reuses fetched version.
+        with db.connect(self.database) as conn:
+            plan_match = recovery.plan_recovery(
+                conn, item_id, source_text=text, coverage="full", attribution="Example Press"
+            )
+            self.assertEqual(plan_match["version_plan"]["reused_version_id"], fetched_vid)
+
+        # Incompatible explicit attribution appends a new owner-supplied version.
+        recovery.commit_recovery(
+            self.database,
+            item_id,
+            source_text=text,
+            coverage="full",
+            attribution="Different Attribution",
+            confirm_token="tok-diff-attr",
+        )
+        versions = self._versions(item_id)
+        self.assertEqual(len(versions), 2)
+        self.assertEqual(versions[1][4], "Owner-supplied (Different Attribution)")
+        self.assertEqual(versions[1][6], "owner-supplied")
+
+    def test_compatible_policy_reuses_owner_supplied_when_attribution_omitted_and_handles_changes(self):
+        from holocron import db, recovery
+        text = "Owner supplied text retained with Alice attribution."
+        item_id, orig_vid, _ = self._seed_item_with_version(
+            text=text,
+            title="Alice Title",
+            publisher="Owner-supplied (Alice)",
+            coverage="full",
+            provenance="owner-supplied",
+        )
+
+        # Unlike direct paste, guided recovery reuses compatible owner-supplied version when attribution omitted.
+        with db.connect(self.database) as conn:
+            plan = recovery.plan_recovery(conn, item_id, source_text=text, coverage="full")
+            self.assertEqual(plan["version_plan"]["reused_version_id"], orig_vid)
+            self.assertEqual(plan["version_plan"]["resolved_publisher"], "Owner-supplied (Alice)")
+
+        # Explicit title change appends a new version and queues waiting work.
+        recovery.commit_recovery(
+            self.database,
+            item_id,
+            source_text=text,
+            coverage="full",
+            title="New Explicit Title",
+            confirm_token="tok-new-title",
+        )
+        # Changing coverage appends a new version.
+        recovery.commit_recovery(
+            self.database,
+            item_id,
+            source_text=text,
+            coverage="excerpt",
+            title="New Explicit Title",
+            confirm_token="tok-new-cov",
+        )
+        # Returning to earlier text A -> B -> A appends a new historical version with new revision fingerprint.
+        text_b = "Intermediate replacement text for revision history test."
+        recovery.commit_recovery(
+            self.database,
+            item_id,
+            source_text=text_b,
+            coverage="full",
+            title="Version B",
+            confirm_token="tok-b",
+        )
+        recovery.commit_recovery(
+            self.database,
+            item_id,
+            source_text=text,
+            coverage="full",
+            title="Alice Title",
+            attribution="Alice",
+            confirm_token="tok-a-again",
+        )
+        versions = self._versions(item_id)
+        self.assertEqual(len(versions), 5)
+        self.assertEqual(versions[0][2], versions[4][2])
+        self.assertNotEqual(versions[0][1], versions[4][1])
+
+        # Replay of earlier confirmation token returns original item without creating new version.
+        replayed = recovery.commit_recovery(
+            self.database, item_id, confirm_token="tok-b"
+        )
+        self.assertEqual(replayed, item_id)
+        self.assertEqual(len(self._versions(item_id)), 5)
+
+    def test_active_lease_on_target_rejects_commit_and_rolls_back(self):
+        from holocron import db, recovery
+        origin_id, _, _ = self._seed_item_with_version(
+            url="https://x.example/origin",
+            text="Origin placeholder text before linking.",
+            provenance="owner-supplied",
+        )
+        target_id, target_vid, _ = self._seed_item_with_version(
+            url="https://publisher.example/target",
+            text="Target text locked by active worker lease.",
+            provenance="fetched",
+        )
+        recovery.save_draft(
+            self.database,
+            origin_id,
+            target_url="https://publisher.example/target",
+            source_text="Supplied text targeting a leased source item.",
+            coverage="full",
+            note="Must stay in draft",
+        )
+        with db.connect(self.database) as conn:
+            conn.execute(
+                "UPDATE jobs SET status = 'running', lease_until = '2099-01-01T00:00:00+00:00', claim_token = 'tok' "
+                "WHERE item_id = ?",
+                (target_id,),
+            )
+        with self.assertRaisesRegex(ValueError, "Target source is currently processing"):
+            recovery.commit_recovery(self.database, origin_id)
+        self.assertEqual(len(self._versions(target_id)), 1)
+        self.assertEqual(self._versions(target_id)[0][0], target_vid)
+        with db.connect(self.database) as conn:
+            self.assertIsNotNone(recovery.get_draft(conn, origin_id))
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM source_associations").fetchone()[0], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

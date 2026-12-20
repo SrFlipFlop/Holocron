@@ -279,31 +279,14 @@ def supply_source_text(
     url="",
     note="",
 ):
-    if coverage not in ("full", "excerpt", "abstract-only"):
-        raise ValueError("Choose coverage: full, excerpt, or abstract-only.")
-    if len(note) > 4096:
-        raise ValueError("Note must be 4096 characters or fewer.")
-    if len(title) > 300:
-        raise ValueError("Title must be 300 characters or fewer.")
-    if len(attribution) > 200:
-        raise ValueError("Attribution must be 200 characters or fewer.")
-    if not isinstance(source_text, str):
-        raise ValueError("Enter source text to retain and analyze.")
-    passages = [part.strip() for part in source_text.replace("\r\n", "\n").replace("\r", "\n").split("\n") if part.strip()]
-    normalized = "\n".join(passages)
-    if len(normalized) < 20:
-        raise ValueError("Pasted source text must contain at least 20 non-whitespace characters.")
-    if len(normalized) > 40_000:
-        raise ValueError("Pasted source text must be 40,000 characters or fewer.")
-    if len(passages) > 80:
-        passages = passages[:79] + ["\n".join(passages[79:])]
-    fingerprint = hashlib.sha256(normalized.encode()).hexdigest()
-    attribution_clean = attribution.strip()
-    publisher = (
-        f"Owner-supplied ({attribution_clean})"
-        if attribution_clean
-        else "Owner-supplied text (publisher not verified)"
+    prepared = source_versions.prepare_supplied_text(
+        source_text,
+        coverage=coverage,
+        title=title,
+        attribution=attribution,
     )
+    if not isinstance(note, str) or len(note) > 4096:
+        raise ValueError("Note must be 4096 characters or fewer.")
     now = datetime.now(timezone.utc).isoformat()
     url_clean = url.strip()
     if url_clean:
@@ -352,62 +335,18 @@ def supply_source_text(
             ).lastrowid
             capture_url = ""
 
-        resolved_title = title.strip()
-        if not resolved_title:
-            prior_title = connection.execute(
-                "SELECT COALESCE((SELECT title FROM source_versions WHERE item_id=? ORDER BY id DESC LIMIT 1), "
-                "(SELECT title FROM discoveries WHERE item_id=? ORDER BY id LIMIT 1), '')",
-                (item_id, item_id),
-            ).fetchone()[0]
-            resolved_title = prior_title or passages[0][:120]
-
         connection.execute(
             "INSERT INTO captures (item_id, original_url, note, provenance, captured_at) "
             "VALUES (?, ?, ?, 'owner-supplied source text', ?)",
             (item_id, capture_url, note, now),
         )
-        version_id = source_versions.retain_or_reuse_version(
-            connection, item_id, content_fingerprint=fingerprint,
-            title=resolved_title, publisher=publisher, published_at=None,
-            observed_at=now, extraction_version="owner-supplied-v1", coverage=coverage,
-            provenance="owner-supplied", passages=passages, match_metadata=True,
+        source_versions.retain_supplied_text(
+            connection,
+            item_id,
+            prepared,
+            observed_at=now,
+            reuse_policy="strict",
         )
-
-        completed = connection.execute(
-            "SELECT 1 FROM analyses a JOIN proposals p ON p.analysis_id = a.id WHERE a.version_id = ?",
-            (version_id,),
-        ).fetchone()
-        existing_job = connection.execute("SELECT id FROM jobs WHERE item_id = ?", (item_id,)).fetchone()
-        if existing_job:
-            connection.execute("DELETE FROM automatic_failures WHERE job_id = ?", (existing_job[0],))
-        if completed:
-            if existing_job:
-                connection.execute(
-                    "UPDATE jobs SET status = 'proposed', last_error = NULL, retry_at = NULL, "
-                    "refresh_requested = 0, lease_until = NULL, claim_token = NULL, "
-                    "blocked_host = NULL, blocked_host_reason = NULL, blocked_host_approvable = 0 WHERE item_id = ?",
-                    (item_id,),
-                )
-            else:
-                connection.execute(
-                    "INSERT INTO jobs (item_id, status, created_at, acquisition_scope) VALUES (?, 'proposed', ?, 'personal')",
-                    (item_id, now),
-                )
-            connection.execute("UPDATE source_items SET status = 'proposed' WHERE id = ?", (item_id,))
-        else:
-            if existing_job:
-                connection.execute(
-                    "UPDATE jobs SET status = 'waiting', last_error = NULL, retry_at = NULL, "
-                    "refresh_requested = 0, lease_until = NULL, claim_token = NULL, "
-                    "blocked_host = NULL, blocked_host_reason = NULL, blocked_host_approvable = 0 WHERE item_id = ?",
-                    (item_id,),
-                )
-            else:
-                connection.execute(
-                    "INSERT INTO jobs (item_id, status, created_at, acquisition_scope) VALUES (?, 'waiting', ?, 'personal')",
-                    (item_id, now),
-                )
-            connection.execute("UPDATE source_items SET status = 'waiting_for_inference' WHERE id = ?", (item_id,))
         connection.execute(
             "UPDATE social_post_contexts SET resolution_state = 'standalone_post', candidates_json = '[]' "
             "WHERE item_id = ? AND resolution_state = 'needs_selection'",

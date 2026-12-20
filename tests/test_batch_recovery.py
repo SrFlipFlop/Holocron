@@ -1025,5 +1025,339 @@ class BatchCaptureAndRecoveryTest(unittest.TestCase):
         self.assertEqual(process_next(self.database, analyzer=analyze), "idle")
 
 
+class DirectPasteRetentionCharacterizationTest(unittest.TestCase):
+    """Isolated SQLite characterization tests for direct paste retention policy (#46)."""
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        from holocron import db
+        self._tmp = tempfile.TemporaryDirectory()
+        self.database = Path(self._tmp.name) / "holocron.sqlite3"
+        db.initialize(self.database)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _seed_item_with_version(
+        self,
+        *,
+        url="https://publisher.example/article",
+        text="Original fetched source text paragraph one.\nSecond paragraph for verification.",
+        title="Original Article Title",
+        publisher="Example Publisher",
+        coverage="full",
+        provenance="fetched",
+        with_completed_analysis=False,
+        failure_count=0,
+    ):
+        import hashlib
+        from datetime import datetime, timezone
+        from holocron import db, source_versions
+
+        now = datetime.now(timezone.utc).isoformat()
+        passages = [p.strip() for p in text.split("\n") if p.strip()]
+        normalized = "\n".join(passages)
+        fp = hashlib.sha256(normalized.encode()).hexdigest()
+        with db.connect(self.database) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            item_id = conn.execute(
+                "INSERT INTO source_items (canonical_url, original_url, status, created_at) VALUES (?, ?, 'waiting_for_inference', ?)",
+                (url, url, now),
+            ).lastrowid
+            job_id = conn.execute(
+                "INSERT INTO jobs (item_id, status, created_at, acquisition_scope, last_error, retry_at) "
+                "VALUES (?, 'needs_owner_action', ?, 'personal', 'old error', '2099-01-01T00:00:00+00:00')",
+                (item_id, now),
+            ).lastrowid
+            version_id = source_versions.append_version(
+                conn,
+                item_id,
+                previous_version_id=None,
+                content_fingerprint=fp,
+                title=title,
+                publisher=publisher,
+                published_at=None,
+                observed_at=now,
+                extraction_version="fetched-v1" if provenance == "fetched" else "owner-supplied-v1",
+                coverage=coverage,
+                provenance=provenance,
+                passages=passages,
+            )
+            if with_completed_analysis:
+                analysis_id = conn.execute(
+                    "INSERT INTO analyses (version_id, brief_summary, detailed_summary, model, prompt_version, created_at) "
+                    "VALUES (?, 'Brief', 'Detailed', 'fixture-model', 'v1', ?)",
+                    (version_id, now),
+                ).lastrowid
+                conn.execute(
+                    "INSERT INTO proposals (analysis_id, topic, body, claims, findings, status) "
+                    "VALUES (?, 'Topic', 'Contribution', '[]', '[]', 'pending')",
+                    (analysis_id,),
+                )
+            if failure_count:
+                conn.execute(
+                    "INSERT INTO automatic_failures (job_id, failures) VALUES (?, ?)",
+                    (job_id, failure_count),
+                )
+        return item_id, version_id, job_id
+
+    def _versions(self, item_id):
+        from holocron import db
+        with db.connect(self.database) as conn:
+            return conn.execute(
+                "SELECT id, fingerprint, content_fingerprint, title, publisher, coverage, provenance, extraction_version "
+                "FROM source_versions WHERE item_id = ? ORDER BY id",
+                (item_id,),
+            ).fetchall()
+
+    def _job_and_item(self, item_id):
+        from holocron import db
+        with db.connect(self.database) as conn:
+            item_status = conn.execute("SELECT status FROM source_items WHERE id = ?", (item_id,)).fetchone()[0]
+            job = conn.execute(
+                "SELECT id, status, last_error, retry_at, refresh_requested, lease_until, claim_token, "
+                "blocked_host, blocked_host_reason, blocked_host_approvable FROM jobs WHERE item_id = ?",
+                (item_id,),
+            ).fetchone()
+            failures = conn.execute("SELECT failures FROM automatic_failures WHERE job_id = ?", (job[0],)).fetchone() if job else None
+        return item_status, job, failures
+
+    def test_strict_policy_never_reuses_fetched_version_even_with_matching_metadata(self):
+        from holocron import capture
+        text = "Identical source body text for strict provenance comparison."
+        item_id, fetched_vid, _ = self._seed_item_with_version(
+            text=text,
+            title="Same Title",
+            publisher="Owner-supplied (Alice)",
+            coverage="full",
+            provenance="fetched",
+            with_completed_analysis=True,
+            failure_count=2,
+        )
+
+        returned_id = capture.supply_source_text(
+            self.database,
+            item_id=item_id,
+            source_text=text,
+            coverage="full",
+            title="Same Title",
+            attribution="Alice",
+            note="PERSONAL-SECRET-NOTE",
+        )
+        self.assertEqual(returned_id, item_id)
+        versions = self._versions(item_id)
+        self.assertEqual(len(versions), 2)
+        self.assertEqual(versions[0][0], fetched_vid)
+        self.assertEqual(versions[0][6], "fetched")
+        self.assertEqual(versions[1][6], "owner-supplied")
+        self.assertEqual(versions[1][7], "owner-supplied-v1")
+        self.assertNotEqual(versions[0][1], versions[1][1])
+        self.assertEqual(versions[0][2], versions[1][2])
+
+        item_status, job, failures = self._job_and_item(item_id)
+        self.assertEqual(item_status, "waiting_for_inference")
+        self.assertEqual(job[1], "waiting")
+        self.assertIsNone(job[2])
+        self.assertIsNone(job[3])
+        self.assertIsNone(failures)
+
+    def test_strict_policy_reuses_matching_owner_supplied_and_appends_on_metadata_or_coverage_changes(self):
+        from holocron import capture, db
+        text = "Owner supplied passage one.\nOwner supplied passage two."
+        item_id, orig_vid, _ = self._seed_item_with_version(
+            text=text,
+            title="Initial Title",
+            publisher="Owner-supplied (Alice)",
+            coverage="full",
+            provenance="owner-supplied",
+            with_completed_analysis=True,
+            failure_count=3,
+        )
+
+        # Identical text, coverage, title, and attribution -> reuses version and completed analysis.
+        capture.supply_source_text(
+            self.database,
+            item_id=item_id,
+            source_text=text,
+            coverage="full",
+            title="Initial Title",
+            attribution="Alice",
+            note="Reused note kept separate",
+        )
+        versions = self._versions(item_id)
+        self.assertEqual(len(versions), 1)
+        self.assertEqual(versions[0][0], orig_vid)
+        item_status, job, failures = self._job_and_item(item_id)
+        self.assertEqual(item_status, "proposed")
+        self.assertEqual(job[1], "proposed")
+        self.assertIsNone(failures)
+
+        # Omitting attribution when prior owner-supplied version had attribution -> appends new version!
+        capture.supply_source_text(
+            self.database,
+            item_id=item_id,
+            source_text=text,
+            coverage="full",
+            note="Attribution omitted note",
+        )
+        versions = self._versions(item_id)
+        self.assertEqual(len(versions), 2)
+        self.assertEqual(versions[1][3], "Initial Title")
+        self.assertEqual(versions[1][4], "Owner-supplied text (publisher not verified)")
+        self.assertEqual(versions[1][6], "owner-supplied")
+        item_status, job, _ = self._job_and_item(item_id)
+        self.assertEqual(item_status, "waiting_for_inference")
+        self.assertEqual(job[1], "waiting")
+
+        # Changing explicit title -> appends new version.
+        capture.supply_source_text(
+            self.database,
+            item_id=item_id,
+            source_text=text,
+            coverage="full",
+            title="Edited Title",
+        )
+        versions = self._versions(item_id)
+        self.assertEqual(len(versions), 3)
+        self.assertEqual(versions[2][3], "Edited Title")
+
+        # Changing coverage -> appends new version.
+        capture.supply_source_text(
+            self.database,
+            item_id=item_id,
+            source_text=text,
+            coverage="excerpt",
+            title="Edited Title",
+        )
+        versions = self._versions(item_id)
+        self.assertEqual(len(versions), 4)
+        self.assertEqual(versions[3][5], "excerpt")
+
+        # Personal notes remain strictly in captures.note, never in passages.text.
+        with db.connect(self.database) as conn:
+            notes = [r[0] for r in conn.execute("SELECT note FROM captures WHERE item_id = ? ORDER BY id", (item_id,))]
+            passages = [
+                r[0]
+                for r in conn.execute(
+                    "SELECT p.text FROM passages p JOIN source_versions v ON v.id = p.version_id "
+                    "WHERE v.item_id = ?",
+                    (item_id,),
+                )
+            ]
+        self.assertIn("Reused note kept separate", notes)
+        self.assertIn("Attribution omitted note", notes)
+        for p in passages:
+            self.assertNotIn("Reused note kept separate", p)
+            self.assertNotIn("Attribution omitted note", p)
+
+    def test_returning_to_earlier_text_appends_new_revision_and_caps_passages(self):
+        from holocron import capture, db
+        text_a = "\r\n".join(f"Line {i:03d} of source version A." for i in range(1, 90))
+        text_b = "Completely different source version B text content."
+        item_id = capture.supply_source_text(
+            self.database,
+            source_text=text_a,
+            coverage="full",
+            title="Version A",
+        )
+        capture.supply_source_text(
+            self.database,
+            item_id=item_id,
+            source_text=text_b,
+            coverage="full",
+            title="Version B",
+        )
+        capture.supply_source_text(
+            self.database,
+            item_id=item_id,
+            source_text=text_a,
+            coverage="full",
+            title="Version A",
+        )
+        versions = self._versions(item_id)
+        self.assertEqual(len(versions), 3)
+        self.assertEqual(versions[0][2], versions[2][2])
+        self.assertNotEqual(versions[0][1], versions[2][1])
+        self.assertNotEqual(versions[0][0], versions[2][0])
+        with db.connect(self.database) as conn:
+            p_count = conn.execute(
+                "SELECT COUNT(*) FROM passages WHERE version_id = ?", (versions[0][0],)
+            ).fetchone()[0]
+        self.assertEqual(p_count, 80)
+
+    def test_active_lease_rejects_direct_paste_without_mutation(self):
+        from holocron import capture, db
+        item_id, orig_vid, _ = self._seed_item_with_version(
+            text="Original text while worker lease is active.",
+            provenance="owner-supplied",
+        )
+        with db.connect(self.database) as conn:
+            conn.execute(
+                "UPDATE jobs SET status = 'running', lease_until = '2099-01-01T00:00:00+00:00', claim_token = 'tok' "
+                "WHERE item_id = ?",
+                (item_id,),
+            )
+        with self.assertRaisesRegex(ValueError, "currently processing"):
+            capture.supply_source_text(
+                self.database,
+                item_id=item_id,
+                source_text="Replacement text that must be rejected during active lease.",
+                coverage="full",
+                note="Must not be stored",
+            )
+        versions = self._versions(item_id)
+        self.assertEqual(len(versions), 1)
+        self.assertEqual(versions[0][0], orig_vid)
+        with db.connect(self.database) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM captures WHERE item_id = ?", (item_id,)).fetchone()[0], 0)
+
+    def test_shared_source_versions_primitives_enforce_explicit_policy_and_bounds(self):
+        from holocron import db, source_versions
+        with self.assertRaises(ValueError):
+            source_versions.prepare_supplied_text("short", coverage="full")
+        with self.assertRaises(ValueError):
+            source_versions.prepare_supplied_text("Valid text content over twenty characters.", coverage="bogus")
+        self.assertEqual(
+            source_versions.format_owner_supplied_publisher("  Alice  "),
+            "Owner-supplied (Alice)",
+        )
+        self.assertEqual(
+            source_versions.format_owner_supplied_publisher("   "),
+            "Owner-supplied text (publisher not verified)",
+        )
+        prepared = source_versions.prepare_supplied_text(
+            "  First line  \r\n\r\n  Second line  ",
+            coverage="full",
+            title="  Custom Title  ",
+            attribution="  Alice  ",
+        )
+        self.assertEqual(prepared.normalized_text, "First line\nSecond line")
+        self.assertEqual(list(prepared.passages), ["First line", "Second line"])
+        self.assertEqual(prepared.explicit_title, "Custom Title")
+        self.assertEqual(prepared.explicit_attribution, "Alice")
+        self.assertEqual(prepared.default_publisher, "Owner-supplied (Alice)")
+        item_id, _, _ = self._seed_item_with_version(
+            text="First line\nSecond line",
+            title="Custom Title",
+            publisher="Owner-supplied (Alice)",
+            coverage="full",
+            provenance="fetched",
+        )
+        with db.connect(self.database) as conn:
+            with self.assertRaisesRegex(ValueError, "reuse_policy"):
+                source_versions.plan_supplied_text_retention(
+                    conn, item_id, prepared, reuse_policy="invalid"
+                )
+            strict_plan = source_versions.plan_supplied_text_retention(
+                conn, item_id, prepared, reuse_policy="strict"
+            )
+            compat_plan = source_versions.plan_supplied_text_retention(
+                conn, item_id, prepared, reuse_policy="compatible_fetched"
+            )
+            self.assertIsNone(strict_plan.reused_version_id)
+            self.assertIsNotNone(compat_plan.reused_version_id)
+
+
 if __name__ == "__main__":
     unittest.main()
