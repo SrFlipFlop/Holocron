@@ -1,0 +1,509 @@
+"""HTTP route matching, form parsing, and response mapping for guided recovery."""
+
+from dataclasses import dataclass
+import html
+import json
+import re
+import sqlite3
+from urllib.parse import parse_qs
+
+from . import reader_ui, recovery, recovery_ui, workspace
+from .db import connect
+from .workspace import page
+
+_MAX_ITEM_ID = 2**63 - 1
+_JSON_CONTENT_TYPE = "application/json; charset=utf-8"
+_JSON_CSP = "default-src 'none'"
+
+_GET_GUIDE_RE = re.compile(r"/items/(\d+)/recover")
+_GET_REVIEW_RE = re.compile(r"/items/(\d+)/recover/review")
+_POST_ROUTES = (
+    ("draft", re.compile(r"/items/(\d+)/recover/draft")),
+    ("review", re.compile(r"/items/(\d+)/recover/review")),
+    ("confirm", re.compile(r"/items/(\d+)/recover/confirm")),
+    ("discard", re.compile(r"/items/(\d+)/recover/discard")),
+    ("smart", re.compile(r"/items/([1-9][0-9]{0,18})/recover/smart")),
+)
+
+_CONTENT_FIELDS = frozenset({"target_url", "title", "attribution", "coverage", "source_text", "note"})
+_SMART_FIELDS = frozenset({
+    "smart_input",
+    "title",
+    "attribution",
+    "coverage",
+    "note",
+    "draft_revision",
+    "confirm_token",
+})
+_POST_ALLOWLISTS = {
+    "draft": _CONTENT_FIELDS | {"draft_revision", "client_token", "client_seq"},
+    "review": _CONTENT_FIELDS | {"draft_revision"},
+    "confirm": _CONTENT_FIELDS | {"confirm_token"},
+    "discard": frozenset(),
+    "smart": _SMART_FIELDS,
+}
+_FIELD_VALIDATION_MESSAGES = {
+    "draft": "Submit each recovery draft field once.",
+    "review": "Submit each recovery field once.",
+    "confirm": "Submit each recovery confirmation field once.",
+    "discard": "Discard accepts no fields.",
+    "smart": "Submit each smart unblock field once.",
+}
+_STORAGE_ERROR_MESSAGES = {
+    "draft": "Unable to save recovery draft to local storage. Try again.",
+    "review": (
+        "Unable to save recovery draft for review due to a local storage error. "
+        "Your inputs remain available; retry when storage is ready."
+    ),
+    "confirm": (
+        "Unable to commit recovery due to a local storage error. "
+        "Any previously saved draft remains intact; retry or return to edit."
+    ),
+    "discard": (
+        "Unable to discard the recovery draft due to a local storage error. "
+        "Your original capture is untouched; try again."
+    ),
+    "smart": (
+        "Unable to commit recovery due to a local storage error. "
+        "Any previously saved draft remains intact; retry or return to edit."
+    ),
+}
+_LARGE_TEXT_ACTIONS = frozenset({"draft", "review", "confirm", "smart"})
+
+
+@dataclass(frozen=True)
+class RecoveryRoute:
+    action: str
+    item_id: int
+
+
+@dataclass(frozen=True)
+class HttpResponse:
+    status: int
+    body: str
+    headers: dict[str, str] | None = None
+    content_type: str = "text/html; charset=utf-8"
+    csp: str | None = None
+
+
+def match_get_route(route):
+    """Match guided recovery GET routes."""
+    match = _GET_GUIDE_RE.fullmatch(route)
+    if match:
+        return RecoveryRoute(action="guide", item_id=int(match[1]))
+    match = _GET_REVIEW_RE.fullmatch(route)
+    if match:
+        return RecoveryRoute(action="review", item_id=int(match[1]))
+    return None
+
+
+def match_post_route(path):
+    """Match guided recovery and smart unblock POST routes."""
+    for action, pattern in _POST_ROUTES:
+        match = pattern.fullmatch(path)
+        if not match:
+            continue
+        item_id = int(match[1])
+        if action == "smart" and item_id > _MAX_ITEM_ID:
+            return None
+        return RecoveryRoute(action=action, item_id=item_id)
+    return None
+
+
+def uses_large_text_limit(route):
+    """Return True when the matched POST route accepts bounded source text bodies."""
+    return route.action in _LARGE_TEXT_ACTIONS
+
+
+def _validate_fields(action, fields):
+    if action == "discard":
+        if fields:
+            raise ValueError(_FIELD_VALIDATION_MESSAGES[action])
+        return
+    if set(fields) - _POST_ALLOWLISTS[action] or any(len(values) != 1 for values in fields.values()):
+        raise ValueError(_FIELD_VALIDATION_MESSAGES[action])
+
+
+def _parse_content_fields(fields):
+    return {
+        "target_url": fields.get("target_url", [""])[0],
+        "title": fields.get("title", [""])[0],
+        "attribution": fields.get("attribution", [""])[0],
+        "coverage": (fields.get("coverage", ["excerpt"])[0] or "excerpt").strip(),
+        "source_text": fields.get("source_text", [""])[0],
+        "note": fields.get("note", [""])[0],
+    }
+
+
+def _parse_nonneg_int(fields, name, error_message, *, default=None):
+    raw = fields.get(name, [""])[0].strip()
+    if not raw:
+        return default
+    if not raw.isascii() or not raw.isdigit():
+        raise ValueError(error_message)
+    return int(raw)
+
+
+def _json_response(status, payload):
+    return HttpResponse(
+        status,
+        json.dumps(payload),
+        content_type=_JSON_CONTENT_TYPE,
+        csp=_JSON_CSP,
+    )
+
+
+def _redirect(location):
+    return HttpResponse(303, "", headers={"Location": location})
+
+
+def _recovery_error_shell(connection, request_path, credentials):
+    # Engine settings should return to a readable page after a failed POST.
+    item_path = request_path.partition("/recover")[0]
+    return workspace.shell_context(connection, item_path, credentials=credentials)
+
+
+def _render_stale_error(
+    route,
+    error,
+    *,
+    database,
+    credentials,
+    request_path,
+    wants_json,
+    submitted_draft_fields,
+    submitted_client_revision,
+):
+    if route.action in ("draft", "smart") and wants_json:
+        return _json_response(
+            409,
+            {
+                "saved": False,
+                "stale": True,
+                "revision": error.current_revision,
+                "error": str(error),
+            },
+        )
+    if route.action in ("draft", "review", "smart"):
+        with connect(database) as connection:
+            rendered = recovery_ui.render_guide(
+                connection,
+                route.item_id,
+                form_values=submitted_draft_fields,
+                error=str(error),
+                stale_conflict=True,
+                revision_override=submitted_client_revision,
+            )
+            shell = _recovery_error_shell(connection, request_path, credentials)
+        if rendered is not None:
+            return HttpResponse(409, page(*rendered, active="/inbox", shell=shell))
+    return HttpResponse(
+        409,
+        page(
+            "Draft out of date",
+            f'<p role="alert">{html.escape(str(error))}</p><p><a href="/">Back to inbox</a></p>',
+        ),
+    )
+
+
+def _render_validation_error(
+    route,
+    error,
+    *,
+    database,
+    credentials,
+    request_path,
+    wants_json,
+    submitted_draft_fields=None,
+    submitted_client_revision=None,
+    submitted_smart_values=None,
+):
+    if route.action == "draft":
+        if wants_json:
+            return _json_response(400, {"saved": False, "error": str(error)})
+        with connect(database) as connection:
+            rendered = recovery_ui.render_guide(
+                connection,
+                route.item_id,
+                form_values=submitted_draft_fields,
+                error=str(error),
+                revision_override=submitted_client_revision,
+            )
+            shell = _recovery_error_shell(connection, request_path, credentials)
+        if rendered is not None:
+            return HttpResponse(400, page(*rendered, active="/inbox", shell=shell))
+    elif route.action == "review":
+        with connect(database) as connection:
+            rendered = recovery_ui.render_guide(
+                connection,
+                route.item_id,
+                form_values=submitted_draft_fields,
+                error=str(error),
+                revision_override=submitted_client_revision,
+            )
+            shell = _recovery_error_shell(connection, request_path, credentials)
+        if rendered is not None:
+            return HttpResponse(400, page(*rendered, active="/inbox", shell=shell))
+    elif route.action == "confirm":
+        with connect(database) as connection:
+            rendered = recovery_ui.render_review(
+                connection,
+                route.item_id,
+                error=str(error),
+            )
+            shell = _recovery_error_shell(connection, request_path, credentials)
+        if rendered is not None:
+            return HttpResponse(400, page(*rendered, active="/inbox", shell=shell))
+    elif route.action == "smart":
+        if wants_json:
+            return _json_response(400, {"ok": False, "error": str(error)})
+        with connect(database) as connection:
+            rendered = reader_ui.render_item(
+                connection,
+                route.item_id,
+                smart_error=str(error),
+                smart_form_values=submitted_smart_values,
+                smart_revision=submitted_client_revision,
+            )
+            shell = _recovery_error_shell(connection, request_path, credentials)
+        if rendered is not None:
+            return HttpResponse(400, page(*rendered, active="/inbox", shell=shell))
+    return HttpResponse(
+        400,
+        page(
+            "Invalid capture",
+            f'<p>{html.escape(str(error))}</p><p><a href="/">Back to inbox</a></p>',
+        ),
+    )
+
+
+def _render_storage_error(
+    item_id,
+    message,
+    *,
+    database,
+    credentials,
+    request_path,
+    view="guide",
+    form_values=None,
+    draft_revision=None,
+):
+    rendered = None
+    shell = None
+    try:
+        with connect(database) as connection:
+            shell = _recovery_error_shell(connection, request_path, credentials)
+            if view == "review":
+                rendered = recovery_ui.render_review(connection, item_id, error=message)
+            else:
+                rendered = recovery_ui.render_guide(
+                    connection,
+                    item_id,
+                    form_values=form_values,
+                    error=message,
+                    unsaved_edits=form_values is not None,
+                    revision_override=draft_revision,
+                )
+    except (sqlite3.Error, OSError):
+        rendered = None
+        shell = None
+    if rendered is None:
+        rendered = recovery_ui.render_storage_fallback(
+            item_id,
+            message,
+            form_values=form_values,
+            draft_revision=draft_revision,
+        )
+    return HttpResponse(500, page(*rendered, active="/inbox", shell=shell))
+
+
+def handle_get(route, query, *, database, credentials, request_path):
+    """Render guided recovery guide or final review page."""
+    with connect(database) as connection:
+        if route.action == "guide":
+            qs = parse_qs(query)
+            rendered = recovery_ui.render_guide(
+                connection,
+                route.item_id,
+                saved_notice=bool(qs.get("saved")),
+            )
+        else:
+            rendered = recovery_ui.render_review(connection, route.item_id)
+        shell = workspace.shell_context(connection, request_path, credentials=credentials)
+    if rendered is None:
+        return HttpResponse(404, page("Not found", "<p>Page not found.</p>", shell=shell))
+    return HttpResponse(200, page(*rendered, active="/inbox", shell=shell))
+
+
+def handle_body_error(route, error, *, database, credentials, request_path, wants_json):
+    """Format pre-dispatch body parsing errors (size, UTF-8, query syntax) for recovery POST routes."""
+    return _render_validation_error(
+        route,
+        error,
+        database=database,
+        credentials=credentials,
+        request_path=request_path,
+        wants_json=wants_json,
+    )
+
+
+def handle_post(route, fields, *, database, credentials, request_path, wants_json):
+    """Validate and execute one guided recovery or smart unblock POST action."""
+    submitted_draft_fields = None
+    submitted_client_revision = None
+    submitted_smart_values = None
+    try:
+        _validate_fields(route.action, fields)
+        if route.action == "draft":
+            submitted_draft_fields = _parse_content_fields(fields)
+            submitted_client_revision = _parse_nonneg_int(
+                fields, "draft_revision", "Invalid draft revision."
+            )
+            client_seq = _parse_nonneg_int(
+                fields, "client_seq", "Invalid draft sequence.", default=0
+            )
+            client_token = fields.get("client_token", [""])[0].strip()
+            result = recovery.save_draft(
+                database,
+                route.item_id,
+                client_revision=submitted_client_revision,
+                client_token=client_token,
+                client_seq=client_seq,
+                **submitted_draft_fields,
+            )
+            if wants_json:
+                return _json_response(200, result)
+            return _redirect(f"/items/{route.item_id}/recover?saved=1")
+
+        if route.action == "review":
+            submitted_draft_fields = _parse_content_fields(fields)
+            submitted_client_revision = _parse_nonneg_int(
+                fields, "draft_revision", "Invalid draft revision."
+            )
+            recovery.save_validated_review_draft(
+                database,
+                route.item_id,
+                client_revision=submitted_client_revision,
+                **submitted_draft_fields,
+            )
+            return _redirect(f"/items/{route.item_id}/recover/review")
+
+        if route.action == "confirm":
+            confirm_token = fields.get("confirm_token", [None])[0]
+            if set(fields) & _CONTENT_FIELDS:
+                target_id = recovery.commit_recovery(
+                    database,
+                    route.item_id,
+                    confirm_token=confirm_token,
+                    **_parse_content_fields(fields),
+                )
+            else:
+                target_id = recovery.commit_recovery(
+                    database,
+                    route.item_id,
+                    confirm_token=confirm_token,
+                )
+            return _redirect(f"/items/{target_id}")
+
+        if route.action == "discard":
+            recovery.discard_draft(database, route.item_id)
+            return _redirect(f"/items/{route.item_id}")
+
+        smart_input = fields.get("smart_input", [""])[0]
+        submitted_client_revision = _parse_nonneg_int(
+            fields, "draft_revision", "Invalid draft revision."
+        )
+        coverage = (fields.get("coverage", ["excerpt"])[0] or "excerpt").strip()
+        title_val = fields.get("title", [""])[0]
+        attribution_val = fields.get("attribution", [""])[0]
+        note_val = fields.get("note", [""])[0]
+        confirm_token = fields.get("confirm_token", [None])[0]
+        submitted_smart_values = {
+            "smart_input": smart_input,
+            "title": title_val,
+            "attribution": attribution_val,
+            "coverage": coverage,
+            "note": note_val,
+            "confirm_token": confirm_token or "",
+        }
+        parsed = recovery.parse_smart_input(smart_input)
+        submitted_draft_fields = {
+            "target_url": parsed["target_url"],
+            "title": title_val,
+            "attribution": attribution_val,
+            "coverage": coverage,
+            "source_text": parsed["source_text"],
+            "note": note_val,
+        }
+        target_id = recovery.commit_recovery(
+            database,
+            route.item_id,
+            client_revision=submitted_client_revision,
+            confirm_token=confirm_token,
+            **submitted_draft_fields,
+        )
+        location = f"/items/{target_id}"
+        if wants_json:
+            return _json_response(
+                200,
+                {"ok": True, "target_item_id": target_id, "location": location},
+            )
+        return _redirect(location)
+
+    except recovery.StaleDraftError as error:
+        return _render_stale_error(
+            route,
+            error,
+            database=database,
+            credentials=credentials,
+            request_path=request_path,
+            wants_json=wants_json,
+            submitted_draft_fields=submitted_draft_fields,
+            submitted_client_revision=submitted_client_revision,
+        )
+    except (ValueError, UnicodeError) as error:
+        return _render_validation_error(
+            route,
+            error,
+            database=database,
+            credentials=credentials,
+            request_path=request_path,
+            wants_json=wants_json,
+            submitted_draft_fields=submitted_draft_fields,
+            submitted_client_revision=submitted_client_revision,
+            submitted_smart_values=submitted_smart_values,
+        )
+    except (sqlite3.Error, OSError):
+        message = _STORAGE_ERROR_MESSAGES[route.action]
+        if route.action == "draft" and wants_json:
+            return _json_response(500, {"saved": False, "error": message})
+        if route.action == "smart" and wants_json:
+            return _json_response(500, {"ok": False, "error": message})
+        if route.action == "confirm":
+            return _render_storage_error(
+                route.item_id,
+                message,
+                database=database,
+                credentials=credentials,
+                request_path=request_path,
+                view="review",
+            )
+        if route.action == "discard":
+            return _render_storage_error(
+                route.item_id,
+                message,
+                database=database,
+                credentials=credentials,
+                request_path=request_path,
+                view="guide",
+            )
+        return _render_storage_error(
+            route.item_id,
+            message,
+            database=database,
+            credentials=credentials,
+            request_path=request_path,
+            view="guide",
+            form_values=submitted_draft_fields,
+            draft_revision=submitted_client_revision,
+        )
