@@ -1486,6 +1486,466 @@ function waitFor(pred, timeoutMs = 4000) {
         _, intact_guide, _ = self.request(f"{item_path}/recover")
         self.assertIn("Saved draft that must survive simulated storage failure", intact_guide)
 
+    def test_invalid_submission_then_concurrent_save_then_resubmit_conflicts_409(self):
+        import re as _re
+
+        _, _, loc = self.request("/capture", data={"url": "https://x.com/race/status/45", "note": "Keep origin"})
+        item_path = loc.removeprefix(self.base)
+        item_id = int(item_path.rsplit("/", 1)[1])
+
+        # Seed initial draft so guide starts at revision R >= 1.
+        s0, _, r0 = self._post_json(
+            f"{item_path}/recover/draft",
+            {
+                "draft_revision": "0",
+                "target_url": "https://example.com/initial",
+                "title": "Initial Title",
+                "attribution": "Initial Author",
+                "coverage": "excerpt",
+                "source_text": "Initial draft text saved before tab conflict.",
+                "note": "Initial note",
+            },
+        )
+        self.assertEqual(s0, 200)
+        rev_r = json.loads(r0)["revision"]
+        self.assertGreaterEqual(rev_r, 1)
+
+        # Load guide page at revision R and verify form carries R.
+        status, guide_html, _ = self.request(f"{item_path}/recover")
+        self.assertEqual(status, 200)
+        rev_match = _re.search(r'<input type="hidden" name="draft_revision" value="(\d+)">', guide_html)
+        self.assertIsNotNone(rev_match)
+        self.assertEqual(int(rev_match.group(1)), rev_r)
+
+        # Invalid submission carrying draft_revision=R -> 400 preserves submitted values AND draft_revision=R.
+        bad_payload = {
+            "draft_revision": str(rev_r),
+            "target_url": "http://127.0.0.1/private-bad",
+            "title": "Edited In Tab 1",
+            "attribution": "Tab 1 Author",
+            "coverage": "excerpt",
+            "source_text": "Tab 1 edited text preserved across validation error.",
+            "note": "Tab 1 private note",
+        }
+        err_status, err_html, _ = self.request(f"{item_path}/recover/review", data=bad_payload)
+        self.assertEqual(err_status, 400)
+        self.assertIn('role="alert"', err_html)
+        for expected in (
+            "http://127.0.0.1/private-bad",
+            "Edited In Tab 1",
+            "Tab 1 Author",
+            "Tab 1 edited text preserved across validation error.",
+            "Tab 1 private note",
+            f'data-draft-revision="{rev_r}"',
+            f'<input type="hidden" name="draft_revision" value="{rev_r}">',
+        ):
+            self.assertIn(expected, err_html)
+
+        # Extract the carried revision from the 400 error page (simulating user editing directly on that page).
+        err_rev_match = _re.search(r'<input type="hidden" name="draft_revision" value="(\d+)">', err_html)
+        self.assertIsNotNone(err_rev_match)
+        carried_rev = err_rev_match.group(1)
+        self.assertEqual(carried_rev, str(rev_r))
+
+        # Another tab saves a newer valid draft (advancing revision to R+1).
+        tab2_text = "Newer valid draft saved in tab 2 that must not be overwritten."
+        s2, _, r2 = self._post_json(
+            f"{item_path}/recover/draft",
+            {
+                "draft_revision": str(rev_r),
+                "client_token": "tab-2",
+                "client_seq": "1",
+                "target_url": "https://example.com/tab-2-winner",
+                "title": "Tab 2 Winner",
+                "attribution": "Tab 2 Author",
+                "coverage": "full",
+                "source_text": tab2_text,
+                "note": "Tab 2 note",
+            },
+        )
+        self.assertEqual(s2, 200)
+        rev_next = json.loads(r2)["revision"]
+        self.assertEqual(rev_next, rev_r + 1)
+
+        # Resubmit corrected form from the original 400 error page carrying draft_revision=R -> 409 stale conflict.
+        corrected_payload = dict(bad_payload)
+        corrected_payload["draft_revision"] = carried_rev
+        corrected_payload["target_url"] = "https://example.com/tab-1-corrected"
+        conflict_status, conflict_html, _ = self.request(f"{item_path}/recover/review", data=corrected_payload)
+        self.assertEqual(conflict_status, 409)
+        self.assertIn('data-draft-state="error"', conflict_html)
+        self.assertIn("out of date", conflict_html.lower())
+        self.assertIn(f'name="draft_revision" value="{rev_r}"', conflict_html)
+
+        # Database retains tab 2's newer saved draft (R+1), not overwritten by tab 1.
+        from holocron import recovery as recovery_mod
+        with app.connect(self.database) as conn:
+            saved_draft = recovery_mod.get_draft(conn, item_id)
+        self.assertIsNotNone(saved_draft)
+        self.assertEqual(saved_draft["revision"], rev_next)
+        self.assertEqual(saved_draft["target_url"], "https://example.com/tab-2-winner")
+        self.assertEqual(saved_draft["title"], "Tab 2 Winner")
+        self.assertEqual(saved_draft["source_text"], tab2_text)
+
+        # Repeated confirmation stays idempotent and discard removes draft safely without deleting original capture.
+        review_status, review_html, _ = self.request(
+            f"{item_path}/recover/review",
+            data={
+                "draft_revision": str(rev_next),
+                "target_url": saved_draft["target_url"],
+                "title": saved_draft["title"],
+                "attribution": saved_draft["attribution"],
+                "coverage": saved_draft["coverage"],
+                "source_text": saved_draft["source_text"],
+                "note": saved_draft["note"],
+            },
+        )
+        self.assertEqual(review_status, 200)
+        token = _re.search(r'name="confirm_token" value="([^"]+)"', review_html).group(1)
+        c1_status, _, c1_loc = self.request(f"{item_path}/recover/confirm", data={"confirm_token": token})
+        c2_status, _, c2_loc = self.request(f"{item_path}/recover/confirm", data={"confirm_token": token})
+        self.assertEqual(c1_status, 200)
+        self.assertEqual(c2_status, 200)
+        self.assertEqual(c1_loc, c2_loc)
+        target_id = int(c1_loc.rsplit("/", 1)[1])
+        with app.connect(self.database) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM source_versions WHERE item_id = ?", (target_id,)).fetchone()[0], 1)
+
+        # Discard on a fresh draft leaves original capture intact.
+        _, _, d_loc = self.request("/capture", data={"url": "https://x.com/race/status/46", "note": "Keep discard origin"})
+        d_path = d_loc.removeprefix(self.base)
+        self.assertEqual(self._post_json(f"{d_path}/recover/draft", {"source_text": "Temp draft to discard."})[0], 200)
+        discard_status, discard_html, discard_loc = self.request(f"{d_path}/recover/discard", data={})
+        self.assertEqual(discard_status, 200)
+        self.assertEqual(discard_loc.removeprefix(self.base), d_path)
+        self.assertIn("Keep discard origin", discard_html)
+        with app.connect(self.database) as conn:
+            d_id = int(d_path.rsplit("/", 1)[1])
+            self.assertIsNone(recovery_mod.get_draft(conn, d_id))
+
+    def test_recovery_body_errors_preserve_status_and_content_type(self):
+        import base64
+
+        _, _, loc = self.request("/capture", data={"url": "https://x.com/body/status/45"})
+        item_path = loc.removeprefix(self.base)
+        auth = "Basic " + base64.b64encode(b"owner:test-secret").decode("ascii")
+
+        def raw_send(path, body_bytes, *, accept=None):
+            conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+            headers = {
+                "Authorization": auth,
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Origin": self.base,
+                "Sec-Fetch-Site": "same-origin",
+            }
+            if accept:
+                headers["Accept"] = accept
+            try:
+                conn.request("POST", path, body=body_bytes, headers=headers)
+                resp = conn.getresponse()
+                return resp.status, dict(resp.getheaders()), resp.read().decode("utf-8", errors="replace")
+            finally:
+                conn.close()
+
+        # Invalid UTF-8 on draft JSON -> 400 JSON with saved=false
+        st, hdrs, raw = raw_send(f"{item_path}/recover/draft", b"\xff\xfe", accept="application/json")
+        self.assertEqual(st, 400)
+        self.assertEqual(hdrs.get("Content-Security-Policy"), "default-src 'none'")
+        self.assertFalse(json.loads(raw)["saved"])
+
+        # Malformed query string on smart JSON -> 400 JSON with ok=false
+        st, hdrs, raw = raw_send(f"{item_path}/recover/smart", b"badpair_no_equals", accept="application/json")
+        self.assertEqual(st, 400)
+        self.assertEqual(hdrs.get("Content-Security-Policy"), "default-src 'none'")
+        self.assertFalse(json.loads(raw)["ok"])
+
+        # Malformed query string on review HTML -> 400 guide HTML with alert
+        st, _, html_doc = raw_send(f"{item_path}/recover/review", b"badpair_no_equals")
+        self.assertEqual(st, 400)
+        self.assertIn('role="alert"', html_doc)
+
+        # Oversized discard body -> 400 Invalid capture HTML (discard uses 65536 limit)
+        st, _, html_doc = raw_send(f"{item_path}/recover/discard", b"a=" + b"x" * 70000)
+        self.assertEqual(st, 400)
+        self.assertIn("Invalid capture", html_doc)
+        self.assertIn("Form is too large.", html_doc)
+
+        # Oversized-beyond-64KB but valid-sized draft body still succeeds (uses large text limit)
+        big_text = "x" * 70000  # rejected by draft validation (>40k chars), NOT by 64KB body cap
+        st, _, raw = raw_send(
+            f"{item_path}/recover/draft",
+            urlencode({"csrf_token": self.server.csrf_token, "source_text": big_text}).encode("utf-8"),
+            accept="application/json",
+        )
+        self.assertEqual(st, 400)
+        self.assertNotIn("Form is too large.", json.loads(raw)["error"])
+
+
+class GuidedRecoveryRetentionCharacterizationTest(unittest.TestCase):
+    """Isolated SQLite characterization tests for guided recovery retention policy (#46)."""
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        from holocron import db
+        self._tmp = tempfile.TemporaryDirectory()
+        self.database = Path(self._tmp.name) / "holocron.sqlite3"
+        db.initialize(self.database)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _seed_item_with_version(
+        self,
+        *,
+        url="https://publisher.example/article",
+        text="Fetched article body text for guided recovery reuse checks.",
+        title="Fetched Title",
+        publisher="Example Press",
+        coverage="full",
+        provenance="fetched",
+        with_completed_analysis=False,
+        failure_count=0,
+    ):
+        import hashlib
+        from datetime import datetime, timezone
+        from holocron import db, source_versions
+
+        now = datetime.now(timezone.utc).isoformat()
+        passages = [p.strip() for p in text.split("\n") if p.strip()]
+        fp = hashlib.sha256("\n".join(passages).encode()).hexdigest()
+        with db.connect(self.database) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            item_id = conn.execute(
+                "INSERT INTO source_items (canonical_url, original_url, status, created_at) VALUES (?, ?, 'needs_owner_action', ?)",
+                (url, url, now),
+            ).lastrowid
+            job_id = conn.execute(
+                "INSERT INTO jobs (item_id, status, created_at, acquisition_scope, last_error, retry_at) "
+                "VALUES (?, 'needs_owner_action', ?, 'personal', 'blocked error', '2099-01-01T00:00:00+00:00')",
+                (item_id, now),
+            ).lastrowid
+            version_id = source_versions.append_version(
+                conn,
+                item_id,
+                previous_version_id=None,
+                content_fingerprint=fp,
+                title=title,
+                publisher=publisher,
+                published_at=None,
+                observed_at=now,
+                extraction_version="fetched-v1" if provenance == "fetched" else "owner-supplied-v1",
+                coverage=coverage,
+                provenance=provenance,
+                passages=passages,
+            )
+            if with_completed_analysis:
+                analysis_id = conn.execute(
+                    "INSERT INTO analyses (version_id, brief_summary, detailed_summary, model, prompt_version, created_at) "
+                    "VALUES (?, 'Brief', 'Detailed', 'fixture-model', 'v1', ?)",
+                    (version_id, now),
+                ).lastrowid
+                conn.execute(
+                    "INSERT INTO proposals (analysis_id, topic, body, claims, findings, status) "
+                    "VALUES (?, 'Topic', 'Contribution', '[]', '[]', 'pending')",
+                    (analysis_id,),
+                )
+            if failure_count:
+                conn.execute(
+                    "INSERT INTO automatic_failures (job_id, failures) VALUES (?, ?)",
+                    (job_id, failure_count),
+                )
+        return item_id, version_id, job_id
+
+    def _versions(self, item_id):
+        from holocron import db
+        with db.connect(self.database) as conn:
+            return conn.execute(
+                "SELECT id, fingerprint, content_fingerprint, title, publisher, coverage, provenance "
+                "FROM source_versions WHERE item_id = ? ORDER BY id",
+                (item_id,),
+            ).fetchall()
+
+    def test_compatible_fetched_preview_is_write_free_and_reuses_fetched_version(self):
+        from holocron import db, recovery
+        text = "Fetched article body text for guided recovery reuse checks."
+        item_id, fetched_vid, job_id = self._seed_item_with_version(
+            text=text,
+            title="Fetched Title",
+            publisher="Example Press",
+            coverage="full",
+            provenance="fetched",
+            with_completed_analysis=True,
+            failure_count=2,
+        )
+
+        # Preview with omitted attribution must be write-free and plan reuse of fetched version.
+        with db.connect(self.database) as conn:
+            plan = recovery.plan_recovery(conn, item_id, source_text=text, coverage="full")
+            self.assertEqual(plan["version_plan"]["reused_version_id"], fetched_vid)
+            self.assertTrue(plan["version_plan"]["reused_analysis"])
+            self.assertEqual(plan["version_plan"]["resolved_title"], "Fetched Title")
+            self.assertEqual(plan["version_plan"]["resolved_publisher"], "Example Press")
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM captures").fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM source_versions").fetchone()[0], 1)
+
+        # Commit reuses fetched version preserving provenance, marks proposed, clears failures.
+        result_id = recovery.commit_recovery(
+            self.database,
+            item_id,
+            source_text=text,
+            coverage="full",
+            note="PRIVATE-RECOVERY-NOTE",
+            confirm_token="tok-reuse-fetched",
+        )
+        self.assertEqual(result_id, item_id)
+        versions = self._versions(item_id)
+        self.assertEqual(len(versions), 1)
+        self.assertEqual(versions[0][0], fetched_vid)
+        self.assertEqual(versions[0][3], "Fetched Title")
+        self.assertEqual(versions[0][4], "Example Press")
+        self.assertEqual(versions[0][6], "fetched")
+
+        with db.connect(self.database) as conn:
+            item_status = conn.execute("SELECT status FROM source_items WHERE id = ?", (item_id,)).fetchone()[0]
+            job = conn.execute("SELECT status, last_error, retry_at FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            failures = conn.execute("SELECT failures FROM automatic_failures WHERE job_id = ?", (job_id,)).fetchone()
+            passages = [r[0] for r in conn.execute("SELECT text FROM passages WHERE version_id = ?", (fetched_vid,))]
+            notes = [r[0] for r in conn.execute("SELECT note FROM captures WHERE item_id = ?", (item_id,))]
+        self.assertEqual(item_status, "proposed")
+        self.assertEqual(job, ("proposed", None, None))
+        self.assertIsNone(failures)
+        self.assertEqual(notes, ["PRIVATE-RECOVERY-NOTE"])
+        for p in passages:
+            self.assertNotIn("PRIVATE-RECOVERY-NOTE", p)
+
+        # Matching explicit fetched publisher also reuses fetched version.
+        with db.connect(self.database) as conn:
+            plan_match = recovery.plan_recovery(
+                conn, item_id, source_text=text, coverage="full", attribution="Example Press"
+            )
+            self.assertEqual(plan_match["version_plan"]["reused_version_id"], fetched_vid)
+
+        # Incompatible explicit attribution appends a new owner-supplied version.
+        recovery.commit_recovery(
+            self.database,
+            item_id,
+            source_text=text,
+            coverage="full",
+            attribution="Different Attribution",
+            confirm_token="tok-diff-attr",
+        )
+        versions = self._versions(item_id)
+        self.assertEqual(len(versions), 2)
+        self.assertEqual(versions[1][4], "Owner-supplied (Different Attribution)")
+        self.assertEqual(versions[1][6], "owner-supplied")
+
+    def test_compatible_policy_reuses_owner_supplied_when_attribution_omitted_and_handles_changes(self):
+        from holocron import db, recovery
+        text = "Owner supplied text retained with Alice attribution."
+        item_id, orig_vid, _ = self._seed_item_with_version(
+            text=text,
+            title="Alice Title",
+            publisher="Owner-supplied (Alice)",
+            coverage="full",
+            provenance="owner-supplied",
+        )
+
+        # Unlike direct paste, guided recovery reuses compatible owner-supplied version when attribution omitted.
+        with db.connect(self.database) as conn:
+            plan = recovery.plan_recovery(conn, item_id, source_text=text, coverage="full")
+            self.assertEqual(plan["version_plan"]["reused_version_id"], orig_vid)
+            self.assertEqual(plan["version_plan"]["resolved_publisher"], "Owner-supplied (Alice)")
+
+        # Explicit title change appends a new version and queues waiting work.
+        recovery.commit_recovery(
+            self.database,
+            item_id,
+            source_text=text,
+            coverage="full",
+            title="New Explicit Title",
+            confirm_token="tok-new-title",
+        )
+        # Changing coverage appends a new version.
+        recovery.commit_recovery(
+            self.database,
+            item_id,
+            source_text=text,
+            coverage="excerpt",
+            title="New Explicit Title",
+            confirm_token="tok-new-cov",
+        )
+        # Returning to earlier text A -> B -> A appends a new historical version with new revision fingerprint.
+        text_b = "Intermediate replacement text for revision history test."
+        recovery.commit_recovery(
+            self.database,
+            item_id,
+            source_text=text_b,
+            coverage="full",
+            title="Version B",
+            confirm_token="tok-b",
+        )
+        recovery.commit_recovery(
+            self.database,
+            item_id,
+            source_text=text,
+            coverage="full",
+            title="Alice Title",
+            attribution="Alice",
+            confirm_token="tok-a-again",
+        )
+        versions = self._versions(item_id)
+        self.assertEqual(len(versions), 5)
+        self.assertEqual(versions[0][2], versions[4][2])
+        self.assertNotEqual(versions[0][1], versions[4][1])
+        self.assertEqual(versions[4][6], "owner-supplied")
+        with db.connect(self.database) as conn:
+            job_status = conn.execute("SELECT status FROM jobs WHERE item_id = ?", (item_id,)).fetchone()[0]
+            item_status = conn.execute("SELECT status FROM source_items WHERE id = ?", (item_id,)).fetchone()[0]
+        self.assertEqual(job_status, "waiting")
+        self.assertEqual(item_status, "waiting_for_inference")
+
+        # Replay of earlier confirmation token returns original item without creating new version.
+        replayed = recovery.commit_recovery(
+            self.database, item_id, confirm_token="tok-b"
+        )
+        self.assertEqual(replayed, item_id)
+        self.assertEqual(len(self._versions(item_id)), 5)
+
+    def test_active_lease_on_target_rejects_commit_and_rolls_back(self):
+        from holocron import db, recovery
+        origin_id, _, _ = self._seed_item_with_version(
+            url="https://x.example/origin",
+            text="Origin placeholder text before linking.",
+            provenance="owner-supplied",
+        )
+        target_id, target_vid, _ = self._seed_item_with_version(
+            url="https://publisher.example/target",
+            text="Target text locked by active worker lease.",
+            provenance="fetched",
+        )
+        recovery.save_draft(
+            self.database,
+            origin_id,
+            target_url="https://publisher.example/target",
+            source_text="Supplied text targeting a leased source item.",
+            coverage="full",
+            note="Must stay in draft",
+        )
+        with db.connect(self.database) as conn:
+            conn.execute(
+                "UPDATE jobs SET status = 'running', lease_until = '2099-01-01T00:00:00+00:00', claim_token = 'tok' "
+                "WHERE item_id = ?",
+                (target_id,),
+            )
+        with self.assertRaisesRegex(ValueError, "Target source is currently processing"):
+            recovery.commit_recovery(self.database, origin_id)
+        self.assertEqual(len(self._versions(target_id)), 1)
+        self.assertEqual(self._versions(target_id)[0][0], target_vid)
+        with db.connect(self.database) as conn:
+            self.assertIsNotNone(recovery.get_draft(conn, origin_id))
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM source_associations").fetchone()[0], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

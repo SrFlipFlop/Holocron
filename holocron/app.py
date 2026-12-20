@@ -8,14 +8,13 @@ import html
 import json
 import os
 import re
-import sqlite3
 import ssl
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import acquisition_policy, review, discovery, kev, source_links, activity, workspace, reader_ui, runtime, recovery, recovery_ui, scheduling
+from . import acquisition_policy, processing_actions, review, discovery, kev, source_links, activity, workspace, reader_ui, runtime, recovery_http, recovery_ui
 from .workspace import page
 from .supervisor import Supervisor
 from .db import connect, initialize
@@ -32,19 +31,6 @@ _CSRF_INPUT_RE = re.compile(r'<input\b[^>]*\bname=["\']csrf_token["\'][^>]*>', r
 _DEFAULT_CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'"
 _WORKSPACE_CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; form-action 'self'; base-uri 'none'"
 _INTERACTIVE_CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'"
-_RECOVERY_DRAFT_FIELDS = frozenset({"target_url", "title", "attribution", "coverage", "source_text", "note"})
-_RECOVERY_DRAFT_POST_FIELDS = _RECOVERY_DRAFT_FIELDS | {"draft_revision", "client_token", "client_seq"}
-_RECOVERY_REVIEW_POST_FIELDS = _RECOVERY_DRAFT_FIELDS | {"draft_revision"}
-_RECOVERY_CONFIRM_POST_FIELDS = _RECOVERY_DRAFT_FIELDS | {"confirm_token"}
-_SMART_RECOVERY_POST_FIELDS = frozenset({
-    "smart_input",
-    "title",
-    "attribution",
-    "coverage",
-    "note",
-    "draft_revision",
-    "confirm_token",
-})
 
 
 def _inject_csrf_tokens(body, token):
@@ -76,116 +62,7 @@ def _safe_return_to(raw, default="/settings"):
     return raw
 
 
-def _waiting_item_status(connection, item_id):
-    has_unanalyzed_version = connection.execute(
-        "SELECT 1 FROM source_versions v "
-        "WHERE v.item_id = ? "
-        "AND v.id = (SELECT MAX(id) FROM source_versions WHERE item_id = v.item_id) "
-        "AND NOT EXISTS (SELECT 1 FROM analyses a WHERE a.version_id = v.id)",
-        (item_id,),
-    ).fetchone() is not None
-    return "waiting_for_inference" if has_unanalyzed_version else "captured"
-
-
-def _apply_owner_retry_or_refresh(
-    connection,
-    job_id,
-    item_id,
-    *,
-    refresh_requested=False,
-    existing_refresh_requested=None,
-    now=None,
-):
-
-    job_id = int(job_id)
-    item_id = int(item_id)
-    latest_version = connection.execute(
-        "SELECT provenance FROM source_versions WHERE item_id = ? ORDER BY id DESC LIMIT 1",
-        (item_id,),
-    ).fetchone()
-    if refresh_requested:
-        effective_refresh_requested = True
-    elif existing_refresh_requested is not None:
-        effective_refresh_requested = bool(existing_refresh_requested)
-    else:
-        job_refresh = connection.execute(
-            "SELECT refresh_requested FROM jobs WHERE id = ?",
-            (job_id,),
-        ).fetchone()
-        effective_refresh_requested = bool(job_refresh and job_refresh[0])
-
-    external_fetch_pending = (
-        (effective_refresh_requested or latest_version is None)
-        and (latest_version is None or latest_version[0] != "owner-supplied")
-    )
-    if external_fetch_pending:
-        now_val = datetime.now(timezone.utc) if now is None else now
-        retry_at = activity.observed_source_retry_at(connection, job_id, now_val)
-    else:
-        retry_at = None
-
-    if retry_at is not None:
-        if refresh_requested:
-            connection.execute(
-                "UPDATE jobs SET status = 'retry_at', retry_at = ?, refresh_requested = 1, "
-                "blocked_host = NULL, blocked_host_reason = NULL, blocked_host_approvable = 0 WHERE id = ?",
-                (retry_at, job_id),
-            )
-        else:
-            connection.execute(
-                "UPDATE jobs SET status = 'retry_at', retry_at = ?, "
-                "blocked_host = NULL, blocked_host_reason = NULL, blocked_host_approvable = 0 WHERE id = ?",
-                (retry_at, job_id),
-            )
-        connection.execute(
-            "UPDATE source_items SET status = 'retry_at' WHERE id = ?",
-            (item_id,),
-        )
-    else:
-        if refresh_requested:
-            connection.execute(
-                "UPDATE jobs SET status = 'waiting', retry_at = NULL, last_error = NULL, refresh_requested = 1, "
-                "blocked_host = NULL, blocked_host_reason = NULL, blocked_host_approvable = 0 WHERE id = ?",
-                (job_id,),
-            )
-            item_status = "captured"
-        else:
-            connection.execute(
-                "UPDATE jobs SET status = 'waiting', retry_at = NULL, last_error = NULL, "
-                "blocked_host = NULL, blocked_host_reason = NULL, blocked_host_approvable = 0 WHERE id = ?",
-                (job_id,),
-            )
-            item_status = _waiting_item_status(connection, item_id)
-        connection.execute(
-            "UPDATE source_items SET status = ? WHERE id = ?",
-            (item_status, item_id),
-        )
-    return retry_at
-
-
-def _maybe_upgrade_restricted_scope(connection, job_id, item_id):
-    """Promote pre-upgrade manual captures to 'personal' on explicit retry/refresh; never widen discovery."""
-    row = connection.execute(
-        "SELECT acquisition_scope FROM jobs WHERE id = ?",
-        (job_id,),
-    ).fetchone()
-    if not row or row[0] != "restricted":
-        return
-    is_discovery = connection.execute(
-        "SELECT 1 FROM discoveries WHERE item_id = ? LIMIT 1",
-        (item_id,),
-    ).fetchone() is not None
-    if is_discovery:
-        return
-    is_manual = connection.execute(
-        f"SELECT 1 FROM captures WHERE item_id = ? AND provenance IN {scheduling.MANUAL_PROVENANCES_SQL} LIMIT 1",
-        (item_id,),
-    ).fetchone() is not None
-    if is_manual:
-        connection.execute(
-            "UPDATE jobs SET acquisition_scope = 'personal' WHERE id = ?",
-            (job_id,),
-        )
+_apply_owner_retry_or_refresh = processing_actions.apply_owner_retry_or_refresh
 
 
 def approve_personal_host(connection, raw_host, *, job_id=None, reason="", now=None):
@@ -229,7 +106,7 @@ def approve_personal_host(connection, raw_host, *, job_id=None, reason="", now=N
     resumed = []
     deferred = []
     for jid, iid, refresh_req in eligible_rows:
-        retry_at = _apply_owner_retry_or_refresh(
+        retry_at = processing_actions.apply_owner_retry_or_refresh(
             connection,
             jid,
             iid,
@@ -324,47 +201,14 @@ class CaptureHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(content)
 
-    def _recovery_error_shell(self, connection):
-        # Engine settings should return to a readable page after a failed POST.
-        item_path = self.path.partition("/recover")[0]
-        return workspace.shell_context(connection, item_path, credentials=self.server.credentials)
-
-    def _respond_recovery_storage_error(
-        self,
-        item_id,
-        message,
-        *,
-        view="guide",
-        form_values=None,
-        draft_revision=None,
-    ):
-        rendered = None
-        shell = None
-        try:
-            with connect(self.server.database) as connection:
-                shell = self._recovery_error_shell(connection)
-                if view == "review":
-                    rendered = recovery_ui.render_review(connection, item_id, error=message)
-                else:
-                    rendered = recovery_ui.render_guide(
-                        connection,
-                        item_id,
-                        form_values=form_values,
-                        error=message,
-                        unsaved_edits=form_values is not None,
-                        revision_override=draft_revision,
-                    )
-        except (sqlite3.Error, OSError):
-            rendered = None
-            shell = None
-        if rendered is None:
-            rendered = recovery_ui.render_storage_fallback(
-                item_id,
-                message,
-                form_values=form_values,
-                draft_revision=draft_revision,
-            )
-        self.respond(500, page(*rendered, active="/inbox", shell=shell))
+    def _respond_http(self, response):
+        self.respond(
+            response.status,
+            response.body,
+            response.headers,
+            content_type=response.content_type,
+            csp=response.csp,
+        )
 
     def do_GET(self):
         if not self.authenticated():
@@ -433,30 +277,17 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 csp="default-src 'none'",
             )
             return
-        recover_get = re.fullmatch(r"/items/(\d+)/recover", route)
-        if recover_get:
-            qs = parse_qs(parsed_url.query)
-            with connect(self.server.database) as connection:
-                rendered = recovery_ui.render_guide(
-                    connection,
-                    int(recover_get[1]),
-                    saved_notice=bool(qs.get("saved")),
+        recovery_route = recovery_http.match_get_route(route)
+        if recovery_route is not None:
+            self._respond_http(
+                recovery_http.handle_get(
+                    recovery_route,
+                    parsed_url.query,
+                    database=self.server.database,
+                    credentials=self.server.credentials,
+                    request_path=self.path,
                 )
-                shell = workspace.shell_context(connection, self.path, credentials=self.server.credentials)
-            if rendered is None:
-                self.respond(404, page("Not found", "<p>Page not found.</p>", shell=shell))
-                return
-            self.respond(200, page(*rendered, active="/inbox", shell=shell))
-            return
-        recover_review_get = re.fullmatch(r"/items/(\d+)/recover/review", route)
-        if recover_review_get:
-            with connect(self.server.database) as connection:
-                rendered = recovery_ui.render_review(connection, int(recover_review_get[1]))
-                shell = workspace.shell_context(connection, self.path, credentials=self.server.credentials)
-            if rendered is None:
-                self.respond(404, page("Not found", "<p>Page not found.</p>", shell=shell))
-                return
-            self.respond(200, page(*rendered, active="/inbox", shell=shell))
+            )
             return
         if route == "/settings":
             with connect(self.server.database) as connection:
@@ -514,13 +345,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
         promote_post = re.fullmatch(r"/items/(\d+)/promote", self.path)
         recover_link_post = re.fullmatch(r"/items/(\d+)/recover/link", self.path)
         recover_text_post = re.fullmatch(r"/items/(\d+)/recover/text", self.path)
-        recover_draft_post = re.fullmatch(r"/items/(\d+)/recover/draft", self.path)
-        recover_review_post = re.fullmatch(r"/items/(\d+)/recover/review", self.path)
-        recover_confirm_post = re.fullmatch(r"/items/(\d+)/recover/confirm", self.path)
-        recover_discard_post = re.fullmatch(r"/items/(\d+)/recover/discard", self.path)
-        recover_smart_post = re.fullmatch(r"/items/([1-9][0-9]{0,18})/recover/smart", self.path)
-        if recover_smart_post and int(recover_smart_post[1]) > 2**63 - 1:
-            recover_smart_post = None
+        recovery_route = recovery_http.match_post_route(self.path)
         select_source_post = re.fullmatch(r"/items/(\d+)/select-source", self.path)
         capture_text_post = self.path == "/capture/text"
         if (
@@ -539,11 +364,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
             and not promote_post
             and not recover_link_post
             and not recover_text_post
-            and not recover_draft_post
-            and not recover_review_post
-            and not recover_confirm_post
-            and not recover_discard_post
-            and not recover_smart_post
+            and recovery_route is None
             and not select_source_post
             and not capture_text_post
         ):
@@ -587,9 +408,6 @@ class CaptureHandler(BaseHTTPRequestHandler):
             self.respond(415, page("Unsupported form", "<p>Submit the capture form.</p>"))
             return
         wants_json = "application/json" in (self.headers.get("Accept") or "").lower()
-        submitted_draft_fields = None
-        submitted_client_revision = None
-        submitted_smart_values = None
         try:
             size = int(self.headers.get("Content-Length", "0"))
             # Each Unicode character can require four UTF-8 bytes, each escaped
@@ -600,10 +418,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 if (
                     capture_text_post
                     or recover_text_post
-                    or recover_draft_post
-                    or recover_review_post
-                    or recover_confirm_post
-                    or recover_smart_post
+                    or (recovery_route is not None and recovery_http.uses_large_text_limit(recovery_route))
                 )
                 else 65536
             )
@@ -697,167 +512,17 @@ class CaptureHandler(BaseHTTPRequestHandler):
             if location:
                 self.respond(303, "", {"Location": location})
                 return
-            if recover_draft_post:
-                item_id = int(recover_draft_post[1])
-                if set(fields) - _RECOVERY_DRAFT_POST_FIELDS or any(len(values) != 1 for values in fields.values()):
-                    raise ValueError("Submit each recovery draft field once.")
-                submitted_draft_fields = {
-                    "target_url": fields.get("target_url", [""])[0],
-                    "title": fields.get("title", [""])[0],
-                    "attribution": fields.get("attribution", [""])[0],
-                    "coverage": (fields.get("coverage", ["excerpt"])[0] or "excerpt").strip(),
-                    "source_text": fields.get("source_text", [""])[0],
-                    "note": fields.get("note", [""])[0],
-                }
-                raw_rev = fields.get("draft_revision", [""])[0].strip()
-                if raw_rev:
-                    if not raw_rev.isascii() or not raw_rev.isdigit():
-                        raise ValueError("Invalid draft revision.")
-                    client_revision = int(raw_rev)
-                else:
-                    client_revision = None
-                submitted_client_revision = client_revision
-                raw_seq = fields.get("client_seq", [""])[0].strip()
-                if raw_seq:
-                    if not raw_seq.isascii() or not raw_seq.isdigit():
-                        raise ValueError("Invalid draft sequence.")
-                    client_seq = int(raw_seq)
-                else:
-                    client_seq = 0
-                client_token = fields.get("client_token", [""])[0].strip()
-                result = recovery.save_draft(
-                    self.server.database,
-                    item_id,
-                    client_revision=client_revision,
-                    client_token=client_token,
-                    client_seq=client_seq,
-                    **submitted_draft_fields,
+            if recovery_route is not None:
+                self._respond_http(
+                    recovery_http.handle_post(
+                        recovery_route,
+                        fields,
+                        database=self.server.database,
+                        credentials=self.server.credentials,
+                        request_path=self.path,
+                        wants_json=wants_json,
+                    )
                 )
-                if wants_json:
-                    self.respond(
-                        200,
-                        json.dumps(result),
-                        content_type="application/json; charset=utf-8",
-                        csp="default-src 'none'",
-                    )
-                    return
-                self.respond(303, "", {"Location": f"/items/{item_id}/recover?saved=1"})
-                return
-            if recover_review_post:
-                item_id = int(recover_review_post[1])
-                if set(fields) - _RECOVERY_REVIEW_POST_FIELDS or any(len(values) != 1 for values in fields.values()):
-                    raise ValueError("Submit each recovery field once.")
-                submitted_draft_fields = {
-                    "target_url": fields.get("target_url", [""])[0],
-                    "title": fields.get("title", [""])[0],
-                    "attribution": fields.get("attribution", [""])[0],
-                    "coverage": (fields.get("coverage", ["excerpt"])[0] or "excerpt").strip(),
-                    "source_text": fields.get("source_text", [""])[0],
-                    "note": fields.get("note", [""])[0],
-                }
-                raw_rev = fields.get("draft_revision", [""])[0].strip()
-                if raw_rev:
-                    if not raw_rev.isascii() or not raw_rev.isdigit():
-                        raise ValueError("Invalid draft revision.")
-                    client_revision = int(raw_rev)
-                else:
-                    client_revision = None
-                submitted_client_revision = client_revision
-                recovery.save_validated_review_draft(
-                    self.server.database,
-                    item_id,
-                    client_revision=client_revision,
-                    **submitted_draft_fields,
-                )
-                self.respond(303, "", {"Location": f"/items/{item_id}/recover/review"})
-                return
-            if recover_confirm_post:
-                item_id = int(recover_confirm_post[1])
-                if set(fields) - _RECOVERY_CONFIRM_POST_FIELDS or any(len(values) != 1 for values in fields.values()):
-                    raise ValueError("Submit each recovery confirmation field once.")
-                confirm_token = fields.get("confirm_token", [None])[0]
-                has_content_fields = bool(set(fields) & _RECOVERY_DRAFT_FIELDS)
-                if has_content_fields:
-                    target_id = recovery.commit_recovery(
-                        self.server.database,
-                        item_id,
-                        target_url=fields.get("target_url", [""])[0],
-                        title=fields.get("title", [""])[0],
-                        attribution=fields.get("attribution", [""])[0],
-                        coverage=(fields.get("coverage", ["excerpt"])[0] or "excerpt").strip(),
-                        source_text=fields.get("source_text", [""])[0],
-                        note=fields.get("note", [""])[0],
-                        confirm_token=confirm_token,
-                    )
-                else:
-                    target_id = recovery.commit_recovery(
-                        self.server.database,
-                        item_id,
-                        confirm_token=confirm_token,
-                    )
-                self.respond(303, "", {"Location": f"/items/{target_id}"})
-                return
-            if recover_discard_post:
-                item_id = int(recover_discard_post[1])
-                if fields:
-                    raise ValueError("Discard accepts no fields.")
-                recovery.discard_draft(self.server.database, item_id)
-                self.respond(303, "", {"Location": f"/items/{item_id}"})
-                return
-            if recover_smart_post:
-                item_id = int(recover_smart_post[1])
-                if set(fields) - _SMART_RECOVERY_POST_FIELDS or any(len(values) != 1 for values in fields.values()):
-                    raise ValueError("Submit each smart unblock field once.")
-                smart_input = fields.get("smart_input", [""])[0]
-                raw_rev = fields.get("draft_revision", [""])[0].strip()
-                if raw_rev:
-                    if not raw_rev.isascii() or not raw_rev.isdigit():
-                        raise ValueError("Invalid draft revision.")
-                    submitted_client_revision = int(raw_rev)
-                coverage = (fields.get("coverage", ["excerpt"])[0] or "excerpt").strip()
-                title_val = fields.get("title", [""])[0]
-                attribution_val = fields.get("attribution", [""])[0]
-                note_val = fields.get("note", [""])[0]
-                confirm_token = fields.get("confirm_token", [None])[0]
-                submitted_smart_values = {
-                    "smart_input": smart_input,
-                    "title": title_val,
-                    "attribution": attribution_val,
-                    "coverage": coverage,
-                    "note": note_val,
-                    "confirm_token": confirm_token or "",
-                }
-                parsed = recovery.parse_smart_input(smart_input)
-                submitted_draft_fields = {
-                    "target_url": parsed["target_url"],
-                    "title": title_val,
-                    "attribution": attribution_val,
-                    "coverage": coverage,
-                    "source_text": parsed["source_text"],
-                    "note": note_val,
-                }
-                target_id = recovery.commit_recovery(
-                    self.server.database,
-                    item_id,
-                    target_url=parsed["target_url"],
-                    title=title_val,
-                    attribution=attribution_val,
-                    coverage=coverage,
-                    source_text=parsed["source_text"],
-                    note=note_val,
-                    client_revision=submitted_client_revision,
-                    confirm_token=confirm_token,
-                )
-                location = f"/items/{target_id}"
-                if wants_json:
-                    self.respond(
-                        200,
-                        json.dumps({"ok": True, "target_item_id": target_id, "location": location}),
-                        content_type="application/json; charset=utf-8",
-                        csp="default-src 'none'",
-                    )
-                    return
-                self.respond(303, "", {"Location": location})
                 return
             if capture_text_post or recover_text_post:
                 allowed_fields = {"title", "attribution", "coverage", "source_text", "note"} | ({"url"} if capture_text_post else set())
@@ -919,7 +584,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     connection.execute("UPDATE jobs SET status='waiting' WHERE item_id=? AND status='proposed' AND EXISTS (SELECT 1 FROM source_versions v WHERE v.item_id=? AND v.id=(SELECT MAX(id) FROM source_versions WHERE item_id=v.item_id) AND NOT EXISTS (SELECT 1 FROM analyses a WHERE a.version_id=v.id))", (item_id,item_id))
                     connection.execute(
                         "UPDATE source_items SET status=? WHERE id=? AND EXISTS (SELECT 1 FROM jobs WHERE item_id=? AND status='waiting')",
-                        (_waiting_item_status(connection, item_id), item_id, item_id),
+                        (processing_actions.waiting_item_status(connection, item_id), item_id, item_id),
                     )
                 self.respond(303, "", {"Location": f"/items/{item_id}"})
                 return
@@ -943,33 +608,17 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     priority = int(fields["priority"][0])
                     if not -100 <= priority <= 100:
                         raise ValueError("Priority must be between -100 and 100.")
-                elif fields:
-                    raise ValueError("Retry accepts no fields.")
-                with connect(self.server.database) as connection:
-                    connection.execute("BEGIN IMMEDIATE")
-                    job = connection.execute(
-                        "SELECT item_id, status, refresh_requested FROM jobs WHERE id = ?",
-                        (job_id,),
-                    ).fetchone()
-                    if not job:
-                        raise ValueError("Job not found.")
-                    if action == "priority":
+                    with connect(self.server.database) as connection:
+                        connection.execute("BEGIN IMMEDIATE")
+                        if not connection.execute("SELECT 1 FROM jobs WHERE id = ?", (job_id,)).fetchone():
+                            raise ValueError("Job not found.")
                         connection.execute("UPDATE jobs SET priority = ? WHERE id = ?", (priority, job_id))
-                    elif job[1] not in ("running", "proposed", "resolved") and not source_links.is_resolved(connection, job[0]):
-                        # Unknown reset/auth pauses require an explicit owner retry; a known reset cannot be bypassed.
-                        connection.execute("DELETE FROM provider_auth_pause")
-                        connection.execute("DELETE FROM provider_pause WHERE retry_at IS NULL")
-                        connection.execute("DELETE FROM automatic_failures WHERE job_id=?", (job_id,))
-                        _maybe_upgrade_restricted_scope(connection, job_id, job[0])
-                        # Only the latest valid attempt may impose a publisher wait;
-                        # owner retry can clear our default transient-failure delay.
-                        _apply_owner_retry_or_refresh(
-                            connection,
-                            job_id,
-                            job[0],
-                            refresh_requested=False,
-                            existing_refresh_requested=bool(job[2]),
-                        )
+                else:
+                    if fields:
+                        raise ValueError("Retry accepts no fields.")
+                    with connect(self.server.database) as connection:
+                        connection.execute("BEGIN IMMEDIATE")
+                        processing_actions.retry_job(connection, job_id)
                 self.respond(303, "", {"Location": "/backlog"})
                 return
             if review_post or refresh_post:
@@ -983,18 +632,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         location = review.decide(connection, int(self.path.split("/")[2]), {k: v[0] for k,v in fields.items()})
                     else:
                         item_id = int(self.path.split("/")[2])
-                        job = connection.execute("SELECT status, id FROM jobs WHERE item_id=?", (item_id,)).fetchone()
-                        if not job or job[0] in ("running", "resolved") or source_links.is_resolved(connection, item_id):
-                            raise ValueError("Source does not exist, is currently processing, or is already resolved to another source.")
-                        latest_prov = connection.execute(
-                            "SELECT provenance FROM source_versions WHERE item_id=? ORDER BY id DESC LIMIT 1",
-                            (item_id,),
-                        ).fetchone()
-                        orig = connection.execute("SELECT original_url FROM source_items WHERE id=?", (item_id,)).fetchone()
-                        if (latest_prov and latest_prov[0] == "owner-supplied") or not (orig and orig[0].startswith(("http://", "https://"))):
-                            raise ValueError("Owner-supplied source text cannot be refreshed from an external URL; submit updated pasted text or link a direct source URL instead.")
-                        _maybe_upgrade_restricted_scope(connection, job[1], item_id)
-                        _apply_owner_retry_or_refresh(connection, job[1], item_id, refresh_requested=True)
+                        processing_actions.request_refresh(connection, item_id)
                         location = f"/items/{item_id}"
                 self.respond(303, "", {"Location": location})
                 return
@@ -1010,118 +648,19 @@ class CaptureHandler(BaseHTTPRequestHandler):
             else:
                 batch_id = capture_batch(self.server.database, lines, note)
                 location = f"/inbox?batch={batch_id}"
-        except recovery.StaleDraftError as error:
-            if recover_draft_post or recover_smart_post:
-                if wants_json:
-                    self.respond(
-                        409,
-                        json.dumps({
-                            "saved": False,
-                            "stale": True,
-                            "revision": error.current_revision,
-                            "error": str(error),
-                        }),
-                        content_type="application/json; charset=utf-8",
-                        csp="default-src 'none'",
-                    )
-                    return
-                with connect(self.server.database) as connection:
-                    rendered = recovery_ui.render_guide(
-                        connection,
-                        int((recover_draft_post or recover_smart_post)[1]),
-                        form_values=submitted_draft_fields,
-                        error=str(error),
-                        stale_conflict=True,
-                        revision_override=submitted_client_revision,
-                    )
-                    shell = self._recovery_error_shell(connection)
-                if rendered is not None:
-                    self.respond(409, page(*rendered, active="/inbox", shell=shell))
-                    return
-            if recover_review_post:
-                with connect(self.server.database) as connection:
-                    rendered = recovery_ui.render_guide(
-                        connection,
-                        int(recover_review_post[1]),
-                        form_values=submitted_draft_fields,
-                        error=str(error),
-                        stale_conflict=True,
-                        revision_override=submitted_client_revision,
-                    )
-                    shell = self._recovery_error_shell(connection)
-                if rendered is not None:
-                    self.respond(409, page(*rendered, active="/inbox", shell=shell))
-                    return
-            self.respond(409, page("Draft out of date", f'<p role="alert">{html.escape(str(error))}</p><p><a href="/">Back to inbox</a></p>'))
-            return
         except (ValueError, UnicodeError) as error:
-            if recover_draft_post:
-                if wants_json:
-                    self.respond(
-                        400,
-                        json.dumps({"saved": False, "error": str(error)}),
-                        content_type="application/json; charset=utf-8",
-                        csp="default-src 'none'",
+            if recovery_route is not None:
+                self._respond_http(
+                    recovery_http.handle_body_error(
+                        recovery_route,
+                        error,
+                        database=self.server.database,
+                        credentials=self.server.credentials,
+                        request_path=self.path,
+                        wants_json=wants_json,
                     )
-                    return
-                with connect(self.server.database) as connection:
-                    rendered = recovery_ui.render_guide(
-                        connection,
-                        int(recover_draft_post[1]),
-                        form_values=submitted_draft_fields,
-                        error=str(error),
-                        revision_override=submitted_client_revision,
-                    )
-                    shell = self._recovery_error_shell(connection)
-                if rendered is not None:
-                    self.respond(400, page(*rendered, active="/inbox", shell=shell))
-                    return
-            if recover_review_post:
-                with connect(self.server.database) as connection:
-                    rendered = recovery_ui.render_guide(
-                        connection,
-                        int(recover_review_post[1]),
-                        form_values=submitted_draft_fields,
-                        error=str(error),
-                        revision_override=submitted_client_revision,
-                    )
-                    shell = self._recovery_error_shell(connection)
-                if rendered is not None:
-                    self.respond(400, page(*rendered, active="/inbox", shell=shell))
-                    return
-            if recover_confirm_post:
-                with connect(self.server.database) as connection:
-                    rendered = recovery_ui.render_review(
-                        connection,
-                        int(recover_confirm_post[1]),
-                        error=str(error),
-                    )
-                    shell = self._recovery_error_shell(connection)
-                if rendered is not None:
-                    self.respond(400, page(*rendered, active="/inbox", shell=shell))
-                    return
-            if recover_smart_post:
-                if wants_json:
-                    self.respond(
-                        400,
-                        json.dumps({"ok": False, "error": str(error)}),
-                        content_type="application/json; charset=utf-8",
-                        csp="default-src 'none'",
-                    )
-                    return
-                item_id = int(recover_smart_post[1])
-                with connect(self.server.database) as connection:
-                    rendered = reader_ui.render_item(
-                        connection,
-                        item_id,
-                        smart_error=str(error),
-                        smart_form_values=submitted_smart_values,
-                        smart_revision=submitted_client_revision,
-                    )
-                    shell = self._recovery_error_shell(connection)
-                if rendered is not None:
-                    self.respond(400, page(*rendered, active="/inbox", shell=shell))
-                    return
+                )
+                return
             if self.path == "/settings":
                 if wants_json:
                     self.respond(
@@ -1146,69 +685,6 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 return
             self.respond(400, page("Invalid capture", f'<p>{html.escape(str(error))}</p><p><a href="/">Back to inbox</a></p>'))
             return
-        except (sqlite3.Error, OSError):
-            if recover_draft_post:
-                item_id = int(recover_draft_post[1])
-                msg = "Unable to save recovery draft to local storage. Try again."
-                if wants_json:
-                    self.respond(
-                        500,
-                        json.dumps({"saved": False, "error": msg}),
-                        content_type="application/json; charset=utf-8",
-                        csp="default-src 'none'",
-                    )
-                    return
-                self._respond_recovery_storage_error(
-                    item_id,
-                    msg,
-                    view="guide",
-                    form_values=submitted_draft_fields,
-                    draft_revision=submitted_client_revision,
-                )
-                return
-            if recover_review_post:
-                self._respond_recovery_storage_error(
-                    int(recover_review_post[1]),
-                    "Unable to save recovery draft for review due to a local storage error. Your inputs remain available; retry when storage is ready.",
-                    view="guide",
-                    form_values=submitted_draft_fields,
-                    draft_revision=submitted_client_revision,
-                )
-                return
-            if recover_confirm_post:
-                self._respond_recovery_storage_error(
-                    int(recover_confirm_post[1]),
-                    "Unable to commit recovery due to a local storage error. Any previously saved draft remains intact; retry or return to edit.",
-                    view="review",
-                )
-                return
-            if recover_discard_post:
-                self._respond_recovery_storage_error(
-                    int(recover_discard_post[1]),
-                    "Unable to discard the recovery draft due to a local storage error. Your original capture is untouched; try again.",
-                    view="guide",
-                )
-                return
-            if recover_smart_post:
-                item_id = int(recover_smart_post[1])
-                msg = "Unable to commit recovery due to a local storage error. Any previously saved draft remains intact; retry or return to edit."
-                if wants_json:
-                    self.respond(
-                        500,
-                        json.dumps({"ok": False, "error": msg}),
-                        content_type="application/json; charset=utf-8",
-                        csp="default-src 'none'",
-                    )
-                    return
-                self._respond_recovery_storage_error(
-                    item_id,
-                    msg,
-                    view="guide",
-                    form_values=submitted_draft_fields,
-                    draft_revision=submitted_client_revision,
-                )
-                return
-            raise
         self.respond(303, "", {"Location": location})
 
 
