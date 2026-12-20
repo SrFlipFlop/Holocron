@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import acquisition_policy, review, discovery, kev, source_links, activity, workspace, reader_ui, runtime, recovery_http, recovery_ui, scheduling
+from . import acquisition_policy, processing_actions, review, discovery, kev, source_links, activity, workspace, reader_ui, runtime, recovery_http, recovery_ui
 from .workspace import page
 from .supervisor import Supervisor
 from .db import connect, initialize
@@ -62,116 +62,7 @@ def _safe_return_to(raw, default="/settings"):
     return raw
 
 
-def _waiting_item_status(connection, item_id):
-    has_unanalyzed_version = connection.execute(
-        "SELECT 1 FROM source_versions v "
-        "WHERE v.item_id = ? "
-        "AND v.id = (SELECT MAX(id) FROM source_versions WHERE item_id = v.item_id) "
-        "AND NOT EXISTS (SELECT 1 FROM analyses a WHERE a.version_id = v.id)",
-        (item_id,),
-    ).fetchone() is not None
-    return "waiting_for_inference" if has_unanalyzed_version else "captured"
-
-
-def _apply_owner_retry_or_refresh(
-    connection,
-    job_id,
-    item_id,
-    *,
-    refresh_requested=False,
-    existing_refresh_requested=None,
-    now=None,
-):
-
-    job_id = int(job_id)
-    item_id = int(item_id)
-    latest_version = connection.execute(
-        "SELECT provenance FROM source_versions WHERE item_id = ? ORDER BY id DESC LIMIT 1",
-        (item_id,),
-    ).fetchone()
-    if refresh_requested:
-        effective_refresh_requested = True
-    elif existing_refresh_requested is not None:
-        effective_refresh_requested = bool(existing_refresh_requested)
-    else:
-        job_refresh = connection.execute(
-            "SELECT refresh_requested FROM jobs WHERE id = ?",
-            (job_id,),
-        ).fetchone()
-        effective_refresh_requested = bool(job_refresh and job_refresh[0])
-
-    external_fetch_pending = (
-        (effective_refresh_requested or latest_version is None)
-        and (latest_version is None or latest_version[0] != "owner-supplied")
-    )
-    if external_fetch_pending:
-        now_val = datetime.now(timezone.utc) if now is None else now
-        retry_at = activity.observed_source_retry_at(connection, job_id, now_val)
-    else:
-        retry_at = None
-
-    if retry_at is not None:
-        if refresh_requested:
-            connection.execute(
-                "UPDATE jobs SET status = 'retry_at', retry_at = ?, refresh_requested = 1, "
-                "blocked_host = NULL, blocked_host_reason = NULL, blocked_host_approvable = 0 WHERE id = ?",
-                (retry_at, job_id),
-            )
-        else:
-            connection.execute(
-                "UPDATE jobs SET status = 'retry_at', retry_at = ?, "
-                "blocked_host = NULL, blocked_host_reason = NULL, blocked_host_approvable = 0 WHERE id = ?",
-                (retry_at, job_id),
-            )
-        connection.execute(
-            "UPDATE source_items SET status = 'retry_at' WHERE id = ?",
-            (item_id,),
-        )
-    else:
-        if refresh_requested:
-            connection.execute(
-                "UPDATE jobs SET status = 'waiting', retry_at = NULL, last_error = NULL, refresh_requested = 1, "
-                "blocked_host = NULL, blocked_host_reason = NULL, blocked_host_approvable = 0 WHERE id = ?",
-                (job_id,),
-            )
-            item_status = "captured"
-        else:
-            connection.execute(
-                "UPDATE jobs SET status = 'waiting', retry_at = NULL, last_error = NULL, "
-                "blocked_host = NULL, blocked_host_reason = NULL, blocked_host_approvable = 0 WHERE id = ?",
-                (job_id,),
-            )
-            item_status = _waiting_item_status(connection, item_id)
-        connection.execute(
-            "UPDATE source_items SET status = ? WHERE id = ?",
-            (item_status, item_id),
-        )
-    return retry_at
-
-
-def _maybe_upgrade_restricted_scope(connection, job_id, item_id):
-    """Promote pre-upgrade manual captures to 'personal' on explicit retry/refresh; never widen discovery."""
-    row = connection.execute(
-        "SELECT acquisition_scope FROM jobs WHERE id = ?",
-        (job_id,),
-    ).fetchone()
-    if not row or row[0] != "restricted":
-        return
-    is_discovery = connection.execute(
-        "SELECT 1 FROM discoveries WHERE item_id = ? LIMIT 1",
-        (item_id,),
-    ).fetchone() is not None
-    if is_discovery:
-        return
-    is_manual = connection.execute(
-        f"SELECT 1 FROM captures WHERE item_id = ? AND provenance IN {scheduling.MANUAL_PROVENANCES_SQL} LIMIT 1",
-        (item_id,),
-    ).fetchone() is not None
-    if is_manual:
-        connection.execute(
-            "UPDATE jobs SET acquisition_scope = 'personal' WHERE id = ?",
-            (job_id,),
-        )
+_apply_owner_retry_or_refresh = processing_actions.apply_owner_retry_or_refresh
 
 
 def approve_personal_host(connection, raw_host, *, job_id=None, reason="", now=None):
@@ -215,7 +106,7 @@ def approve_personal_host(connection, raw_host, *, job_id=None, reason="", now=N
     resumed = []
     deferred = []
     for jid, iid, refresh_req in eligible_rows:
-        retry_at = _apply_owner_retry_or_refresh(
+        retry_at = processing_actions.apply_owner_retry_or_refresh(
             connection,
             jid,
             iid,
@@ -693,7 +584,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     connection.execute("UPDATE jobs SET status='waiting' WHERE item_id=? AND status='proposed' AND EXISTS (SELECT 1 FROM source_versions v WHERE v.item_id=? AND v.id=(SELECT MAX(id) FROM source_versions WHERE item_id=v.item_id) AND NOT EXISTS (SELECT 1 FROM analyses a WHERE a.version_id=v.id))", (item_id,item_id))
                     connection.execute(
                         "UPDATE source_items SET status=? WHERE id=? AND EXISTS (SELECT 1 FROM jobs WHERE item_id=? AND status='waiting')",
-                        (_waiting_item_status(connection, item_id), item_id, item_id),
+                        (processing_actions.waiting_item_status(connection, item_id), item_id, item_id),
                     )
                 self.respond(303, "", {"Location": f"/items/{item_id}"})
                 return
@@ -717,33 +608,17 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     priority = int(fields["priority"][0])
                     if not -100 <= priority <= 100:
                         raise ValueError("Priority must be between -100 and 100.")
-                elif fields:
-                    raise ValueError("Retry accepts no fields.")
-                with connect(self.server.database) as connection:
-                    connection.execute("BEGIN IMMEDIATE")
-                    job = connection.execute(
-                        "SELECT item_id, status, refresh_requested FROM jobs WHERE id = ?",
-                        (job_id,),
-                    ).fetchone()
-                    if not job:
-                        raise ValueError("Job not found.")
-                    if action == "priority":
+                    with connect(self.server.database) as connection:
+                        connection.execute("BEGIN IMMEDIATE")
+                        if not connection.execute("SELECT 1 FROM jobs WHERE id = ?", (job_id,)).fetchone():
+                            raise ValueError("Job not found.")
                         connection.execute("UPDATE jobs SET priority = ? WHERE id = ?", (priority, job_id))
-                    elif job[1] not in ("running", "proposed", "resolved") and not source_links.is_resolved(connection, job[0]):
-                        # Unknown reset/auth pauses require an explicit owner retry; a known reset cannot be bypassed.
-                        connection.execute("DELETE FROM provider_auth_pause")
-                        connection.execute("DELETE FROM provider_pause WHERE retry_at IS NULL")
-                        connection.execute("DELETE FROM automatic_failures WHERE job_id=?", (job_id,))
-                        _maybe_upgrade_restricted_scope(connection, job_id, job[0])
-                        # Only the latest valid attempt may impose a publisher wait;
-                        # owner retry can clear our default transient-failure delay.
-                        _apply_owner_retry_or_refresh(
-                            connection,
-                            job_id,
-                            job[0],
-                            refresh_requested=False,
-                            existing_refresh_requested=bool(job[2]),
-                        )
+                else:
+                    if fields:
+                        raise ValueError("Retry accepts no fields.")
+                    with connect(self.server.database) as connection:
+                        connection.execute("BEGIN IMMEDIATE")
+                        processing_actions.retry_job(connection, job_id)
                 self.respond(303, "", {"Location": "/backlog"})
                 return
             if review_post or refresh_post:
@@ -757,18 +632,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         location = review.decide(connection, int(self.path.split("/")[2]), {k: v[0] for k,v in fields.items()})
                     else:
                         item_id = int(self.path.split("/")[2])
-                        job = connection.execute("SELECT status, id FROM jobs WHERE item_id=?", (item_id,)).fetchone()
-                        if not job or job[0] in ("running", "resolved") or source_links.is_resolved(connection, item_id):
-                            raise ValueError("Source does not exist, is currently processing, or is already resolved to another source.")
-                        latest_prov = connection.execute(
-                            "SELECT provenance FROM source_versions WHERE item_id=? ORDER BY id DESC LIMIT 1",
-                            (item_id,),
-                        ).fetchone()
-                        orig = connection.execute("SELECT original_url FROM source_items WHERE id=?", (item_id,)).fetchone()
-                        if (latest_prov and latest_prov[0] == "owner-supplied") or not (orig and orig[0].startswith(("http://", "https://"))):
-                            raise ValueError("Owner-supplied source text cannot be refreshed from an external URL; submit updated pasted text or link a direct source URL instead.")
-                        _maybe_upgrade_restricted_scope(connection, job[1], item_id)
-                        _apply_owner_retry_or_refresh(connection, job[1], item_id, refresh_requested=True)
+                        processing_actions.request_refresh(connection, item_id)
                         location = f"/items/{item_id}"
                 self.respond(303, "", {"Location": location})
                 return
