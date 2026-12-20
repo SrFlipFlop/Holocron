@@ -1280,6 +1280,11 @@ class DirectPasteRetentionCharacterizationTest(unittest.TestCase):
         self.assertEqual(versions[0][2], versions[2][2])
         self.assertNotEqual(versions[0][1], versions[2][1])
         self.assertNotEqual(versions[0][0], versions[2][0])
+        for version in versions:
+            self.assertEqual(version[6], "owner-supplied")
+        item_status, job, _ = self._job_and_item(item_id)
+        self.assertEqual(item_status, "waiting_for_inference")
+        self.assertEqual(job[1], "waiting")
         with db.connect(self.database) as conn:
             p_count = conn.execute(
                 "SELECT COUNT(*) FROM passages WHERE version_id = ?", (versions[0][0],)
@@ -1357,6 +1362,75 @@ class DirectPasteRetentionCharacterizationTest(unittest.TestCase):
             )
             self.assertIsNone(strict_plan.reused_version_id)
             self.assertIsNotNone(compat_plan.reused_version_id)
+
+    def test_strict_policy_falls_back_to_discovery_title_when_latest_version_title_is_null(self):
+        import sqlite3
+        from holocron import source_versions
+
+        prepared = source_versions.prepare_supplied_text(
+            "Fallback passage text used only when no prior title exists.",
+            coverage="full",
+        )
+        conn = sqlite3.connect(":memory:")
+        try:
+            conn.executescript(
+                """
+                CREATE TABLE source_versions (
+                    id INTEGER PRIMARY KEY,
+                    item_id INTEGER NOT NULL,
+                    content_fingerprint TEXT NOT NULL,
+                    coverage TEXT NOT NULL,
+                    provenance TEXT NOT NULL,
+                    title TEXT,
+                    publisher TEXT NOT NULL
+                );
+                CREATE TABLE discoveries (
+                    id INTEGER PRIMARY KEY,
+                    item_id INTEGER NOT NULL,
+                    title TEXT
+                );
+                CREATE TABLE analyses (
+                    id INTEGER PRIMARY KEY,
+                    version_id INTEGER NOT NULL
+                );
+                CREATE TABLE proposals (
+                    id INTEGER PRIMARY KEY,
+                    analysis_id INTEGER NOT NULL
+                );
+                """
+            )
+            conn.execute(
+                "INSERT INTO source_versions "
+                "(item_id, content_fingerprint, coverage, provenance, title, publisher) "
+                "VALUES (1, 'other-fp', 'full', 'fetched', NULL, 'Example Press')"
+            )
+            conn.execute(
+                "INSERT INTO discoveries (item_id, title) VALUES (1, 'Discovery Fallback Title')"
+            )
+            strict_plan = source_versions.plan_supplied_text_retention(
+                conn, 1, prepared, reuse_policy="strict"
+            )
+            compat_plan = source_versions.plan_supplied_text_retention(
+                conn, 1, prepared, reuse_policy="compatible_fetched"
+            )
+            self.assertEqual(strict_plan.resolved_title, "Discovery Fallback Title")
+            self.assertEqual(compat_plan.resolved_title, prepared.passages[0][:120])
+
+            # Empty string title is non-NULL in SQL COALESCE, so strict keeps '' -> passage fallback.
+            conn.execute(
+                "INSERT INTO source_versions "
+                "(item_id, content_fingerprint, coverage, provenance, title, publisher) "
+                "VALUES (2, 'other-fp', 'full', 'fetched', '', 'Example Press')"
+            )
+            conn.execute(
+                "INSERT INTO discoveries (item_id, title) VALUES (2, 'Unused Discovery Title')"
+            )
+            empty_title_plan = source_versions.plan_supplied_text_retention(
+                conn, 2, prepared, reuse_policy="strict"
+            )
+            self.assertEqual(empty_title_plan.resolved_title, prepared.passages[0][:120])
+        finally:
+            conn.close()
 
 
 if __name__ == "__main__":

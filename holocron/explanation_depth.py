@@ -17,7 +17,6 @@ class _DepthProfile:
     key: str
     label: str
     detailed_summary_words: str
-    takeaway_sentences: str
     settings_takeaways: str
     guidance_takeaways: str
 
@@ -29,7 +28,6 @@ _PROFILES = {
             key="modest",
             label="Modest",
             detailed_summary_words="200–300",
-            takeaway_sentences="2",
             settings_takeaways="two-sentence takeaways",
             guidance_takeaways="takeaways of 2 sentences each",
         ),
@@ -37,7 +35,6 @@ _PROFILES = {
             key="fuller",
             label="Fuller",
             detailed_summary_words="300–500",
-            takeaway_sentences="2–4",
             settings_takeaways="takeaways of 2–4 sentences",
             guidance_takeaways="takeaways of 2–4 sentences each",
         ),
@@ -45,7 +42,6 @@ _PROFILES = {
             key="deep",
             label="Deep",
             detailed_summary_words="700–1000",
-            takeaway_sentences="4–6",
             settings_takeaways="expanded takeaways",
             guidance_takeaways="expanded takeaways of 4–6 sentences each",
         ),

@@ -2,6 +2,9 @@
 
 from dataclasses import dataclass
 import hashlib
+from typing import Literal
+
+ReusePolicy = Literal["strict", "compatible_fetched"]
 
 VALID_COVERAGES = ("full", "excerpt", "abstract-only")
 MAX_TITLE_LENGTH = 300
@@ -92,7 +95,7 @@ def prepare_supplied_text(source_text, *, coverage, title="", attribution=""):
     )
 
 
-def plan_supplied_text_retention(connection, item_id, prepared, *, reuse_policy):
+def plan_supplied_text_retention(connection, item_id, prepared, *, reuse_policy: ReusePolicy):
     """Compute a read-only retention plan for supplied text under an explicit reuse policy."""
     if reuse_policy not in _VALID_REUSE_POLICIES:
         raise ValueError(
@@ -108,14 +111,14 @@ def plan_supplied_text_retention(connection, item_id, prepared, *, reuse_policy)
 
     previous_version_id = latest[0] if latest else None
     prior_title = ""
-    if latest:
-        prior_title = latest[4] or ""
-    elif item_id is not None:
+    if latest and latest[4] is not None:
+        prior_title = latest[4]
+    elif item_id is not None and (latest is None or reuse_policy == "strict"):
         row = connection.execute(
             "SELECT title FROM discoveries WHERE item_id = ? ORDER BY id LIMIT 1",
             (item_id,),
         ).fetchone()
-        prior_title = row[0] if row else ""
+        prior_title = (row[0] or "") if row else ""
 
     resolved_title = prepared.explicit_title or prior_title or prepared.passages[0][:120]
     resolved_publisher = prepared.default_publisher
@@ -201,7 +204,7 @@ def sync_post_retention_job(connection, item_id, version_id, *, now):
     return job_status, item_status
 
 
-def retain_supplied_text(connection, item_id, prepared, *, observed_at, reuse_policy):
+def retain_supplied_text(connection, item_id, prepared, *, observed_at, reuse_policy: ReusePolicy):
     """Re-evaluate reuse inside the caller's locked transaction, retain if needed, and sync job."""
     plan = plan_supplied_text_retention(
         connection,

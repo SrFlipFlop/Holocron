@@ -218,21 +218,9 @@ def _render_validation_error(
     submitted_client_revision=None,
     submitted_smart_values=None,
 ):
-    if route.action == "draft":
-        if wants_json:
-            return _json_response(400, {"saved": False, "error": str(error)})
-        with connect(database) as connection:
-            rendered = recovery_ui.render_guide(
-                connection,
-                route.item_id,
-                form_values=submitted_draft_fields,
-                error=str(error),
-                revision_override=submitted_client_revision,
-            )
-            shell = _recovery_error_shell(connection, request_path, credentials)
-        if rendered is not None:
-            return HttpResponse(400, page(*rendered, active="/inbox", shell=shell))
-    elif route.action == "review":
+    if route.action == "draft" and wants_json:
+        return _json_response(400, {"saved": False, "error": str(error)})
+    if route.action in ("draft", "review"):
         with connect(database) as connection:
             rendered = recovery_ui.render_guide(
                 connection,
@@ -413,27 +401,21 @@ def handle_post(route, fields, *, database, credentials, request_path, wants_jso
         submitted_client_revision = _parse_nonneg_int(
             fields, "draft_revision", "Invalid draft revision."
         )
-        coverage = (fields.get("coverage", ["excerpt"])[0] or "excerpt").strip()
-        title_val = fields.get("title", [""])[0]
-        attribution_val = fields.get("attribution", [""])[0]
-        note_val = fields.get("note", [""])[0]
+        content_fields = _parse_content_fields(fields)
         confirm_token = fields.get("confirm_token", [None])[0]
         submitted_smart_values = {
             "smart_input": smart_input,
-            "title": title_val,
-            "attribution": attribution_val,
-            "coverage": coverage,
-            "note": note_val,
+            "title": content_fields["title"],
+            "attribution": content_fields["attribution"],
+            "coverage": content_fields["coverage"],
+            "note": content_fields["note"],
             "confirm_token": confirm_token or "",
         }
         parsed = recovery.parse_smart_input(smart_input)
         submitted_draft_fields = {
+            **content_fields,
             "target_url": parsed["target_url"],
-            "title": title_val,
-            "attribution": attribution_val,
-            "coverage": coverage,
             "source_text": parsed["source_text"],
-            "note": note_val,
         }
         target_id = recovery.commit_recovery(
             database,

@@ -1898,6 +1898,12 @@ class GuidedRecoveryRetentionCharacterizationTest(unittest.TestCase):
         self.assertEqual(len(versions), 5)
         self.assertEqual(versions[0][2], versions[4][2])
         self.assertNotEqual(versions[0][1], versions[4][1])
+        self.assertEqual(versions[4][6], "owner-supplied")
+        with db.connect(self.database) as conn:
+            job_status = conn.execute("SELECT status FROM jobs WHERE item_id = ?", (item_id,)).fetchone()[0]
+            item_status = conn.execute("SELECT status FROM source_items WHERE id = ?", (item_id,)).fetchone()[0]
+        self.assertEqual(job_status, "waiting")
+        self.assertEqual(item_status, "waiting_for_inference")
 
         # Replay of earlier confirmation token returns original item without creating new version.
         replayed = recovery.commit_recovery(
