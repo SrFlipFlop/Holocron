@@ -1486,6 +1486,200 @@ function waitFor(pred, timeoutMs = 4000) {
         _, intact_guide, _ = self.request(f"{item_path}/recover")
         self.assertIn("Saved draft that must survive simulated storage failure", intact_guide)
 
+    def test_invalid_submission_then_concurrent_save_then_resubmit_conflicts_409(self):
+        import re as _re
+
+        _, _, loc = self.request("/capture", data={"url": "https://x.com/race/status/45", "note": "Keep origin"})
+        item_path = loc.removeprefix(self.base)
+        item_id = int(item_path.rsplit("/", 1)[1])
+
+        # Seed initial draft so guide starts at revision R >= 1.
+        s0, _, r0 = self._post_json(
+            f"{item_path}/recover/draft",
+            {
+                "draft_revision": "0",
+                "target_url": "https://example.com/initial",
+                "title": "Initial Title",
+                "attribution": "Initial Author",
+                "coverage": "excerpt",
+                "source_text": "Initial draft text saved before tab conflict.",
+                "note": "Initial note",
+            },
+        )
+        self.assertEqual(s0, 200)
+        rev_r = json.loads(r0)["revision"]
+        self.assertGreaterEqual(rev_r, 1)
+
+        # Load guide page at revision R and verify form carries R.
+        status, guide_html, _ = self.request(f"{item_path}/recover")
+        self.assertEqual(status, 200)
+        rev_match = _re.search(r'<input type="hidden" name="draft_revision" value="(\d+)">', guide_html)
+        self.assertIsNotNone(rev_match)
+        self.assertEqual(int(rev_match.group(1)), rev_r)
+
+        # Invalid submission carrying draft_revision=R -> 400 preserves submitted values AND draft_revision=R.
+        bad_payload = {
+            "draft_revision": str(rev_r),
+            "target_url": "http://127.0.0.1/private-bad",
+            "title": "Edited In Tab 1",
+            "attribution": "Tab 1 Author",
+            "coverage": "excerpt",
+            "source_text": "Tab 1 edited text preserved across validation error.",
+            "note": "Tab 1 private note",
+        }
+        err_status, err_html, _ = self.request(f"{item_path}/recover/review", data=bad_payload)
+        self.assertEqual(err_status, 400)
+        self.assertIn('role="alert"', err_html)
+        for expected in (
+            "http://127.0.0.1/private-bad",
+            "Edited In Tab 1",
+            "Tab 1 Author",
+            "Tab 1 edited text preserved across validation error.",
+            "Tab 1 private note",
+            f'data-draft-revision="{rev_r}"',
+            f'<input type="hidden" name="draft_revision" value="{rev_r}">',
+        ):
+            self.assertIn(expected, err_html)
+
+        # Extract the carried revision from the 400 error page (simulating user editing directly on that page).
+        err_rev_match = _re.search(r'<input type="hidden" name="draft_revision" value="(\d+)">', err_html)
+        self.assertIsNotNone(err_rev_match)
+        carried_rev = err_rev_match.group(1)
+        self.assertEqual(carried_rev, str(rev_r))
+
+        # Another tab saves a newer valid draft (advancing revision to R+1).
+        tab2_text = "Newer valid draft saved in tab 2 that must not be overwritten."
+        s2, _, r2 = self._post_json(
+            f"{item_path}/recover/draft",
+            {
+                "draft_revision": str(rev_r),
+                "client_token": "tab-2",
+                "client_seq": "1",
+                "target_url": "https://example.com/tab-2-winner",
+                "title": "Tab 2 Winner",
+                "attribution": "Tab 2 Author",
+                "coverage": "full",
+                "source_text": tab2_text,
+                "note": "Tab 2 note",
+            },
+        )
+        self.assertEqual(s2, 200)
+        rev_next = json.loads(r2)["revision"]
+        self.assertEqual(rev_next, rev_r + 1)
+
+        # Resubmit corrected form from the original 400 error page carrying draft_revision=R -> 409 stale conflict.
+        corrected_payload = dict(bad_payload)
+        corrected_payload["draft_revision"] = carried_rev
+        corrected_payload["target_url"] = "https://example.com/tab-1-corrected"
+        conflict_status, conflict_html, _ = self.request(f"{item_path}/recover/review", data=corrected_payload)
+        self.assertEqual(conflict_status, 409)
+        self.assertIn('data-draft-state="error"', conflict_html)
+        self.assertIn("out of date", conflict_html.lower())
+        self.assertIn(f'name="draft_revision" value="{rev_r}"', conflict_html)
+
+        # Database retains tab 2's newer saved draft (R+1), not overwritten by tab 1.
+        from holocron import recovery as recovery_mod
+        with app.connect(self.database) as conn:
+            saved_draft = recovery_mod.get_draft(conn, item_id)
+        self.assertIsNotNone(saved_draft)
+        self.assertEqual(saved_draft["revision"], rev_next)
+        self.assertEqual(saved_draft["target_url"], "https://example.com/tab-2-winner")
+        self.assertEqual(saved_draft["title"], "Tab 2 Winner")
+        self.assertEqual(saved_draft["source_text"], tab2_text)
+
+        # Repeated confirmation stays idempotent and discard removes draft safely without deleting original capture.
+        review_status, review_html, _ = self.request(
+            f"{item_path}/recover/review",
+            data={
+                "draft_revision": str(rev_next),
+                "target_url": saved_draft["target_url"],
+                "title": saved_draft["title"],
+                "attribution": saved_draft["attribution"],
+                "coverage": saved_draft["coverage"],
+                "source_text": saved_draft["source_text"],
+                "note": saved_draft["note"],
+            },
+        )
+        self.assertEqual(review_status, 200)
+        token = _re.search(r'name="confirm_token" value="([^"]+)"', review_html).group(1)
+        c1_status, _, c1_loc = self.request(f"{item_path}/recover/confirm", data={"confirm_token": token})
+        c2_status, _, c2_loc = self.request(f"{item_path}/recover/confirm", data={"confirm_token": token})
+        self.assertEqual(c1_status, 200)
+        self.assertEqual(c2_status, 200)
+        self.assertEqual(c1_loc, c2_loc)
+        target_id = int(c1_loc.rsplit("/", 1)[1])
+        with app.connect(self.database) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM source_versions WHERE item_id = ?", (target_id,)).fetchone()[0], 1)
+
+        # Discard on a fresh draft leaves original capture intact.
+        _, _, d_loc = self.request("/capture", data={"url": "https://x.com/race/status/46", "note": "Keep discard origin"})
+        d_path = d_loc.removeprefix(self.base)
+        self.assertEqual(self._post_json(f"{d_path}/recover/draft", {"source_text": "Temp draft to discard."})[0], 200)
+        discard_status, discard_html, discard_loc = self.request(f"{d_path}/recover/discard", data={})
+        self.assertEqual(discard_status, 200)
+        self.assertEqual(discard_loc.removeprefix(self.base), d_path)
+        self.assertIn("Keep discard origin", discard_html)
+        with app.connect(self.database) as conn:
+            d_id = int(d_path.rsplit("/", 1)[1])
+            self.assertIsNone(recovery_mod.get_draft(conn, d_id))
+
+    def test_recovery_body_errors_preserve_status_and_content_type(self):
+        import base64
+
+        _, _, loc = self.request("/capture", data={"url": "https://x.com/body/status/45"})
+        item_path = loc.removeprefix(self.base)
+        auth = "Basic " + base64.b64encode(b"owner:test-secret").decode("ascii")
+
+        def raw_send(path, body_bytes, *, accept=None):
+            conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+            headers = {
+                "Authorization": auth,
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Origin": self.base,
+                "Sec-Fetch-Site": "same-origin",
+            }
+            if accept:
+                headers["Accept"] = accept
+            try:
+                conn.request("POST", path, body=body_bytes, headers=headers)
+                resp = conn.getresponse()
+                return resp.status, dict(resp.getheaders()), resp.read().decode("utf-8", errors="replace")
+            finally:
+                conn.close()
+
+        # Invalid UTF-8 on draft JSON -> 400 JSON with saved=false
+        st, hdrs, raw = raw_send(f"{item_path}/recover/draft", b"\xff\xfe", accept="application/json")
+        self.assertEqual(st, 400)
+        self.assertEqual(hdrs.get("Content-Security-Policy"), "default-src 'none'")
+        self.assertFalse(json.loads(raw)["saved"])
+
+        # Malformed query string on smart JSON -> 400 JSON with ok=false
+        st, hdrs, raw = raw_send(f"{item_path}/recover/smart", b"badpair_no_equals", accept="application/json")
+        self.assertEqual(st, 400)
+        self.assertEqual(hdrs.get("Content-Security-Policy"), "default-src 'none'")
+        self.assertFalse(json.loads(raw)["ok"])
+
+        # Malformed query string on review HTML -> 400 guide HTML with alert
+        st, _, html_doc = raw_send(f"{item_path}/recover/review", b"badpair_no_equals")
+        self.assertEqual(st, 400)
+        self.assertIn('role="alert"', html_doc)
+
+        # Oversized discard body -> 400 Invalid capture HTML (discard uses 65536 limit)
+        st, _, html_doc = raw_send(f"{item_path}/recover/discard", b"a=" + b"x" * 70000)
+        self.assertEqual(st, 400)
+        self.assertIn("Invalid capture", html_doc)
+        self.assertIn("Form is too large.", html_doc)
+
+        # Oversized-beyond-64KB but valid-sized draft body still succeeds (uses large text limit)
+        big_text = "x" * 70000  # rejected by draft validation (>40k chars), NOT by 64KB body cap
+        st, _, raw = raw_send(
+            f"{item_path}/recover/draft",
+            urlencode({"csrf_token": self.server.csrf_token, "source_text": big_text}).encode("utf-8"),
+            accept="application/json",
+        )
+        self.assertEqual(st, 400)
+        self.assertNotIn("Form is too large.", json.loads(raw)["error"])
+
 
 if __name__ == "__main__":
     unittest.main()
