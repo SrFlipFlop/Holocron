@@ -5,6 +5,8 @@ from datetime import datetime, timezone
 
 from . import activity_usage, scheduling, source_links
 
+_UNSET = object()
+
 
 @dataclass(frozen=True)
 class RetryResult:
@@ -67,15 +69,20 @@ def apply_owner_retry_or_refresh(
     *,
     refresh_requested=False,
     existing_refresh_requested=None,
+    latest_provenance=_UNSET,
     now=None,
 ) -> str | None:
     """Update job and source item atomically while preserving active publisher backoff."""
     job_id = int(job_id)
     item_id = int(item_id)
-    latest_version = connection.execute(
-        "SELECT provenance FROM source_versions WHERE item_id = ? ORDER BY id DESC LIMIT 1",
-        (item_id,),
-    ).fetchone()
+    if latest_provenance is _UNSET:
+        latest_version = connection.execute(
+            "SELECT provenance FROM source_versions WHERE item_id = ? ORDER BY id DESC LIMIT 1",
+            (item_id,),
+        ).fetchone()
+        provenance = latest_version[0] if latest_version else None
+    else:
+        provenance = latest_provenance
     if refresh_requested:
         effective_refresh_requested = True
     elif existing_refresh_requested is not None:
@@ -88,8 +95,8 @@ def apply_owner_retry_or_refresh(
         effective_refresh_requested = bool(job_refresh and job_refresh[0])
 
     external_fetch_pending = (
-        (effective_refresh_requested or latest_version is None)
-        and (latest_version is None or latest_version[0] != "owner-supplied")
+        (effective_refresh_requested or provenance is None)
+        and provenance != "owner-supplied"
     )
     if external_fetch_pending:
         now_val = datetime.now(timezone.utc) if now is None else now
@@ -98,41 +105,33 @@ def apply_owner_retry_or_refresh(
         retry_at = None
 
     if retry_at is not None:
-        if refresh_requested:
-            connection.execute(
-                "UPDATE jobs SET status = 'retry_at', retry_at = ?, refresh_requested = 1, "
-                "blocked_host = NULL, blocked_host_reason = NULL, blocked_host_approvable = 0 WHERE id = ?",
-                (retry_at, job_id),
-            )
-        else:
-            connection.execute(
-                "UPDATE jobs SET status = 'retry_at', retry_at = ?, "
-                "blocked_host = NULL, blocked_host_reason = NULL, blocked_host_approvable = 0 WHERE id = ?",
-                (retry_at, job_id),
-            )
-        connection.execute(
-            "UPDATE source_items SET status = 'retry_at' WHERE id = ?",
-            (item_id,),
-        )
+        new_status = "retry_at"
+        item_status = "retry_at"
     else:
-        if refresh_requested:
-            connection.execute(
-                "UPDATE jobs SET status = 'waiting', retry_at = NULL, last_error = NULL, refresh_requested = 1, "
-                "blocked_host = NULL, blocked_host_reason = NULL, blocked_host_approvable = 0 WHERE id = ?",
-                (job_id,),
-            )
-            item_status = "captured"
-        else:
-            connection.execute(
-                "UPDATE jobs SET status = 'waiting', retry_at = NULL, last_error = NULL, "
-                "blocked_host = NULL, blocked_host_reason = NULL, blocked_host_approvable = 0 WHERE id = ?",
-                (job_id,),
-            )
-            item_status = waiting_item_status(connection, item_id)
-        connection.execute(
-            "UPDATE source_items SET status = ? WHERE id = ?",
-            (item_status, item_id),
-        )
+        new_status = "waiting"
+        item_status = "captured" if refresh_requested else waiting_item_status(connection, item_id)
+
+    set_clauses = [
+        "status = ?",
+        "retry_at = ?",
+        "blocked_host = NULL",
+        "blocked_host_reason = NULL",
+        "blocked_host_approvable = 0",
+    ]
+    params = [new_status, retry_at]
+    if retry_at is None:
+        set_clauses.append("last_error = NULL")
+    if refresh_requested:
+        set_clauses.append("refresh_requested = 1")
+    params.append(job_id)
+    connection.execute(
+        f"UPDATE jobs SET {', '.join(set_clauses)} WHERE id = ?",
+        tuple(params),
+    )
+    connection.execute(
+        "UPDATE source_items SET status = ? WHERE id = ?",
+        (item_status, item_id),
+    )
     return retry_at
 
 
@@ -201,6 +200,7 @@ def request_refresh(connection, item_id, *, now=None) -> RefreshResult:
         job_id,
         item_id,
         refresh_requested=True,
+        latest_provenance=latest_prov[0] if latest_prov else None,
         now=now,
     )
     return RefreshResult(
