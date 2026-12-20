@@ -155,3 +155,108 @@ class ExplanationDepthFlowTest(unittest.TestCase):
         self.assertIn('Requested explanation depth: Unknown (legacy analysis)', reader)
         self.assertIn('Legacy detailed.', reader)
         self.assertNotIn('Requested explanation depth: Deep', reader)
+
+    def test_settings_help_drawer_and_provider_agree_with_zero_takeaways(self):
+        expected_help = (
+            'Modest: 200–300 words and two-sentence takeaways. '
+            'Fuller (default): 300–500 words and takeaways of 2–4 sentences. '
+            'Deep: 700–1000 words and expanded takeaways. '
+            'The source determines how many distinct takeaways are worth keeping. '
+            'Depth controls how fully each is explained. '
+            'Brief summaries aim for 60–100 words. '
+            'Soft targets depend on retained source material; thin sources may be shorter. '
+            'Changes apply to future analyses; existing explanations stay as generated.'
+        )
+        settings_html = self.request('/settings')[1]
+        self.assertIn(expected_help, settings_html)
+
+        cases = [
+            ('modest', 'Modest', '200–300', 'takeaways of 2 sentences each'),
+            ('fuller', 'Fuller', '300–500', 'takeaways of 2–4 sentences each'),
+            ('deep', 'Deep', '700–1000', 'expanded takeaways of 4–6 sentences each'),
+        ]
+        for ordinal, (depth, label, words, sentence_target) in enumerate(cases, 1):
+            with self.subTest(depth=depth):
+                self.assertEqual(self.enable(explanation_depth=depth)[0], 200)
+                settings_html = self.request('/settings')[1]
+                self.assertIn(f'<option value="{depth}" selected>{label}</option>', settings_html)
+                drawer_html = self.request('/')[1]
+                self.assertIn(f'<option value="{depth}" selected>{label}</option>', drawer_html)
+                self.capture(f' case-{ordinal}')
+
+                def inspect(data, label=label, words=words, sentence_target=sentence_target):
+                    prompt = data['input'][0]['content']
+                    self.assertIn(f'Requested explanation depth: {label}.', prompt)
+                    self.assertIn(words, prompt)
+                    self.assertIn(sentence_target, prompt)
+                    self.assertIn('60–100', prompt)
+                    self.assertIn('Let the source determine the number of takeaways at every depth.', prompt)
+                    self.assertIn('return no takeaways if none are warranted', prompt)
+                    self.assertIn('never pad', prompt)
+
+                self.assertEqual(self.process(inspect, takeaways=[]), 'proposed')
+                reader_html = self.request(f'/analyses/{ordinal}')[1]
+                self.assertIn(f'Requested explanation depth: {label}', reader_html)
+                status, reader_json_body, _ = self.request(f'/items/{ordinal}/reader')
+                self.assertEqual(status, 200)
+                reader_json = json.loads(reader_json_body)
+                self.assertEqual(reader_json['explanation_depth'], label)
+                self.assertEqual(reader_json['takeaways'], [])
+
+    def test_reader_html_json_and_drawer_handle_unknown_depths(self):
+        self.assertEqual(self.enable(explanation_depth='deep')[0], 200)
+        self.capture()
+        self.assertEqual(self.process(lambda _: None), 'proposed')
+
+        from holocron.app import connect
+        for stored in (None, 'unrecognized_depth'):
+            with self.subTest(stored=stored):
+                with connect(self.database) as connection:
+                    connection.execute('UPDATE analyses SET explanation_depth = ? WHERE id = 1', (stored,))
+                    connection.commit()
+                reader_html = self.request('/analyses/1')[1]
+                self.assertIn('Requested explanation depth: Unknown (legacy analysis)', reader_html)
+                status, reader_json_body, _ = self.request('/items/1/reader')
+                self.assertEqual(status, 200)
+                reader_json = json.loads(reader_json_body)
+                self.assertEqual(reader_json['explanation_depth'], 'Unknown (legacy analysis)')
+
+        with connect(self.database) as connection:
+            connection.execute("UPDATE runtime_settings SET explanation_depth = 'unrecognized_depth' WHERE id = 1")
+            connection.commit()
+        drawer_html = self.request('/')[1]
+        self.assertIn('<option value="fuller" selected>Fuller</option>', drawer_html)
+
+    def test_explanation_depth_public_interface(self):
+        from holocron import explanation_depth
+
+        self.assertEqual(explanation_depth.DEFAULT, 'fuller')
+        self.assertEqual(explanation_depth.BRIEF_SUMMARY_WORDS, '60–100')
+        self.assertEqual(explanation_depth.LEGACY_UNKNOWN_LABEL, 'Unknown (legacy analysis)')
+        self.assertEqual(
+            [(opt.key, opt.label) for opt in explanation_depth.options()],
+            [('modest', 'Modest'), ('fuller', 'Fuller'), ('deep', 'Deep')],
+        )
+        self.assertIsInstance(explanation_depth.options(), tuple)
+        self.assertIsInstance(explanation_depth.options()[0], explanation_depth.DepthOption)
+        for key in ('modest', 'fuller', 'deep'):
+            self.assertTrue(explanation_depth.is_valid(key))
+            self.assertEqual(explanation_depth.normalize(key), key)
+        for bad in (None, '', 'unbounded', 123, ['fuller']):
+            self.assertFalse(explanation_depth.is_valid(bad))
+            self.assertEqual(explanation_depth.normalize(bad), 'fuller')
+            self.assertEqual(explanation_depth.reader_label(bad), 'Unknown (legacy analysis)')
+        self.assertEqual(explanation_depth.reader_label('modest'), 'Modest')
+        self.assertEqual(explanation_depth.reader_label('fuller'), 'Fuller')
+        self.assertEqual(explanation_depth.reader_label('deep'), 'Deep')
+        self.assertEqual(
+            explanation_depth.settings_help(),
+            'Modest: 200–300 words and two-sentence takeaways. '
+            'Fuller (default): 300–500 words and takeaways of 2–4 sentences. '
+            'Deep: 700–1000 words and expanded takeaways. '
+            'The source determines how many distinct takeaways are worth keeping. '
+            'Depth controls how fully each is explained. '
+            'Brief summaries aim for 60–100 words. '
+            'Soft targets depend on retained source material; thin sources may be shorter. '
+            'Changes apply to future analyses; existing explanations stay as generated.',
+        )

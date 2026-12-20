@@ -139,8 +139,11 @@ def save(connection, fields, credentials):
         hosts_consent = _checkbox(fields, "hosts_consent")
         model = _validate_model(fields["model"] if "model" in fields else current["model"])
         depth = fields.get("explanation_depth", current["explanation_depth"])
-        if depth not in explanation_depth.PROFILES:
-            raise ValueError("Choose a valid explanation depth: Modest, Fuller, or Deep.")
+        if not explanation_depth.is_valid(depth):
+            depth_labels = [opt.label for opt in explanation_depth.options()]
+            raise ValueError(
+                f"Choose a valid explanation depth: {', '.join(depth_labels[:-1])}, or {depth_labels[-1]}."
+            )
         allowed_hosts = _normalize_hosts(
             fields["allowed_hosts"] if "allowed_hosts" in fields else current["allowed_hosts"]
         )
@@ -261,8 +264,8 @@ def render(connection, credentials, supervisor=None, *, error=None):
     )
 
     depth_options = "".join(
-        f'<option value="{key}"{" selected" if key == current["explanation_depth"] else ""}>{label}</option>'
-        for key, (label, _) in explanation_depth.PROFILES.items()
+        f'<option value="{opt.key}"{" selected" if opt.key == current["explanation_depth"] else ""}>{opt.label}</option>'
+        for opt in explanation_depth.options()
     )
     return (
         '<section class="rt-wrap">'
@@ -289,7 +292,7 @@ def render(connection, credentials, supervisor=None, *, error=None):
         '<div class="rt-field">'
         '<label for="rt-depth">Explanation depth for new analyses</label>'
         f'<select id="rt-depth" name="explanation_depth">{depth_options}</select>'
-        '<p class="rt-muted">Modest: 200–300 words and two-sentence takeaways. Fuller (default): 300–500 words and takeaways of 2–4 sentences. Deep: 700–1000 words and expanded takeaways. The source determines how many distinct takeaways are worth keeping. Depth controls how fully each is explained. Brief summaries aim for 60–100 words. Soft targets depend on retained source material; thin sources may be shorter. Changes apply to future analyses; existing explanations stay as generated.</p>'
+        f'<p class="rt-muted">{html.escape(explanation_depth.settings_help())}</p>'
         '</div><div class="rt-field">'
         '<label for="rt-hosts">Approved publisher hosts (comma-separated public DNS hostnames)</label>'
         f'<input id="rt-hosts" name="allowed_hosts" type="text" maxlength="2048" placeholder="example.com, docs.example.org" value="{html.escape(current["allowed_hosts"], quote=True)}">'
