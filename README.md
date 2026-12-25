@@ -91,6 +91,10 @@ Search the **Library** and choose **Track learning** on a source card or knowled
 
 Coverage is displayed beside content and explanations: full, truncated, abstract-only, excerpt or owner-supplied. HTML transport is bounded to 512,000 bytes (4 MiB for exact arXiv paper HTML routes), and readable extraction to 40,000 characters. Direct arXiv abstract pages retain only their abstract; a partial/abstract explanation is not a complete-paper analysis. Older versions whose full scope was not recorded are conservatively labeled excerpt. Unsupported or oversized material remains saved with recovery instructions.
 
+### Set your priorities
+
+Open **Priorities** from the sidebar or mobile tab bar. Add the interests you follow, projects you are working on, goals you want to reach and questions you are still trying to answer, each with an optional description. Edit an entry at any time. **Archive** keeps an entry but makes it inactive. Archived entries are listed separately and can be restored. Active priorities persist across restarts. Later curator features use them to judge alignment and choose reading selections.
+
 ## Discover an approved publisher feed
 
 Open **Sources**. Register an actual publisher RSS 2.0 or Atom feed URL, its terms URL, a polling interval (15 minutes to seven days), and optional comma-separated relevance keywords. Check the approval box after reviewing the publisher's terms and polling rules. The source retains its owner, public/no-auth access method, validators, last success, cursor and next eligible poll. Only metadata is retained during discovery; feed content is never sent to inference automatically.

@@ -504,9 +504,23 @@ CREATE TABLE IF NOT EXISTS hn_stories (
 );
 '''
 
+PRIORITIES_SCHEMA = """
+CREATE TABLE IF NOT EXISTS priorities (
+ id INTEGER PRIMARY KEY,
+ kind TEXT NOT NULL CHECK(kind IN ('interest','project','goal','question')),
+ title TEXT NOT NULL CHECK(length(title) BETWEEN 1 AND 200),
+ description TEXT NOT NULL DEFAULT '' CHECK(length(description) <= 2000),
+ created_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL,
+ archived_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_priorities_state ON priorities(archived_at, kind, id);
+"""
+
+
 def initialize_connection(connection):
     connection.execute("PRAGMA journal_mode = WAL")
-    connection.executescript(CORE_SCHEMA + REVIEW_SCHEMA + DISCOVERY_SCHEMA + HN_SCHEMA + KEV_SCHEMA + LEARNING_SCHEMA)
+    connection.executescript(CORE_SCHEMA + REVIEW_SCHEMA + DISCOVERY_SCHEMA + HN_SCHEMA + KEV_SCHEMA + LEARNING_SCHEMA + PRIORITIES_SCHEMA)
     initialize_runtime(connection)
     initialize_activity(connection)
     initialize_social(connection)

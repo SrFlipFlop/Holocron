@@ -134,6 +134,7 @@ def shell_summary(connection, *, now=None):
         "FROM jobs"
     ).fetchone()
     sources_count = connection.execute("SELECT COUNT(*) FROM discovery_sources").fetchone()[0]
+    priorities_count = connection.execute("SELECT COUNT(*) FROM priorities WHERE archived_at IS NULL").fetchone()[0]
     topic_rows = connection.execute(
         "SELECT topic, COUNT(DISTINCT item_id) FROM topic_memberships "
         "WHERE TRIM(topic) <> '' "
@@ -161,6 +162,7 @@ def shell_summary(connection, *, now=None):
         "waiting_count": waiting_count,
         "running_count": running_count,
         "sources_count": sources_count,
+        "priorities_count": priorities_count,
         "topics": [(topic, count) for topic, count in topic_rows],
         "analysis_enabled": bool(policy["analysis_enabled"]),
         "discovery_enabled": bool(policy["discovery_enabled"]),
