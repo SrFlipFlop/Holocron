@@ -1,6 +1,23 @@
 """SQLite schema and upgrade composition; no dependency on workers or HTTP views."""
 import sqlite3
 
+CONSULTATIONS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS consultations (
+    id INTEGER PRIMARY KEY,
+    question TEXT NOT NULL,
+    evidence_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'waiting',
+    answer TEXT,
+    uncertainty TEXT,
+    citations_json TEXT NOT NULL DEFAULT '[]',
+    disagreement INTEGER NOT NULL DEFAULT 0,
+    weak_evidence INTEGER NOT NULL DEFAULT 0,
+    model TEXT,
+    created_at TEXT NOT NULL,
+    answered_at TEXT
+);
+"""
+
 JOBS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
     id INTEGER PRIMARY KEY,
@@ -13,9 +30,12 @@ CREATE TABLE IF NOT EXISTS jobs (
     acquisition_scope TEXT NOT NULL DEFAULT 'restricted',
     blocked_host TEXT, blocked_host_reason TEXT, blocked_host_approvable INTEGER NOT NULL DEFAULT 0,
     task_type TEXT NOT NULL DEFAULT 'source_analysis',
-    topic TEXT, inputs TEXT, UNIQUE(topic, inputs),
-    CHECK ((task_type='source_analysis' AND item_id IS NOT NULL AND topic IS NULL)
-        OR (task_type='topic_compilation' AND item_id IS NULL AND topic IS NOT NULL AND inputs IS NOT NULL))
+    topic TEXT, inputs TEXT,
+    consultation_id INTEGER UNIQUE REFERENCES consultations(id),
+    UNIQUE(topic, inputs),
+    CHECK ((task_type='source_analysis' AND item_id IS NOT NULL AND topic IS NULL AND consultation_id IS NULL)
+        OR (task_type='topic_compilation' AND item_id IS NULL AND topic IS NOT NULL AND inputs IS NOT NULL AND consultation_id IS NULL)
+        OR (task_type='consultation' AND item_id IS NULL AND topic IS NULL AND inputs IS NULL AND consultation_id IS NOT NULL))
 );
 """
 
@@ -48,7 +68,7 @@ CREATE TABLE IF NOT EXISTS topic_drafts (
     created_at TEXT NOT NULL,
     UNIQUE(topic, inputs)
 );
-""" + JOBS_SCHEMA + """
+""" + CONSULTATIONS_SCHEMA + JOBS_SCHEMA + """
 CREATE TABLE IF NOT EXISTS source_versions (
     id INTEGER PRIMARY KEY,
     item_id INTEGER NOT NULL REFERENCES source_items(id),
@@ -159,7 +179,9 @@ CREATE TABLE IF NOT EXISTS runtime_settings (
     last_analysis_error TEXT,
     last_discovery_at TEXT,
     last_discovery_status TEXT,
-    last_discovery_error TEXT
+    last_discovery_error TEXT,
+    mcp_enabled INTEGER NOT NULL DEFAULT 0,
+    mcp_token_hash TEXT NOT NULL DEFAULT ''
 )
 """
 
@@ -387,6 +409,10 @@ def initialize_runtime(connection):
         connection.execute("ALTER TABLE runtime_settings ADD COLUMN auto_approve_personal_links INTEGER NOT NULL DEFAULT 1")
     if "respect_personal_robots" not in columns:
         connection.execute("ALTER TABLE runtime_settings ADD COLUMN respect_personal_robots INTEGER NOT NULL DEFAULT 0")
+    if "mcp_enabled" not in columns:
+        connection.execute("ALTER TABLE runtime_settings ADD COLUMN mcp_enabled INTEGER NOT NULL DEFAULT 0")
+    if "mcp_token_hash" not in columns:
+        connection.execute("ALTER TABLE runtime_settings ADD COLUMN mcp_token_hash TEXT NOT NULL DEFAULT ''")
     connection.execute("INSERT OR IGNORE INTO runtime_settings (id) VALUES (1)")
     initialize_scheduling(connection)
 
@@ -486,8 +512,8 @@ def initialize_connection(connection):
             if name not in draft_columns:
                 connection.execute(f"ALTER TABLE recovery_drafts ADD COLUMN {name} {declaration}")
         columns = [row[1] for row in connection.execute("PRAGMA table_info(jobs)")]
-        if "task_type" not in columns:
-            # Rebuild to allow topic subjects. Keep primary keys referenced by history.
+        if "task_type" not in columns or "consultation_id" not in columns:
+            # Rebuild to allow topic subjects and consultations. Keep primary keys referenced by history.
             connection.execute(JOBS_SCHEMA.replace("EXISTS jobs", "EXISTS upgraded_jobs"))
             names = ", ".join(columns)
             connection.execute(f"INSERT INTO upgraded_jobs ({names}) SELECT {names} FROM jobs")
