@@ -1,8 +1,10 @@
 """Durable runtime settings, status rendering, and background supervision."""
 
+import hashlib
 import html
 import ipaddress
 import re
+import secrets
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -19,6 +21,8 @@ _FORM_FIELDS = frozenset({
     "auto_approve_personal_links",
     "respect_personal_robots",
     "personal_policy_submitted",
+    "mcp_enabled",
+    "mcp_policy_submitted",
     "plan_consent",
     "hosts_consent",
 })
@@ -135,6 +139,13 @@ def save(connection, fields, credentials):
             respect_personal_robots = False
         else:
             respect_personal_robots = bool(current["respect_personal_robots"])
+        mcp_policy_submitted = _checkbox(fields, "mcp_policy_submitted")
+        if "mcp_enabled" in fields:
+            mcp_enabled = _checkbox(fields, "mcp_enabled")
+        elif mcp_policy_submitted:
+            mcp_enabled = False
+        else:
+            mcp_enabled = bool(current["mcp_enabled"])
         plan_consent = _checkbox(fields, "plan_consent")
         hosts_consent = _checkbox(fields, "hosts_consent")
         model = _validate_model(fields["model"] if "model" in fields else current["model"])
@@ -162,13 +173,14 @@ def save(connection, fields, credentials):
         connection.execute(
             "UPDATE runtime_settings SET analysis_enabled = ?, discovery_enabled = ?, "
             "auto_approve_personal_links = ?, respect_personal_robots = ?, "
-            "model = ?, explanation_depth = ?, "
+            "mcp_enabled = ?, model = ?, explanation_depth = ?, "
             "allowed_hosts = ?, plan_consented_at = ?, hosts_approved_at = ?, updated_at = ? WHERE id = 1",
             (
                 int(analysis_enabled),
                 int(discovery_enabled),
                 int(auto_approve_personal_links),
                 int(respect_personal_robots),
+                int(mcp_enabled),
                 model,
                 depth,
                 allowed_hosts,
@@ -187,7 +199,48 @@ def save(connection, fields, credentials):
     return settings(connection)
 
 
-def render(connection, credentials, supervisor=None, *, error=None):
+def manage_mcp_token(connection, action):
+    """Generate/rotate or revoke the local read-only MCP bearer token."""
+    if action not in ("generate", "revoke"):
+        raise ValueError("Choose generate or revoke for the MCP bearer token.")
+    initialize(connection)
+    now = datetime.now(timezone.utc).isoformat()
+    manage_tx = not connection.in_transaction
+    if manage_tx:
+        connection.execute("BEGIN IMMEDIATE")
+    try:
+        if action == "generate":
+            token = secrets.token_urlsafe(32)
+            digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+            connection.execute(
+                "UPDATE runtime_settings SET mcp_token_hash = ?, updated_at = ? WHERE id = 1",
+                (digest, now),
+            )
+            result = {
+                "token": token,
+                "mcp_token_configured": True,
+                "mcp_enabled": settings(connection)["mcp_enabled"],
+            }
+        else:
+            connection.execute(
+                "UPDATE runtime_settings SET mcp_token_hash = '', mcp_enabled = 0, updated_at = ? WHERE id = 1",
+                (now,),
+            )
+            result = {
+                "revoked": True,
+                "mcp_token_configured": False,
+                "mcp_enabled": False,
+            }
+        if manage_tx:
+            connection.commit()
+    except Exception:
+        if manage_tx and connection.in_transaction:
+            connection.rollback()
+        raise
+    return result
+
+
+def render(connection, credentials, supervisor=None, *, error=None, mcp_token=None, mcp_notice=None):
     """Render the /settings HTML body fragment for the parent shell."""
 
     current = settings(connection)
@@ -210,6 +263,20 @@ def render(connection, credentials, supervisor=None, *, error=None):
     discovery_checked = " checked" if current["discovery_enabled"] else ""
     auto_approve_checked = " checked" if current["auto_approve_personal_links"] else ""
     respect_robots_checked = " checked" if current["respect_personal_robots"] else ""
+    mcp_checked = " checked" if current["mcp_enabled"] else ""
+    mcp_state = "Enabled" if current["mcp_enabled"] else "Disabled"
+    mcp_token_state = "Configured" if current["mcp_token_configured"] else "Not configured"
+    mcp_banner = ""
+    if mcp_token:
+        mcp_banner = (
+            '<div class="rt-alert" role="status">'
+            "<p><strong>Copy this local MCP bearer token now.</strong> "
+            "Holocron stores only its SHA-256 digest and will not show this token again.</p>"
+            f'<p><code data-mcp-token style="word-break:break-all">{html.escape(mcp_token)}</code></p>'
+            "</div>"
+        )
+    elif mcp_notice:
+        mcp_banner = f'<p class="rt-alert" role="status">{html.escape(str(mcp_notice))}</p>'
     personal_hosts = current.get("personal_approved_hosts") or []
     if personal_hosts:
         personal_host_rows = "".join(
@@ -322,6 +389,11 @@ def render(connection, credentials, supervisor=None, *, error=None):
         f'<input type="checkbox" name="respect_personal_robots" value="yes"{respect_robots_checked}>'
         "<span>Respect robots.txt for personal captures (default off). When off, personal captures skip robots.txt requests and cached decisions. When on, strict robots checks apply at every hop. Neither mode grants copyright or local retention permission. Scheduled discovery always enforces strict robots checks.</span>"
         "</label>"
+        '<input type="hidden" name="mcp_policy_submitted" value="yes">'
+        '<label class="rt-check">'
+        f'<input type="checkbox" name="mcp_enabled" value="yes"{mcp_checked}>'
+        "<span>Enable opt-in local read-only MCP endpoint (<code>POST /mcp</code>). Loopback-only with bearer authentication; exposes bounded search, one-hop relationship lookup, and evidence retrieval without private notes, drafts, or credentials.</span>"
+        "</label>"
         '<p class="rt-muted">Access and local retention: approving a host lets Holocron fetch public pages and retain extracted text locally. A public response or missing robots.txt does not establish retention rights. Changing policy settings applies to the next worker claim and does not replay blocked jobs.</p>'
         '<label>Timezone (IANA name)<input name="timezone" required value="' + html.escape(current['timezone'], quote=True) + '"></label>'
         '<label>Allowed hours start<input type="time" name="hours_start" required value="' + current['hours_start'] + '"></label>'
@@ -331,6 +403,25 @@ def render(connection, credentials, supervisor=None, *, error=None):
         '<p>Maximum analysis admissions in any rolling 24 hours, including retries. Blank means uncapped. This is your workload setting, not a provider allowance. Process now bypasses hours only, once on the next admission.</p>'
         '<button type="submit">Save runtime settings</button>'
         "</form>"
+        "</div>"
+        '<div class="rt-card">'
+        "<h2>Local read-only MCP</h2>"
+        f"{mcp_banner}"
+        '<div class="rt-meta">'
+        f'<div class="rt-stat"><small>Endpoint</small><strong class="{"rt-badge-on" if current["mcp_enabled"] else "rt-badge-warn"}">{mcp_state}</strong></div>'
+        f'<div class="rt-stat"><small>Bearer token</small><strong class="{"rt-badge-on" if current["mcp_token_configured"] else "rt-badge-warn"}">{mcp_token_state}</strong></div>'
+        "</div>"
+        '<p class="rt-muted">Bound to loopback (<code>127.0.0.1</code>, <code>localhost</code>, or <code>[::1]</code>) on <code>POST /mcp</code>. Toggle enablement in Runtime settings above, then generate a bearer token below. Only a SHA-256 digest is stored.</p>'
+        '<div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:10px">'
+        '<form method="post" action="/settings/mcp-token">'
+        '<input type="hidden" name="action" value="generate">'
+        f'<button type="submit">{"Rotate bearer token" if current["mcp_token_configured"] else "Generate bearer token"}</button>'
+        "</form>"
+        '<form method="post" action="/settings/mcp-token">'
+        '<input type="hidden" name="action" value="revoke">'
+        '<button type="submit">Revoke token and disable</button>'
+        "</form>"
+        "</div>"
         "</div>"
         '<div class="rt-card">'
         "<h2>Approved hosts for personal captures</h2>"

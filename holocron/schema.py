@@ -179,7 +179,9 @@ CREATE TABLE IF NOT EXISTS runtime_settings (
     last_analysis_error TEXT,
     last_discovery_at TEXT,
     last_discovery_status TEXT,
-    last_discovery_error TEXT
+    last_discovery_error TEXT,
+    mcp_enabled INTEGER NOT NULL DEFAULT 0,
+    mcp_token_hash TEXT NOT NULL DEFAULT ''
 )
 """
 
@@ -407,6 +409,10 @@ def initialize_runtime(connection):
         connection.execute("ALTER TABLE runtime_settings ADD COLUMN auto_approve_personal_links INTEGER NOT NULL DEFAULT 1")
     if "respect_personal_robots" not in columns:
         connection.execute("ALTER TABLE runtime_settings ADD COLUMN respect_personal_robots INTEGER NOT NULL DEFAULT 0")
+    if "mcp_enabled" not in columns:
+        connection.execute("ALTER TABLE runtime_settings ADD COLUMN mcp_enabled INTEGER NOT NULL DEFAULT 0")
+    if "mcp_token_hash" not in columns:
+        connection.execute("ALTER TABLE runtime_settings ADD COLUMN mcp_token_hash TEXT NOT NULL DEFAULT ''")
     connection.execute("INSERT OR IGNORE INTO runtime_settings (id) VALUES (1)")
     initialize_scheduling(connection)
 
