@@ -2,7 +2,7 @@
 import html
 import re
 from datetime import datetime, timedelta, timezone
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 from . import scheduling, source_links
 from .activity_usage import _parse_iso, redact_text, BILLING_LABELS, USAGE_ORIGIN_LABELS
 from .activity_queries import aggregates, filters
@@ -342,12 +342,12 @@ def render(connection, path, *, now=None):
     current_page = page_number(params)
     history_page = page_number(params, "history_page")
     jobs_rows = connection.execute(
-        "SELECT j.id, j.item_id, i.original_url, j.status, j.created_at, j.attempts, "
+        "SELECT j.id, j.item_id, COALESCE(i.original_url,j.topic), j.status, j.created_at, j.attempts, "
         "j.retry_at, j.last_error, j.priority, j.lease_until, j.claim_token, i.status, "
         "COALESCE((SELECT title FROM source_versions WHERE item_id = j.item_id ORDER BY id DESC LIMIT 1), "
         "(SELECT title FROM discoveries WHERE item_id = j.item_id ORDER BY id LIMIT 1), i.original_url), "
         f"EXISTS(SELECT 1 FROM source_associations WHERE origin_item_id=i.id AND relation IN {source_links.RELATIONS_SQL}) "
-        "FROM jobs j JOIN source_items i ON i.id = j.item_id ORDER BY j.priority DESC, "
+        "FROM jobs j LEFT JOIN source_items i ON i.id = j.item_id ORDER BY j.priority DESC, "
         f"EXISTS(SELECT 1 FROM captures c WHERE c.item_id = j.item_id AND c.provenance IN {scheduling.MANUAL_PROVENANCES_SQL}) DESC, j.id LIMIT ? OFFSET ?",
         (PAGE_SIZE + 1, (current_page - 1) * PAGE_SIZE),
     ).fetchall()
@@ -634,8 +634,10 @@ def render(connection, path, *, now=None):
         if job_attempts:
             latest = job_attempts[0]
             latest_link = f' · <a href="/processing/attempts/{latest["id"]}">Latest attempt #{latest["id"]}</a>'
+        href = f"/items/{iid}" if iid is not None else "/topics?" + urlencode(dict(name=url))
+        label = (url or title) if iid is not None else f"Topic compilation · {url}"
         body += (
-            f'<article class="pu-job"><h3><a href="/items/{iid}">{_esc(url or title)}</a></h3>'
+            f'<article class="pu-job"><h3><a href="{_esc(href)}">{_esc(label)}</a></h3>'
             f'<p>State: {_esc(status)} · Queued since: {_esc(created)} (age {_esc(age)}){latest_link}</p>'
             f'<p>Attempts: {attempts_count} · Next eligible: {_esc(eligible)}</p>'
             f'<p>Pause reason: {_esc(reason)} · Lease: {_esc(lease or "none")}</p>'
@@ -645,8 +647,8 @@ def render(connection, path, *, now=None):
             f'<form method="post" action="/jobs/{jid}/priority">'
             '<label>Priority (higher first)<input type="number" name="priority" min="-100" max="100" required></label>'
             "<button>Set priority</button></form>"
-            + (f'<form method="post" action="/jobs/{jid}/retry"><button>Retry job</button></form>' if not resolved else '')
-            + (f'<form method="post" action="/jobs/{jid}/process-now"><button>Process now</button></form>' if not resolved and status not in ('running', 'proposed') else '')
+            + (f'<form method="post" action="/jobs/{jid}/retry"><button>Retry job</button></form>' if not resolved and status != "superseded" else '')
+            + (f'<form method="post" action="/jobs/{jid}/process-now"><button>Process now</button></form>' if not resolved and status not in ('running', 'proposed', 'superseded') else '')
             + "</div></article>"
         )
     body += navigation(location.path, params, current_page, has_more_jobs)

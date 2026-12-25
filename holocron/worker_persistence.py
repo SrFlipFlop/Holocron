@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from . import activity_usage as activity
+from . import activity_usage as activity, compilation
 from .db import connect
 from .review import propose
 
@@ -10,7 +10,7 @@ from .review import propose
 @dataclass(frozen=True)
 class Attempt:
     job_id: int
-    item_id: int
+    item_id: int | None
     attempt_id: int
     claim_token: str
     provider: str | None
@@ -23,6 +23,27 @@ def owns_lease(connection, attempt, now):
         "SELECT 1 FROM jobs WHERE id=? AND status='running' AND claim_token=? AND lease_until>?",
         (attempt.job_id, attempt.claim_token, now.isoformat()),
     ).fetchone()
+
+
+def commit_draft(database, attempt, claimed, claims, observation, clock):
+    """Fence both the worker lease and the comparison's original inputs."""
+    with connect(database) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        owned = owns_lease(connection, attempt, clock())
+        committed = False
+        if owned and compilation.inputs(connection, claimed.topic) == claimed.inputs:
+            committed = connection.execute(
+                "INSERT OR IGNORE INTO topic_drafts(topic,inputs,claims,created_at) VALUES (?,?,?,?)",
+                (claimed.topic, claimed.inputs, claims, clock().isoformat())).rowcount
+        status = "proposed" if committed else "superseded"
+        if owned:
+            connection.execute("UPDATE jobs SET status=?,lease_until=NULL,claim_token=NULL,last_error=NULL "
+                               "WHERE id=?", (status, attempt.job_id))
+            connection.execute("DELETE FROM automatic_failures WHERE job_id=?", (attempt.job_id,))
+        activity.finish_attempt(
+            connection, attempt.attempt_id, status=status, ended_at=clock(), observation=observation,
+            outcome="Generated unpublished topic draft." if committed else "Stale or duplicate draft discarded.")
+        return status
 
 
 def commit_analysis(database, attempt, *, version_id, result, passage_count,
@@ -78,7 +99,8 @@ def record_failure(database, attempt, decision, *, error, stage, version_id,
     source_retry_at = decision.source_retry_at
     provider_error, pause_reason = decision.provider_error, decision.pause_reason
     observed_backoff, err_code = decision.observed_backoff, decision.error_code
-    final_task, final_provider = decision.task_type, decision.provider
+    final_task = "topic_compilation" if item_id is None else decision.task_type
+    final_provider = decision.provider
     final_model, final_billing, final_obs = decision.model, decision.billing_mode, decision.observation
     with connect(database) as connection:
         connection.execute("BEGIN IMMEDIATE")
@@ -167,7 +189,7 @@ def finish_acquisition(connection, attempt, vid, *, clock):
 
 
 
-def admit_inference(database, attempt, *, version_id, payload, app_managed, clock):
+def admit_inference(database, attempt, *, version_id, payload, app_managed, clock, inputs=None):
     """Fence reusable results and reserve an admission immediately before inference."""
     job_id, item_id, attempt_id = attempt.job_id, attempt.item_id, attempt.attempt_id
     token = attempt.claim_token
@@ -179,12 +201,20 @@ def admit_inference(database, attempt, *, version_id, payload, app_managed, cloc
             activity.finish_attempt(
                 connection, attempt_id, status="superseded",
                 outcome="Worker lease expired before inference; work discarded.",
-                ended_at=clock(), task_type="source_acquisition", stage="prepare",
-                source_version_id=version_id, provider=None, model=None, billing_mode="local_no_inference",
+                ended_at=clock(), task_type="source_acquisition" if item_id is not None else "topic_compilation",
+                stage="prepare", source_version_id=version_id, provider=None, model=None, billing_mode="local_no_inference",
                 observation={"usage_origin": "not_applicable", "usage_note": "Superseded before inference."},
             )
             return "superseded", None
-        if connection.execute(
+        if item_id is None and compilation.inputs(connection, payload["topic"]) != inputs:
+            connection.execute("UPDATE jobs SET status='superseded', claim_token=NULL, lease_until=NULL "
+                               "WHERE id=?", (job_id,))
+            connection.execute("DELETE FROM process_now WHERE job_id=?", (job_id,))
+            activity.finish_attempt(connection, attempt_id, status="superseded", ended_at=clock(),
+                                    outcome="Topic evidence changed before inference.",
+                                    observation={"usage_origin": "not_applicable"})
+            return "superseded", None
+        if item_id is not None and connection.execute(
             "SELECT 1 FROM analyses a JOIN proposals p ON p.analysis_id = a.id WHERE a.version_id = ?",
             (version_id,),
         ).fetchone():
@@ -198,12 +228,13 @@ def admit_inference(database, attempt, *, version_id, payload, app_managed, cloc
             activity.finish_attempt(
                 connection, attempt_id, status="proposed",
                 outcome="Reused existing committed analysis; no inference call made.",
-                ended_at=clock(), task_type="source_acquisition", stage="prepare",
-                source_version_id=version_id, provider=None, model=None, billing_mode="local_no_inference",
+                ended_at=clock(), task_type="source_acquisition",
+                stage="prepare", source_version_id=version_id, provider=None, model=None, billing_mode="local_no_inference",
                 observation={"usage_origin": "not_applicable", "usage_note": "Existing committed analysis reused; no inference call made."},
             )
             return "proposed", None
-        payload['existing_topics'] = [row[0] for row in connection.execute('SELECT topic FROM knowledge_pages ORDER BY topic LIMIT 100')]
+        if item_id is not None:
+            payload['existing_topics'] = [row[0] for row in connection.execute('SELECT topic FROM knowledge_pages ORDER BY topic LIMIT 100')]
         if app_managed:
             admission_id = connection.execute(
                 "INSERT INTO analysis_admissions(job_id, admitted_at, claim_token) VALUES (?, ?, ?)",

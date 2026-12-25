@@ -1,6 +1,24 @@
 """SQLite schema and upgrade composition; no dependency on workers or HTTP views."""
 import sqlite3
 
+JOBS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS jobs (
+    id INTEGER PRIMARY KEY,
+    item_id INTEGER UNIQUE REFERENCES source_items(id),
+    status TEXT NOT NULL DEFAULT 'waiting',
+    created_at TEXT NOT NULL,
+    lease_until TEXT, last_error TEXT,
+    priority INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,
+    retry_at TEXT, claim_token TEXT, refresh_requested INTEGER NOT NULL DEFAULT 0,
+    acquisition_scope TEXT NOT NULL DEFAULT 'restricted',
+    blocked_host TEXT, blocked_host_reason TEXT, blocked_host_approvable INTEGER NOT NULL DEFAULT 0,
+    task_type TEXT NOT NULL DEFAULT 'source_analysis',
+    topic TEXT, inputs TEXT, UNIQUE(topic, inputs),
+    CHECK ((task_type='source_analysis' AND item_id IS NOT NULL AND topic IS NULL)
+        OR (task_type='topic_compilation' AND item_id IS NULL AND topic IS NOT NULL AND inputs IS NOT NULL))
+);
+"""
+
 CORE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS provider_pause (
     id INTEGER PRIMARY KEY CHECK(id = 1),
@@ -22,14 +40,15 @@ CREATE TABLE IF NOT EXISTS captures (
     provenance TEXT NOT NULL DEFAULT 'manual capture',
     captured_at TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS jobs (
+CREATE TABLE IF NOT EXISTS topic_drafts (
     id INTEGER PRIMARY KEY,
-    item_id INTEGER NOT NULL UNIQUE REFERENCES source_items(id),
-    status TEXT NOT NULL DEFAULT 'waiting',
+    topic TEXT NOT NULL,
+    inputs TEXT NOT NULL,
+    claims TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    lease_until TEXT,
-    last_error TEXT
+    UNIQUE(topic, inputs)
 );
+""" + JOBS_SCHEMA + """
 CREATE TABLE IF NOT EXISTS source_versions (
     id INTEGER PRIMARY KEY,
     item_id INTEGER NOT NULL REFERENCES source_items(id),
@@ -418,6 +437,7 @@ def initialize_connection(connection):
     initialize_social(connection)
     if connection.in_transaction:
         connection.commit()
+    connection.execute("PRAGMA foreign_keys = OFF")
     connection.execute("BEGIN IMMEDIATE")
     try:
         version_columns = {row[1] for row in connection.execute("PRAGMA table_info(source_versions)")}
@@ -445,19 +465,16 @@ def initialize_connection(connection):
         }.items():
             if name not in draft_columns:
                 connection.execute(f"ALTER TABLE recovery_drafts ADD COLUMN {name} {declaration}")
-        columns = {row[1] for row in connection.execute("PRAGMA table_info(jobs)")}
-        for name, declaration in {"priority": "INTEGER NOT NULL DEFAULT 0", "attempts": "INTEGER NOT NULL DEFAULT 0",
-                                  "retry_at": "TEXT", "claim_token": "TEXT", "refresh_requested": "INTEGER NOT NULL DEFAULT 0",
-                                  "acquisition_scope": "TEXT NOT NULL DEFAULT 'restricted'",
-                                  "blocked_host": "TEXT",
-                                  "blocked_host_reason": "TEXT",
-                                  "blocked_host_approvable": "INTEGER NOT NULL DEFAULT 0"}.items():
-            if name not in columns:
-                connection.execute(f"ALTER TABLE jobs ADD COLUMN {name} {declaration}")
-        if "lease_until" not in columns:
-            connection.execute("ALTER TABLE jobs ADD COLUMN lease_until TEXT")
-        if "last_error" not in columns:
-            connection.execute("ALTER TABLE jobs ADD COLUMN last_error TEXT")
+        columns = [row[1] for row in connection.execute("PRAGMA table_info(jobs)")]
+        if "task_type" not in columns:
+            # Rebuild to allow topic subjects. Keep primary keys referenced by history.
+            connection.execute(JOBS_SCHEMA.replace("EXISTS jobs", "EXISTS upgraded_jobs"))
+            names = ", ".join(columns)
+            connection.execute(f"INSERT INTO upgraded_jobs ({names}) SELECT {names} FROM jobs")
+            connection.execute("DROP TABLE jobs")
+            connection.execute("ALTER TABLE upgraded_jobs RENAME TO jobs")
+            if connection.execute("PRAGMA foreign_key_check").fetchone():
+                raise sqlite3.IntegrityError("Broken reference during job migration")
         connection.execute("CREATE INDEX IF NOT EXISTS idx_jobs_status_lease ON jobs(status, lease_until)")
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_jobs_claim_token ON jobs(claim_token) WHERE claim_token IS NOT NULL"
@@ -467,3 +484,5 @@ def initialize_connection(connection):
         if connection.in_transaction:
             connection.rollback()
         raise
+    finally:
+        connection.execute("PRAGMA foreign_keys = ON")

@@ -280,6 +280,8 @@ def eligibility(connection, job_id, now=None, *, snapshot=None, job_row=None, re
         return Eligibility(False, 'Work not found', None, 'missing')
     state = job_row if isinstance(job_row, JobState) else JobState(*job_row)
     item_id, status, retry, lease, attempts, error = state
+    if status == 'superseded':
+        return Eligibility(False, 'Superseded by changed topic evidence', None, 'superseded')
     if status == 'proposed':
         return Eligibility(False, 'Completed', None, 'completed')
     if status == 'resolved' or (source_links.is_resolved(connection, item_id) if resolved is None else resolved):

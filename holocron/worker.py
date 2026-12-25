@@ -1,4 +1,4 @@
-"""One durable source preparation and analysis job per invocation."""
+"""One durable source or topic job per invocation."""
 
 import argparse
 import hashlib
@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from functools import partial
 
-from . import activity_usage as activity, public_fetch, social, source_versions
+from . import activity_usage as activity, compilation, public_fetch, social, source_versions
 from .db import connect, initialize
 from .preparation import prepare_source
 from .worker_queue import claim_next
@@ -18,7 +18,7 @@ from .worker_policy import (
     MAX_SOURCE_RETRY_DELAY, MAX_PROVIDER_RETRY_DELAY,
 )
 from .worker_persistence import (
-    Attempt, owns_lease, commit_analysis, record_failure, finish_acquisition, admit_inference,
+    Attempt, owns_lease, commit_analysis, commit_draft, record_failure, finish_acquisition, admit_inference,
 )
 from .source_extraction import extract_document
 from .worker_resolution import resolve_source
@@ -88,7 +88,7 @@ def _infer_provider_and_billing(analyzer, model, provider, billing_mode):
 
 
 def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fixture", *, acquire_only=False, provider=None, billing_mode=None, app_managed=False, runtime_credentials=None):
-    """Claim one waiting item, retain source, and commit its reviewable analysis."""
+    """Claim one eligible source analysis or topic compilation."""
     initialize(Path(database))
     if runtime_credentials is not None and not app_managed:
         raise ValueError("Runtime credentials require app-managed admission.")
@@ -149,83 +149,87 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
         return owns_lease(connection, attempt, clock())
 
     try:
-        with connect(database) as connection:
-            source = prepare_source(connection, item_id, refresh_requested)
-        if source is None:
-            source = fetcher(url)
-        resolution = source.get("resolution")
-        resolved = resolve_source(
-            database, attempt, source, url=url, now=now, clock=clock, acquisition_scope=scope
-        )
-        if resolved is not None:
-            return resolved
-        version_id = source.get("version_id")
-        if version_id:
-            passages = source["passages"]
+        if claimed.topic is not None:
+            with connect(database) as connection:
+                payload = compilation.payload(connection, claimed.topic, claimed.inputs)
         else:
-            text = source["text"]
-            if not isinstance(text, str) or not text.strip():
-                raise ValueError("No source text was extracted.")
-            passages = [part.strip() for part in text.split("\n") if part.strip()]
-            if len(passages) > 80:
-                passages = passages[:79] + ["\n".join(passages[79:])]
-            fingerprint = hashlib.sha256(text.encode()).hexdigest()
             with connect(database) as connection:
-                connection.execute("BEGIN IMMEDIATE")
-                if not owns(connection):
-                    activity.finish_attempt(
-                        connection, attempt_id, status="superseded",
-                        outcome="Worker lease expired during preparation; work discarded.",
-                        ended_at=datetime.now(timezone.utc), task_type="source_acquisition", stage="prepare",
-                        provider=None, model=None, billing_mode="local_no_inference",
-                        observation={"usage_origin": "not_applicable", "usage_note": "Superseded before inference."},
+                source = prepare_source(connection, item_id, refresh_requested)
+            if source is None:
+                source = fetcher(url)
+            resolution = source.get("resolution")
+            resolved = resolve_source(
+                database, attempt, source, url=url, now=now, clock=clock, acquisition_scope=scope
+            )
+            if resolved is not None:
+                return resolved
+            version_id = source.get("version_id")
+            if version_id:
+                passages = source["passages"]
+            else:
+                text = source["text"]
+                if not isinstance(text, str) or not text.strip():
+                    raise ValueError("No source text was extracted.")
+                passages = [part.strip() for part in text.split("\n") if part.strip()]
+                if len(passages) > 80:
+                    passages = passages[:79] + ["\n".join(passages[79:])]
+                fingerprint = hashlib.sha256(text.encode()).hexdigest()
+                with connect(database) as connection:
+                    connection.execute("BEGIN IMMEDIATE")
+                    if not owns(connection):
+                        activity.finish_attempt(
+                            connection, attempt_id, status="superseded",
+                            outcome="Worker lease expired during preparation; work discarded.",
+                            ended_at=datetime.now(timezone.utc), task_type="source_acquisition", stage="prepare",
+                            provider=None, model=None, billing_mode="local_no_inference",
+                            observation={"usage_origin": "not_applicable", "usage_note": "Superseded before inference."},
+                        )
+                        return "superseded"
+                    if resolution == "standalone_post":
+                        social.save_context(
+                            connection,
+                            item_id,
+                            platform=source.get("platform") or social.platform_name(url),
+                            author=source.get("author", ""),
+                            title=source.get("title", ""),
+                            commentary=source.get("commentary", text),
+                            commentary_coverage=source.get("commentary_coverage") or source.get("coverage"),
+                            observed_at=now,
+                            resolution_state="standalone_post",
+                        )
+                    coverage = source.get("coverage", "abstract-only" if source.get("extraction_version") == "arxiv-abstract-v1" else "excerpt")
+                    version_id = source_versions.retain_or_reuse_version(
+                        connection, item_id,
+                        content_fingerprint=fingerprint, title=source["title"], publisher=source["publisher"],
+                        published_at=source.get("published_at"), observed_at=now,
+                        extraction_version=source.get("extraction_version", "html-v1"), coverage=coverage,
+                        provenance=source.get("provenance", "fetched"), passages=passages,
                     )
-                    return "superseded"
-                if resolution == "standalone_post":
-                    social.save_context(
-                        connection,
-                        item_id,
-                        platform=source.get("platform") or social.platform_name(url),
-                        author=source.get("author", ""),
-                        title=source.get("title", ""),
-                        commentary=source.get("commentary", text),
-                        commentary_coverage=source.get("commentary_coverage") or source.get("coverage"),
-                        observed_at=now,
-                        resolution_state="standalone_post",
-                    )
-                coverage = source.get("coverage", "abstract-only" if source.get("extraction_version") == "arxiv-abstract-v1" else "excerpt")
-                version_id = source_versions.retain_or_reuse_version(
-                    connection, item_id,
-                    content_fingerprint=fingerprint, title=source["title"], publisher=source["publisher"],
-                    published_at=source.get("published_at"), observed_at=now,
-                    extraction_version=source.get("extraction_version", "html-v1"), coverage=coverage,
-                    provenance=source.get("provenance", "fetched"), passages=passages,
-                )
-                if acquire_only:
+                    if acquire_only:
+                        return finish_acquisition(connection, attempt, version_id, clock=clock)
+                    connection.execute("UPDATE jobs SET refresh_requested = 0 WHERE id = ?", (job_id,))
+                    connection.execute("UPDATE source_items SET status = 'waiting_for_inference' WHERE id = ?", (item_id,))
+            if acquire_only:
+                with connect(database) as connection:
+                    connection.execute("BEGIN IMMEDIATE")
+                    if not owns(connection):
+                        activity.finish_attempt(
+                            connection, attempt_id, status="superseded",
+                            outcome="Worker lease expired during acquisition; work discarded.",
+                            ended_at=datetime.now(timezone.utc), task_type="source_acquisition", stage="prepare",
+                            source_version_id=version_id, provider=None, model=None, billing_mode="local_no_inference",
+                            observation={"usage_origin": "not_applicable", "usage_note": "Superseded during source acquisition."},
+                        )
+                        return "superseded"
                     return finish_acquisition(connection, attempt, version_id, clock=clock)
-                connection.execute("UPDATE jobs SET refresh_requested = 0 WHERE id = ?", (job_id,))
-                connection.execute("UPDATE source_items SET status = 'waiting_for_inference' WHERE id = ?", (item_id,))
-        if acquire_only:
-            with connect(database) as connection:
-                connection.execute("BEGIN IMMEDIATE")
-                if not owns(connection):
-                    activity.finish_attempt(
-                        connection, attempt_id, status="superseded",
-                        outcome="Worker lease expired during acquisition; work discarded.",
-                        ended_at=datetime.now(timezone.utc), task_type="source_acquisition", stage="prepare",
-                        source_version_id=version_id, provider=None, model=None, billing_mode="local_no_inference",
-                        observation={"usage_origin": "not_applicable", "usage_note": "Superseded during source acquisition."},
-                    )
-                    return "superseded"
-                return finish_acquisition(connection, attempt, version_id, clock=clock)
-        payload = {"explanation_depth": requested_depth, "url": url, "title": source["title"], "publisher": source["publisher"],
-                   "source_version": version_id,
-                   "coverage": source.get("coverage", "abstract-only" if source.get("extraction_version") == "arxiv-abstract-v1" else "excerpt"),
-                   "provenance": source.get("provenance", "fetched"),
-                   "passages": [{"id": i, "text": p} for i, p in enumerate(passages, 1)]}
+            payload = {"explanation_depth": requested_depth, "url": url, "title": source["title"], "publisher": source["publisher"],
+                       "source_version": version_id,
+                       "coverage": source.get("coverage", "abstract-only" if source.get("extraction_version") == "arxiv-abstract-v1" else "excerpt"),
+                       "provenance": source.get("provenance", "fetched"),
+                       "passages": [{"id": i, "text": p} for i, p in enumerate(passages, 1)]}
         outcome, admission_id = admit_inference(
             database, attempt, version_id=version_id, payload=payload,
-            app_managed=app_managed, clock=clock,
+            app_managed=app_managed, clock=clock, inputs=claimed.inputs,
         )
         if outcome is not None:
             return outcome
@@ -236,6 +240,9 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
             observation = activity.local_estimate_observation(
                 payload, result, provider=inferred_provider, model=model, billing_mode=inferred_billing,
             )
+        if claimed.topic is not None:
+            claims = compilation.validate(result, payload, claimed.inputs)
+            return commit_draft(database, attempt, claimed, claims, observation, clock)
         _validate(result, len(passages))
         return commit_analysis(
             database, attempt, version_id=version_id, result=result, passage_count=len(passages),

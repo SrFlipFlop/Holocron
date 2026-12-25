@@ -11,7 +11,7 @@ _UNSET = object()
 @dataclass(frozen=True)
 class RetryResult:
     job_id: int
-    item_id: int
+    item_id: int | None
     status: str
     retry_at: str | None
     applied: bool
@@ -145,7 +145,7 @@ def retry_job(connection, job_id, *, now=None) -> RetryResult:
     if not job:
         raise ValueError("Job not found.")
     item_id, status, refresh_requested, existing_retry_at = job
-    if status in ("running", "proposed", "resolved") or source_links.is_resolved(connection, item_id):
+    if status in ("running", "proposed", "resolved", "superseded") or source_links.is_resolved(connection, item_id):
         return RetryResult(
             job_id=job_id,
             item_id=item_id,
@@ -157,6 +157,9 @@ def retry_job(connection, job_id, *, now=None) -> RetryResult:
     connection.execute("DELETE FROM provider_auth_pause")
     connection.execute("DELETE FROM provider_pause WHERE retry_at IS NULL")
     connection.execute("DELETE FROM automatic_failures WHERE job_id = ?", (job_id,))
+    if item_id is None:
+        connection.execute("UPDATE jobs SET status='waiting', retry_at=NULL, last_error=NULL WHERE id=?", (job_id,))
+        return RetryResult(job_id, None, "waiting", None, True)
     maybe_upgrade_restricted_scope(connection, job_id, item_id)
     # Only the latest valid attempt may impose a publisher wait;
     # owner retry can clear our default transient-failure delay.

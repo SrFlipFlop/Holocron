@@ -1,8 +1,15 @@
 """Owner grouping through the private app and source worker."""
+from datetime import datetime, timedelta, timezone
+import json
 import re
+import sqlite3
 import unittest
+from unittest.mock import patch
 
 import test_capture
+import test_processing_usage
+import test_scheduling
+from holocron.activity_usage import ProviderResult
 from holocron.worker import process_next
 
 
@@ -93,3 +100,180 @@ class TopicTest(unittest.TestCase):
                 fields['item'] = '1'
             body = self.request('/topics/change', data=fields)[1]
             self.assertIn('Also removes item #1 from Secondary', body)
+
+    def queue_pair(self):
+        self.analyze('Alpha')
+        self.analyze('Beta')
+        self.assertEqual(self.request('/topics/compile', data=dict(topic='Security'))[0], 200)
+
+    def test_compile(self):
+        self.analyze('Alpha')
+        self.request('/proposals/1/review', data=dict(decision='accept'))
+        original = test_capture.published_content(self.request, 1)
+        route = '/topics/compile'
+        fields = dict(topic='Security')
+        self.assertEqual(self.request(route, data=fields)[0], 400)
+        self.analyze('Beta')
+        self.assertEqual(self.request(route, data=fields, password=None)[0], 401)
+        self.assertEqual(self.request(route, data=fields, csrf=False)[0], 403)
+        for _ in range(2):
+            self.assertEqual(self.request(route, data=fields)[0], 200)
+        self.assertEqual(process_next(self.database, acquire_only=True), 'idle')
+        def compile_pair(payload):
+            return dict(claims=[dict(text='Compared ' + p['text'], passage_id=p['id'])
+                                for p in payload['passages']])
+        self.assertEqual(process_next(self.database, analyzer=compile_pair), 'proposed')
+        self.stop_server()
+        self.start_server()
+        body = self.request(route, data=fields)[1]
+        self.assertIn('Generated draft', body)
+        for n, title in enumerate(('Alpha', 'Beta'), 1):
+            self.assertRegex(body, f'Compared {title}[^<]*<a href="/sources/{n}#passage-{n}"')
+            self.assertIn(f'id="passage-{n}">{title} describes', self.request(f'/sources/{n}')[1])
+        self.assertEqual(process_next(self.database, analyzer=compile_pair), 'idle')
+        self.assertEqual(original, test_capture.published_content(self.request, 1))
+
+    configure = test_scheduling.SchedulingTest.configure
+
+    def managed(self, minute, analyzer):
+        with patch('holocron.worker.datetime') as clock:
+            clock.now.return_value = datetime(2026, 12, 12, 12, tzinfo=timezone.utc) + timedelta(minutes=minute)
+            return process_next(self.database, fetcher=lambda _: test_processing_usage.SOURCE_FIXTURE,
+                                analyzer=analyzer, app_managed=True)
+
+    def test_compilation_limits_and_failed_usage(self):
+        self.queue_pair()
+        def invalid(payload):
+            return ProviderResult(dict(claims=[dict(text='Uncited')]), provider_observation=dict(
+                usage_origin='provider_reported', usage_unit='tokens', total_quantity=123))
+        self.assertEqual(self.managed(0, invalid), 'idle')
+        self.configure()
+        self.assertEqual(self.managed(0, invalid), 'idle')
+        self.configure(hours_start='00:00', hours_end='00:00', workload_cap='1')
+        with self.assertRaisesRegex(ValueError, 'citation'):
+            self.managed(0, invalid)
+        self.assertEqual(self.managed(16, invalid), 'idle')
+        self.configure(hours_start='00:00', hours_end='00:00', workload_cap='')
+        self.assertEqual(self.managed(14, invalid), 'idle')
+        for minute in (16, 32):
+            with self.assertRaisesRegex(ValueError, 'citation'):
+                self.managed(minute, invalid)
+        self.assertEqual(self.managed(48, invalid), 'idle')
+        self.assertNotIn('Generated draft', self.request('/topics?name=Security')[1])
+        usage = self.request('/processing?task_type=topic_compilation')[1]
+        self.assertIn('369', usage)
+        self.assertIn('Topic compilation · Security', usage)
+        self.assertIn('Automatic retry limit', usage)
+        self.assertEqual(self.request('/jobs/3/retry', data={})[0], 200)
+        self.assertEqual(self.managed(49, self.draft), 'proposed')
+
+    @staticmethod
+    def draft(payload):
+        return dict(claims=[dict(text='Fresh ' + p['text'], passage_id=p['id'])
+                            for p in payload['passages']])
+
+    def test_lease_recovery(self):
+        self.queue_pair()
+        self.configure(hours_start='00:00', hours_end='00:00')
+        def delayed(payload):
+            self.assertEqual(self.managed(1, self.draft), 'idle')
+            self.assertEqual(self.managed(6, self.draft), 'proposed')
+            return dict(claims=[dict(text='Expired', passage_id=p['id']) for p in payload['passages']])
+        with patch('holocron.worker.datetime') as clock:
+            clock.now.return_value = datetime(2026, 12, 12, 12, tzinfo=timezone.utc)
+            self.assertEqual(process_next(self.database, analyzer=delayed, app_managed=True), 'superseded')
+        body = self.request('/topics?name=Security')[1]
+        self.assertEqual(body.count('Fresh Alpha'), 1)
+        self.assertNotIn('Expired', body)
+
+    def test_membership_changed_before_admission(self):
+        self.queue_pair()
+        fields = self.preview(action='move', source='Security', target='Testing', item='1')
+        self.request('/topics/change', data=fields)
+        self.assertEqual(process_next(self.database, analyzer=lambda _: self.fail('stale inference')), 'superseded')
+
+    def test_change_during_inference_keeps_lease_and_queues_new_base(self):
+        self.queue_pair()
+        def compiling(payload):
+            self.assertEqual(self.request('/proposals/1/review', data=dict(decision='accept'))[0], 200)
+            self.assertEqual(self.request('/topics/compile', data=dict(topic='Security'))[0], 200)
+            self.assertEqual(process_next(self.database, analyzer=self.draft), 'idle')
+            return self.draft(payload)
+        self.assertEqual(process_next(self.database, analyzer=compiling), 'superseded')
+        self.assertEqual(process_next(self.database, analyzer=self.draft), 'proposed')
+        self.assertEqual(process_next(self.database, analyzer=self.draft), 'idle')
+
+    def test_provider_request_after_upgrade(self):
+        self.analyze('Alpha')
+        self.request('/proposals/1/review', data=dict(decision='correct', topic='Security',
+                                                      body='Private correction', acknowledge='yes'))
+        self.request('/capture', data=dict(url='https://example.com/Beta', note='Private note'))
+        self.stop_server()
+        with sqlite3.connect(self.database) as legacy:
+            legacy.executescript("""
+                CREATE TABLE old_jobs(id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL UNIQUE REFERENCES source_items(id),
+                    status TEXT NOT NULL, created_at TEXT NOT NULL, attempts INTEGER NOT NULL);
+                INSERT INTO old_jobs SELECT id,item_id,status,created_at,attempts FROM jobs;
+                UPDATE old_jobs SET id=77 WHERE id=2;
+                DROP TABLE jobs;
+                ALTER TABLE old_jobs RENAME TO jobs;
+            """)
+        legacy.close()
+        self.start_server()
+        self.assertIn('/jobs/77/priority', self.request('/processing')[1])
+        self.assertIn('source_analysis', self.request('/processing/attempts/1')[1])
+        self.analyze('Beta')
+        self.request('/topics/compile', data=dict(topic='Security'))
+        self.configure(hours_start='00:00', hours_end='00:00')
+        def respond(request, **kwargs):
+            body = json.loads(request.data)
+            self.assertNotIn('Private', str(body))
+            contract = body['text']['format']
+            self.assertTrue(contract['strict'])
+            self.assertEqual(contract['schema']['required'], ['claims'])
+            claim = contract['schema']['properties']['claims']['items']
+            self.assertEqual(claim['required'], ['text', 'passage_id'])
+            payload = json.loads(body['input'][1]['content'])
+            return test_processing_usage._FakeHTTPResponse(test_processing_usage._sse_envelope(
+                dict(type='response.output_text.delta', delta=json.dumps(self.draft(payload))),
+                dict(type='response.completed', response=dict(id='resp_draft', status='completed',
+                     usage=dict(input_tokens=300, output_tokens=21, total_tokens=321)))))
+        with patch('holocron.chatgpt_auth.access_token', return_value='fixture'), patch(
+                'holocron.analysis_provider.urllib.request.urlopen', side_effect=respond):
+            self.assertEqual(process_next(self.database, app_managed=True, runtime_credentials='fixture'), 'proposed')
+        self.assertIn('321', self.request('/processing?task_type=topic_compilation')[1])
+        self.assertIn('Private correction', test_capture.published_content(self.request, 1))
+
+    def test_large_topic_has_a_bounded_comparison(self):
+        for i in range(31):
+            self.analyze(f'Article{i}')
+        body = self.request('/topics/compile', data=dict(topic='Security'))[1]
+        self.assertIn('first 30 analyzed items', body)
+        self.assertEqual(process_next(self.database, analyzer=self.draft), 'proposed')
+        body = self.request('/topics?name=Security')[1]
+        self.assertEqual(body.count('Fresh Article'), 30)
+        self.assertNotIn('Fresh Article30 ', body)
+
+    def test_compilation_provider_wait_and_cap_apply_to_source_analysis(self):
+        from urllib.error import HTTPError
+
+        self.queue_pair()
+        self.configure(hours_start='00:00', hours_end='00:00')
+
+        def unavailable(_):
+            raise HTTPError('https://example.com', 503, 'unavailable', {'Retry-After': '3600'}, None)
+
+        with self.assertRaises(HTTPError):
+            self.managed(0, unavailable)
+        self.request('/capture', data=dict(url='https://example.com/Gamma'))
+        self.request('/jobs/4/process-now', data={})
+
+        def source(_):
+            return test_processing_usage.ANALYSIS_FIXTURE
+
+        self.assertEqual(self.managed(59, source), 'idle')
+        self.configure(hours_start='00:00', hours_end='00:00', workload_cap='1')
+        self.assertEqual(self.managed(60, source), 'idle')
+        self.configure(hours_start='00:00', hours_end='00:00', workload_cap='2')
+        self.assertEqual(self.managed(60, source), 'proposed')
+        self.assertEqual(self.managed(61, self.draft), 'idle')
