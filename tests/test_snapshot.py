@@ -77,6 +77,7 @@ class SnapshotTest(unittest.TestCase):
 
         copy = backup / "holocron.sqlite3"
         self.assertEqual(list(backup.iterdir()), [copy])
+        self.assertEqual(copy.stat().st_mode & 0o777, 0o600)
         result = self.snapshot(copy, restored)
         self.assertEqual(result.returncode, 0, result.stderr)
         database = restored / copy.name
