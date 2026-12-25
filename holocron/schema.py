@@ -586,10 +586,29 @@ CREATE TABLE IF NOT EXISTS priorities (
 CREATE INDEX IF NOT EXISTS idx_priorities_state ON priorities(archived_at, kind, id);
 """
 
+# Optional revisits (#75): at most one row per subject; dismissing deletes it.
+# Request/postpone/dismiss are recorded in learning_activity, never here.
+REVISITS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS learning_revisits (
+ id INTEGER PRIMARY KEY,
+ subject_kind TEXT NOT NULL,
+ item_id INTEGER REFERENCES source_items(id),
+ topic TEXT,
+ due_at TEXT NOT NULL,
+ requested_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL,
+ CHECK ((subject_kind='source' AND item_id IS NOT NULL AND topic IS NULL)
+     OR (subject_kind='topic' AND item_id IS NULL AND topic IS NOT NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_learning_revisits_source ON learning_revisits(item_id) WHERE subject_kind='source';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_learning_revisits_topic ON learning_revisits(topic) WHERE subject_kind='topic';
+CREATE INDEX IF NOT EXISTS idx_learning_revisits_due ON learning_revisits(due_at);
+"""
+
 
 def initialize_connection(connection):
     connection.execute("PRAGMA journal_mode = WAL")
-    connection.executescript(CORE_SCHEMA + REVIEW_SCHEMA + DISCOVERY_SCHEMA + HN_SCHEMA + KEV_SCHEMA + LEARNING_SCHEMA + PRIORITIES_SCHEMA + EXERCISES_SCHEMA)
+    connection.executescript(CORE_SCHEMA + REVIEW_SCHEMA + DISCOVERY_SCHEMA + HN_SCHEMA + KEV_SCHEMA + LEARNING_SCHEMA + PRIORITIES_SCHEMA + EXERCISES_SCHEMA + REVISITS_SCHEMA)
     initialize_runtime(connection)
     initialize_activity(connection)
     initialize_social(connection)

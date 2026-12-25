@@ -237,7 +237,7 @@ def _history(connection, subject):
 
 def render_subject(connection, subject):
     """Subject page; practice features add sections between progress and history."""
-    from . import exercises, recall  # practice features build on this module
+    from . import exercises, recall, revisits  # practice features build on this module
     marks = progress(connection, subject)
     name = title(connection, subject)
     eyebrow = 'LEARNING · TOPIC' if subject.kind == 'topic' else 'LEARNING · SOURCE'
@@ -247,6 +247,7 @@ def render_subject(connection, subject):
             f'<p class="learn-evidence">{_evidence(connection, subject)}</p>'
             + _controls(subject, marks)
             + recall.panel(connection, subject)
+            + revisits.panel(connection, subject)
             + exercises.section(connection, subject)
             + '<h2>Activity history</h2>' + _history(connection, subject)
             + '<p><a href="/learn">All learning subjects</a> · <a href="/library">Search the library</a></p></div>')
@@ -254,6 +255,7 @@ def render_subject(connection, subject):
 
 
 def _render_index(connection, fields):
+    from . import revisits
     current = page_number(fields)
     found = subjects(connection, limit=PAGE_SIZE + 1, offset=(current - 1) * PAGE_SIZE)
     cards = ''
@@ -270,7 +272,7 @@ def _render_index(connection, fields):
         cards = '<div class="library-grid">' + cards + '</div>'
     return 'Learning', ('<p class="eyebrow">TEACHER</p><h1>Learning progress</h1>'
                         '<p class="lead">Subjects you have marked. Choose new subjects from library search.</p>'
-                        + cards + navigation('/learn', fields, current, len(found) > PAGE_SIZE))
+                        + (revisits.ready_section(connection) if current == 1 else '') + cards + navigation('/learn', fields, current, len(found) > PAGE_SIZE))
 
 
 def render(connection, path):
