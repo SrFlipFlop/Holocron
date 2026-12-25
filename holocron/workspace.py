@@ -5,7 +5,7 @@ from pathlib import Path
 from functools import lru_cache
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from . import compilation, draft_review, explanation_depth, recovery_ui, relationships, retrieval, runtime, scheduling, social, topics
+from . import compilation, draft_review, explanation_depth, learning, recovery_ui, relationships, retrieval, runtime, scheduling, social, topics
 from .redaction import redact_text
 from .pagination import PAGE_SIZE, page_number, navigation
 from .workspace_queries import (
@@ -824,7 +824,7 @@ def _card_meta(item, status_key):
     return ' · '.join(parts)
 
 
-def _bento_grid(items):
+def _bento_grid(items, *, learn=False):
     if not items:
         return (
             '<div class="empty"><h3>No source items yet.</h3>'
@@ -875,6 +875,8 @@ def _bento_grid(items):
             '</div>'
             f'<h3 class="bento-title"><a class="bento-title-link" href="/items/{item_id}" data-open-reader="{item_id}">{_esc(item["title"])}</a></h3>'
             f'<p class="bento-body">{_esc(body_text)}</p>'
+            + (f'<p class="bento-learn">{learning.link(learning.Subject("source", item_id, None), "Track learning")}</p>'
+               if learn else '') +
             f'<div class="bento-foot">{host_html}<span class="bento-foot-right">{_esc(foot_right)}</span></div>'
             '</article>'
         )
@@ -1056,7 +1058,9 @@ def _page_cards(pages):
                  f'<h2><a href="/pages/{page_record["id"]}">{_esc(page_record["title"])}</a></h2>'
                  f'<p>{_esc(page_record["body"][:280])}{"…" if len(page_record["body"]) > 280 else ""}</p>'
                  f'<p class="meta">Updated {_esc(page_record["at"])} · {len(page_record["citations"])} citations{version_link}</p>'
-                 f'<a href="{_esc(_topic_url(page_record["topic"]))}">Open topic index →</a></article>')
+                 f'<a href="{_esc(_topic_url(page_record["topic"]))}">Open topic index →</a> '
+                 + learning.link(learning.Subject('topic', None, page_record['topic']), 'Track learning')
+                 + '</article>')
     return body + '</div>'
 
 
@@ -1068,7 +1072,8 @@ def _topic(connection, name, proposals, pages, items):
     members = [i for i in items if i["id"] in item_ids]
     body = (f'<p class="eyebrow">TOPIC INDEX</p><h1>{_esc(name)}</h1>'
             '<p class="lead">Published knowledge, proposed changes, and their retained source evidence.</p>'
-            '<p><a href="/topics">All topics</a> · <a href="/">Knowledge map</a></p>'
+            '<p><a href="/topics">All topics</a> · <a href="/">Knowledge map</a> · '
+            + learning.link(learning.Subject('topic', None, name)) + '</p>'
             + relationships.render(connection, topic=name)
             + compilation.panel(connection, name)
             + draft_review.panel(connection, name)
@@ -1208,7 +1213,7 @@ def render(connection, path, *, credentials=None, shell=None):
         sections = []
         if want_sources:
             if source_results or not query:
-                source_html = _bento_grid(source_results)
+                source_html = _bento_grid(source_results, learn=True)
             else:
                 clear_sources = '/library?scope=sources' if scope == 'sources' else '/library'
                 source_html = (

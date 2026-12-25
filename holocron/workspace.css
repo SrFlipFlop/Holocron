@@ -1785,3 +1785,19 @@ body.resizing-sheet .sheet-resizer::after {
 .topic-controls form { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin-top: 16px; }
 .topic-controls label { display: grid; gap: 6px; flex: 1 1 220px; min-width: 0; }
 .topic-controls :is(input, select) { width: 100%; min-width: 0; }
+
+.learn-wrap { max-width: 960px; display: grid; gap: 14px; }
+.learn-wrap h1, .learn-wrap h2 { margin-bottom: 0; }
+.learn-evidence { overflow-wrap: anywhere; }
+.learn-states { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.learn-state { border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; background: var(--surface); display: grid; gap: 6px; align-content: start; }
+.learn-state.marked { border-color: var(--kyber-ring); }
+.learn-state h3, .learn-state p { margin: 0; }
+.learn-history { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
+.learn-badges { display: flex; flex-wrap: wrap; gap: 6px; }
+.bento-learn { margin: 0; }
+@media (max-width: 860px) {
+  .learn-states { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .learn-state { padding: 12px 14px; }
+  .learn-state .btn { width: 100%; }
+}
