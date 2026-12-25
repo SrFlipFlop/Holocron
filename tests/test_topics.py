@@ -309,3 +309,15 @@ class TopicTest(unittest.TestCase):
         self.assertNotIn('/jobs/3/retry', self.request('/processing')[1])
         self.assertEqual(self.managed(1, self.draft), 'idle')
         self.assertEqual(self.managed(61, self.draft), 'proposed')
+
+    def test_search_pages_with_same_alias_paginate_in_page_order(self):
+        from holocron import db, retrieval
+        for number, topic in enumerate(('Security', 'Testing'), 1):
+            self.analyze('Report' + str(number), topic)
+            self.request(f'/proposals/{number}/review', data={'decision': 'accept'})
+        fields = self.preview(action='merge', source='Security', target='Testing')
+        self.assertEqual(self.request('/topics/change', data=fields)[0], 200)
+        with db.connect(self.database) as connection:
+            for offset in range(2):
+                result = retrieval.search(connection, 'testing', scope='pages', limit=1, offset=offset)
+                self.assertEqual(result['pages'][0]['page_id'], offset + 1)

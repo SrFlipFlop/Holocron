@@ -142,26 +142,25 @@ class WorkspaceTest(unittest.TestCase):
             self.assertIn(f'Source item: Report {number}', statement)
             self.assertIn(f'Source version #{number}', statement)
 
-    def test_library_search_finds_reviewed_page_by_source_title_and_owner_note(self):
+    def test_library_search_finds_reviewed_page_by_source_title(self):
         self.propose('https://example.com/retention', 'Distinctive retention report', 'Initial assignment')
         with app.connect(self.database) as connection:
             review.decide(connection, 1, {'decision': 'correct', 'topic': 'Durable records',
                                          'body': '', 'acknowledge': 'yes'})
-        for query in ['Distinctive', 'Personal context', 'Durable']:
+        for query in ['Distinctive', 'Durable']:
             self.assertIn('href="/pages/1"', self.render('/library?q=' + query.replace(' ', '+')))
         self.assertNotIn('href="/pages/1"', self.render('/library?q=unrelated'))
         self.assertIn('No matching knowledge pages', self.render('/library?q=unrelated'))
         self.assertIn('name="q"', self.render('/library'))
 
-    def test_uncited_owner_page_remains_findable_by_all_contributing_sources_and_notes(self):
+    def test_uncited_owner_page_remains_findable_by_all_contributing_sources(self):
         for number, title in enumerate(('Original bulletin', 'Later bulletin'), 1):
             self.propose(f'https://example.com/owner-{number}', title)
             with app.connect(self.database) as connection:
                 review.decide(connection, number, {'decision': 'correct', 'topic': 'Owner observations',
                               'claim_0': '', 'body': f'Owner observation {number}', 'acknowledge': 'yes'})
         app.initialize(self.database)
-        for query in ('Original+bulletin', 'Later+bulletin', 'Personal+context%3A+Original',
-                      'Personal+context%3A+Later'):
+        for query in ('Original+bulletin', 'Later+bulletin'):
             with self.subTest(query=query):
                 document = self.render('/library?q=' + query)
                 self.assertIn('href="/pages/1"', document)

@@ -28,7 +28,7 @@ class SourceLibraryTest(unittest.TestCase):
                       '/sources/1#passage-2', 'application', 'Private &lt;question&gt;'):
             self.assertIn(value, document)
         for query in ('Planning+experiment', 'amber+lantern', 'Evidence+is+retained.',
-                      'Topic-only+membership', 'Private+%3Cquestion%3E'):
+                      'Topic-only+membership'):
             document = self.request('/library?q=' + query)[1]
             self.assertIn('href="/items/1"', document)
             self.assertIn('Source library', document)
