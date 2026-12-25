@@ -114,6 +114,10 @@ Run `PYTHONPATH=tests python3 -m unittest test_source_library test_public_source
 
 For a separately authorized live run, check [capture permissions](../../README.md#which-links-fetch-automatically), capture an article or arXiv HTML/abstract URL, and wait with the app running. Retained content should appear before model output. With analysis credentials and consent configured, enable analysis and return to the source reader for summaries, typed takeaways and citations. Search Library by its title or an explanation phrase and open its topic from Map. No proposal acceptance or worker command is needed to read the source explanation. Check coverage before treating a paper explanation as complete. Provider/source fixtures prove the workflow, not extraction quality or model fidelity on a live paper.
 
+## Priorities (#69)
+
+Run `PYTHONPATH=tests python3 -m unittest test_priorities -v`. Private HTTP fixtures with isolated SQLite and a controlled clock create, edit, archive and restore an interest, project, goal and ongoing question. They restart the app to confirm active priorities persist and archived entries stay inactive but recoverable. They also check the empty-state explanation, desktop sidebar and mobile tab-bar hooks, 401 for anonymous requests, 403 for missing CSRF or cross-origin POSTs, validation, duplicate refusal, HTML escaping, the upgrade from a database without priorities, and the `priorities.active/get/by_kind/archived` query API. Real-browser desktop/mobile checks are separate.
+
 ## Processing & usage monitor
 
 Open **Processing & usage** (`/processing` or `/backlog`) from the workspace sidebar. The screen combines live running activity, queued item age, waiting/reset reasons, existing priority/retry controls, observed consumption grouped by task type, source, provider/model/billing mode and UTC day, and durable attempt history with per-attempt drill-down (`/processing/attempts/<id>`).

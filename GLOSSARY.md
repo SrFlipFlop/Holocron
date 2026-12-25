@@ -51,5 +51,9 @@ The post, feed entry or other encounter through which the owner found a source i
 **Relationship**:
 A meaningful connection between subjects or source items, distinguished as topic membership, a source-supported relationship or a suggested connection/application.
 
+**Priority**:
+An owner-defined interest, project, goal or ongoing question that describes current work. Active priorities inform ratings and reading selections. Archived priorities are retained but inactive until restored.
+_Avoid_: Preference, tag
+
 **Rating**:
 An assessment of a source item's quality, novelty, interest alignment or practical usefulness, with an overall average and distinguishable generated assessment and owner corrections.

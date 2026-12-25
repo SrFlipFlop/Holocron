@@ -53,6 +53,11 @@ _ICONS = {
         'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
         '<path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1.5"/></svg>'
     ),
+    'priorities': (
+        '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+        'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+        '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5"/></svg>'
+    ),
     'engine': (
         '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
         'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
@@ -113,6 +118,7 @@ def _empty_shell():
         'waiting_count': 0,
         'running_count': 0,
         'sources_count': 0,
+        'priorities_count': 0,
         'topics': [],
         'analysis_enabled': False,
         'discovery_enabled': False,
@@ -553,6 +559,7 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
         'Processing & usage': '/backlog',
         'Review proposals': '/review',
         'Settings': '/settings',
+        'Priorities': '/priorities',
     }.get(title, '')
     ctx = {**_empty_shell(), **(shell or {})}
     status_filter = ctx['status_filter']
@@ -569,6 +576,7 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
     home_active = active == '/' and not status_filter and not topic_filter
     lib_active = active == '/library'
     src_active = active == '/sources'
+    prio_active = active == '/priorities'
     eng_active = active == '/backlog'
     blocked_count = ctx['blocked_count']
     blocked_badge = (
@@ -602,6 +610,9 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
         f'<a class="side-btn{" active" if src_active else ""}" href="/sources"{_current_attr(src_active)} title="Sources">'
         f'<span class="side-btn-left">{_ICONS["sources"]}<span class="side-label">Sources</span></span>'
         f'<span class="muted side-count">{ctx["sources_count"]}</span></a>'
+        f'<a class="side-btn{" active" if prio_active else ""}" href="/priorities"{_current_attr(prio_active)} title="Priorities">'
+        f'<span class="side-btn-left">{_ICONS["priorities"]}<span class="side-label">Priorities</span></span>'
+        f'<span class="muted side-count">{ctx["priorities_count"]}</span></a>'
         '<div class="side-group">Status</div>'
         f'<a class="side-btn{" active" if status_filter == "blocked" else ""}" '
         f'href="/?status=blocked"{_current_attr(status_filter == "blocked")} title="Needs 5s fix ({blocked_count})">'
@@ -667,6 +678,8 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
         f'{_ICONS["library"]}<span>Library</span></a>'
         f'<a class="{"active" if src_active else ""}" href="/sources"{_current_attr(src_active)}>'
         f'{_ICONS["sources"]}<span>Sources</span></a>'
+        f'<a class="{"active" if prio_active else ""}" href="/priorities"{_current_attr(prio_active)}>'
+        f'{_ICONS["priorities"]}<span>Priorities</span></a>'
         f'<a class="{"active" if eng_active else ""}" id="mob-engine-tab" href="/backlog"{_current_attr(eng_active)} '
         'data-open-engine aria-controls="engine-drawer" aria-expanded="false">'
         f'{_ICONS["engine"]}<span>Engine</span></a>'
