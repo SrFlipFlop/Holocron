@@ -33,13 +33,23 @@ def already_published(connection, topic, key):
     page, revision = max(bases, key=lambda pair: pair[1])
     row = connection.execute(
         "SELECT d.inputs FROM page_versions v JOIN topic_drafts d ON d.id=v.draft_id "
-        "WHERE v.id=? AND d.topic=?", (revision, topic)).fetchone()
+        "WHERE v.id=? AND (d.topic=? OR d.topic IN "
+        "(SELECT original FROM topic_aliases WHERE topic=?))", (revision, topic, topic)).fetchone()
     if not row:
         return False
     old_versions, old_bases = json.loads(row[0])
     expected = dict(old_bases)
     expected[page] = revision
     return versions == old_versions and dict(bases) == expected
+
+
+def current_draft(connection, topic, key):
+    if not key:
+        return None
+    return connection.execute(
+        "SELECT id, claims FROM topic_drafts WHERE (topic=? OR topic IN "
+        "(SELECT original FROM topic_aliases WHERE topic=?)) AND inputs=? "
+        "ORDER BY id DESC LIMIT 1", (topic, topic, key)).fetchone()
 
 
 def _requested(connection, topic):
@@ -86,7 +96,7 @@ def _schedule(connection, topic, key):
         (topic,))
     if not key or already_published(connection, topic, key):
         return
-    if not connection.execute("SELECT 1 FROM topic_drafts WHERE topic=? AND inputs=?", (topic, key)).fetchone():
+    if not current_draft(connection, topic, key):
         cursor = connection.execute(
             "INSERT INTO jobs(task_type,topic,inputs,created_at) VALUES ('topic_compilation',?,?,?) "
             "ON CONFLICT(topic,inputs) DO UPDATE SET created_at=excluded.created_at, "
@@ -160,17 +170,18 @@ def _changes(connection, topic, key):
 def panel(connection, topic):
     key = inputs(connection, topic)
     if not key:
-        return _changes(connection, topic, key)
+        changes = _changes(connection, topic, key)
+        return f'<section class="topic-card">{changes}</section>' if changes else ''
     if already_published(connection, topic, key):
         return '<p>Published draft covers the current evidence.</p>'
-    draft = connection.execute("SELECT claims FROM topic_drafts WHERE topic=? AND inputs=?", (topic, key)).fetchone()
+    draft = current_draft(connection, topic, key)
     body = '<section class="topic-card">'
     if connection.execute("SELECT 1 FROM topic_memberships WHERE topic=? LIMIT 1 OFFSET 30", (topic,)).fetchone():
         body += '<p>Comparison covers the first 30 analyzed items by item ID.</p>'
     body += _changes(connection, topic, key)
     if draft:
         body += '<h2>Generated draft · unpublished</h2>'
-        body += comparison.render(connection, json.loads(draft[0]))
+        body += comparison.render(connection, json.loads(draft[1]))
     else:
         job = connection.execute("SELECT status FROM jobs WHERE topic=? AND inputs=?", (topic, key)).fetchone()
         if job and job[0] != 'superseded':

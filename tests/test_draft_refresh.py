@@ -62,6 +62,8 @@ class DraftRefreshTest(unittest.TestCase):
         self.assertEqual(self.request(retries[0], data={})[0], 200)
         self.assertEqual(process_next(self.database, analyzer=self.draft), 'proposed')
         self.assertEqual(process_next(self.database, analyzer=self.draft), 'idle')
+        proc_jobs = self.request('/processing')[1].split('</article>')
+        self.assertFalse(any('/retry' in job for job in proc_jobs if 'Topic compilation · Security' in job))
         body = self.request(self.topic)[1]
         for fragment in ('Fresh Revised', 'Fresh Gamma', 'Owner qualification'):
             self.assertIn(fragment, body)
@@ -73,6 +75,9 @@ class DraftRefreshTest(unittest.TestCase):
         self.analyze('Revised', refresh=True)
 
         def delayed(payload):
+            running_jobs = self.request('/processing')[1].split('</article>')
+            self.assertTrue(any('State: running' in job and '/retry' not in job
+                                for job in running_jobs if 'Topic compilation · Security' in job))
             self.move_beta()
             return self.draft(payload)
 
@@ -115,3 +120,32 @@ class DraftRefreshTest(unittest.TestCase):
         body = self.request(self.topic)[1]
         self.assertIn('Fresh Gamma', body)
         self.assertNotIn('Fresh Beta', body)
+
+    def test_pure_rename_of_published_topic_skips_compilation(self):
+        self.compile()
+        fields = dict(self.form(), decision='accept')
+        self.assertEqual(self.request('/topics/review', data=fields)[0], 200)
+        rename = self.preview(action='rename', source='Security', target='Safety')
+        self.assertEqual(self.request('/topics/change', data=rename)[0], 200)
+        self.assertEqual(process_next(self.database, analyzer=lambda _: self.fail('redundant inference')), 'idle')
+        self.assertIn('Published draft covers the current evidence.', self.request('/topics?name=Safety')[1])
+
+    def test_pure_rename_preserves_unpublished_draft_without_recompiling(self):
+        self.compile()
+        rename = self.preview(action='rename', source='Security', target='Safety')
+        self.assertEqual(self.request('/topics/change', data=rename)[0], 200)
+        self.assertEqual(process_next(self.database, analyzer=lambda _: self.fail('duplicate inference')), 'idle')
+        renamed = self.request('/topics?name=Safety')[1]
+        self.assertIn('Generated draft · unpublished', renamed)
+        self.assertIn('Review draft', renamed)
+        draft_id = re.search(r'name="draft" value="(\d+)"', renamed)[1]
+        revision = re.search(r'name="revision" value="(\d+)"', renamed)[1]
+        self.assertEqual(
+            self.request('/topics/review', data=dict(draft=draft_id, revision=revision, decision='accept'))[0], 200)
+        self.assertIn('Published draft covers the current evidence.', self.request('/topics?name=Safety')[1])
+
+    def test_drop_below_two_members_wraps_changes_in_topic_card(self):
+        self.compile()
+        self.move_beta()
+        body = self.request(self.topic)[1]
+        self.assertIn('<section class="topic-card"><h3>Evidence changes since the previous draft</h3>', body)
