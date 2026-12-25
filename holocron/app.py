@@ -737,7 +737,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     )
                 )
                 return
-            if self.path == "/settings":
+            if self.path in ("/settings", "/settings/mcp-token"):
                 if wants_json:
                     self.respond(
                         400,
@@ -748,10 +748,10 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     return
                 with connect(self.server.database) as connection:
                     body = runtime.render(connection, self.server.credentials, getattr(self.server, "supervisor", None))
-                    shell = workspace.shell_context(connection, self.path, credentials=self.server.credentials)
+                    shell = workspace.shell_context(connection, "/settings", credentials=self.server.credentials)
                 self.respond(400, page("Settings", f'<p class="error" role="alert">{html.escape(str(error))}</p>' + body, active="/settings", shell=shell))
                 return
-            if self.path in ("/hosts/approve", "/hosts/revoke", "/settings/mcp-token") and wants_json:
+            if self.path in ("/hosts/approve", "/hosts/revoke") and wants_json:
                 self.respond(
                     400,
                     json.dumps({"error": str(error)}),
