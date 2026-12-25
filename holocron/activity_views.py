@@ -647,7 +647,7 @@ def render(connection, path, *, now=None):
             f'<form method="post" action="/jobs/{jid}/priority">'
             '<label>Priority (higher first)<input type="number" name="priority" min="-100" max="100" required></label>'
             "<button>Set priority</button></form>"
-            + (f'<form method="post" action="/jobs/{jid}/retry"><button>Retry job</button></form>' if not resolved and status != "superseded" else '')
+            + (f'<form method="post" action="/jobs/{jid}/retry"><button>Retry job</button></form>' if not resolved and status not in ('running', 'proposed', 'superseded') else '')
             + (f'<form method="post" action="/jobs/{jid}/process-now"><button>Process now</button></form>' if not resolved and status not in ('running', 'proposed', 'superseded') else '')
             + "</div></article>"
         )

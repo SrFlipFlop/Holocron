@@ -30,7 +30,7 @@ def panel(connection, topic):
             (topic,)))
     if history:
         history = '<details><summary>Draft review history</summary>' + history + '</details>'
-    row = connection.execute("SELECT id,claims FROM topic_drafts WHERE topic=? AND inputs=?", (topic, key)).fetchone()
+    row = compilation.current_draft(connection, topic, key)
     if not row:
         return history
     revision, last = _state(connection, row[0])
@@ -61,8 +61,10 @@ def panel(connection, topic):
 
 
 def decide(connection, fields):
-    row = connection.execute("SELECT id,topic,inputs,claims FROM topic_drafts WHERE id=?",
-                             (fields.get('draft'),)).fetchone()
+    row = connection.execute(
+        "SELECT d.id,COALESCE(a.topic,d.topic),d.inputs,d.claims "
+        "FROM topic_drafts d LEFT JOIN topic_aliases a ON a.original=d.topic "
+        "WHERE d.id=?", (fields.get('draft'),)).fetchone()
     if not row or row[2] != compilation.inputs(connection, row[1]):
         raise ValueError('Draft is stale. Review the current topic.')
     draft, topic, _, claims = row

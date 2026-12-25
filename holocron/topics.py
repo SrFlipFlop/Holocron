@@ -3,6 +3,7 @@ import hashlib
 from collections import defaultdict
 from html import escape
 from urllib.parse import urlencode
+from . import compilation
 
 
 def _hidden(fields):
@@ -83,6 +84,8 @@ def change(connection, fields):
     if confirm != token:
         raise ValueError('Topics changed. Preview again.')
 
+    affected_topics = {name for name, members in groups.items() if members & affected}
+    before = compilation.snapshot(connection, affected_topics | {source, target})
     connection.executemany(
         'INSERT INTO topic_choices VALUES (?,?) ON CONFLICT(item_id) DO UPDATE SET topic=excluded.topic',
         ((item, target) for item in affected))
@@ -90,4 +93,5 @@ def change(connection, fields):
         # Flatten aliases so a sequence of edits always resolves in one join.
         connection.execute('UPDATE topic_aliases SET topic=? WHERE topic=?', (target, source))
         connection.execute('INSERT INTO topic_aliases VALUES (?,?)', (source, target))
+    compilation.refresh_changed(connection, before)
     return None, location

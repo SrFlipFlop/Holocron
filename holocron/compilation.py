@@ -6,12 +6,16 @@ from urllib.parse import urlencode
 from . import comparison
 
 
-def inputs(connection, topic):
-    versions = connection.execute(
+def _versions(connection, topic):
+    return connection.execute(
         "SELECT m.item_id, MAX(v.id) FROM topic_memberships m "
         "JOIN source_versions v ON v.item_id=m.item_id JOIN analyses a ON a.version_id=v.id "
         "WHERE m.topic=? GROUP BY m.item_id ORDER BY m.item_id LIMIT 30", (topic,)
     ).fetchall()
+
+
+def inputs(connection, topic):
+    versions = _versions(connection, topic)
     if len(versions) < 2:
         return None
     bases = connection.execute(
@@ -29,7 +33,8 @@ def already_published(connection, topic, key):
     page, revision = max(bases, key=lambda pair: pair[1])
     row = connection.execute(
         "SELECT d.inputs FROM page_versions v JOIN topic_drafts d ON d.id=v.draft_id "
-        "WHERE v.id=? AND d.topic=?", (revision, topic)).fetchone()
+        "WHERE v.id=? AND (d.topic=? OR d.topic IN "
+        "(SELECT original FROM topic_aliases WHERE topic=?))", (revision, topic, topic)).fetchone()
     if not row:
         return False
     old_versions, old_bases = json.loads(row[0])
@@ -38,20 +43,60 @@ def already_published(connection, topic, key):
     return versions == old_versions and dict(bases) == expected
 
 
+def current_draft(connection, topic, key):
+    if not key:
+        return None
+    return connection.execute(
+        "SELECT id, claims FROM topic_drafts WHERE (topic=? OR topic IN "
+        "(SELECT original FROM topic_aliases WHERE topic=?)) AND inputs=? "
+        "ORDER BY id DESC LIMIT 1", (topic, topic, key)).fetchone()
+
+
+def _requested(connection, topic):
+    return connection.execute(
+        "SELECT 1 FROM jobs WHERE topic=? OR topic IN "
+        "(SELECT original FROM topic_aliases WHERE topic=?) LIMIT 1", (topic, topic)).fetchone()
+
+
+def refresh_analysis(connection, item, version):
+    for topic, in connection.execute("SELECT topic FROM topic_memberships WHERE item_id=?", (item,)):
+        if _requested(connection, topic):
+            key = inputs(connection, topic)
+            if key and any(v == version for _, v in json.loads(key)[0]):
+                _schedule(connection, topic, key)
+
+
+def snapshot(connection, topics):
+    """Include unrequested destinations so a rename can carry the request forward."""
+    return {topic: inputs(connection, topic) if _requested(connection, topic) else None
+            for topic in sorted(topics)}
+
+
+def refresh_changed(connection, before):
+    for topic, key in snapshot(connection, before).items():
+        if key != before[topic]:
+            _schedule(connection, topic, key)
+
+
 def queue(connection, topic):
     key = inputs(connection, topic)
     if not key:
         raise ValueError("Choose a topic with at least two analyzed items.")
+    _schedule(connection, topic, key)
+    return '/topics?' + urlencode(dict(name=topic))
+
+
+def _schedule(connection, topic, key):
     # Keep running leases and historical attempt associations intact.
     connection.execute(
-        "UPDATE jobs SET status='superseded' WHERE topic=? AND inputs<>? "
+        "UPDATE jobs SET status='superseded' WHERE topic=? AND inputs IS NOT ? "
         "AND status IN ('waiting','retry_at','needs_owner_action')", (topic, key))
     connection.execute(
         "DELETE FROM process_now WHERE job_id IN (SELECT id FROM jobs WHERE topic=? AND status='superseded')",
         (topic,))
-    if already_published(connection, topic, key):
-        return '/topics?' + urlencode(dict(name=topic))
-    if not connection.execute("SELECT 1 FROM topic_drafts WHERE topic=? AND inputs=?", (topic, key)).fetchone():
+    if not key or already_published(connection, topic, key):
+        return
+    if not current_draft(connection, topic, key):
         cursor = connection.execute(
             "INSERT INTO jobs(task_type,topic,inputs,created_at) VALUES ('topic_compilation',?,?,?) "
             "ON CONFLICT(topic,inputs) DO UPDATE SET created_at=excluded.created_at, "
@@ -60,7 +105,6 @@ def queue(connection, topic):
         if cursor.rowcount:
             connection.execute("DELETE FROM automatic_failures WHERE job_id="
                                "(SELECT id FROM jobs WHERE topic=? AND inputs=?)", (topic, key))
-    return '/topics?' + urlencode(dict(name=topic))
 
 
 def payload(connection, topic, key):
@@ -95,19 +139,49 @@ def validate(result, evidence, key):
     return json.dumps(cited)
 
 
+def _changes(connection, topic, key):
+    previous = connection.execute(
+        "SELECT inputs FROM topic_drafts WHERE (topic=? OR topic IN "
+        "(SELECT original FROM topic_aliases WHERE topic=?)) AND inputs IS NOT ? "
+        "ORDER BY id DESC LIMIT 1", (topic, topic, key)).fetchone()
+    if not previous:
+        return ''
+    before = dict(json.loads(previous[0])[0])
+    after = dict(json.loads(key)[0]) if key else dict(_versions(connection, topic))
+
+    def link(version):
+        title, = connection.execute("SELECT title FROM source_versions WHERE id=?", (version,)).fetchone()
+        return f'<a href="/sources/{version}">{escape(title)} · version {version}</a>'
+
+    changes = []
+    for item in sorted(before.keys() | after.keys()):
+        if item not in before:
+            changes.append(f'Added {link(after[item])}')
+        elif item not in after:
+            changes.append(f'Removed {link(before[item])}')
+        elif before[item] != after[item]:
+            changes.append(f'Revised {link(after[item])}, previously {link(before[item])}')
+    if not changes:
+        return ''
+    return '<h3>Evidence changes since the previous draft</h3><ul>' + ''.join(
+        f'<li>{change}</li>' for change in changes) + '</ul>'
+
+
 def panel(connection, topic):
     key = inputs(connection, topic)
     if not key:
-        return ''
+        changes = _changes(connection, topic, key)
+        return f'<section class="topic-card">{changes}</section>' if changes else ''
     if already_published(connection, topic, key):
         return '<p>Published draft covers the current evidence.</p>'
-    draft = connection.execute("SELECT claims FROM topic_drafts WHERE topic=? AND inputs=?", (topic, key)).fetchone()
+    draft = current_draft(connection, topic, key)
     body = '<section class="topic-card">'
     if connection.execute("SELECT 1 FROM topic_memberships WHERE topic=? LIMIT 1 OFFSET 30", (topic,)).fetchone():
         body += '<p>Comparison covers the first 30 analyzed items by item ID.</p>'
+    body += _changes(connection, topic, key)
     if draft:
         body += '<h2>Generated draft · unpublished</h2>'
-        body += comparison.render(connection, json.loads(draft[0]))
+        body += comparison.render(connection, json.loads(draft[1]))
     else:
         job = connection.execute("SELECT status FROM jobs WHERE topic=? AND inputs=?", (topic, key)).fetchone()
         if job and job[0] != 'superseded':
