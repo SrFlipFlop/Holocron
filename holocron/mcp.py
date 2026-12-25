@@ -22,6 +22,8 @@ SERVER_INFO = {"name": "holocron-local-mcp", "version": "1.0"}
 CAPABILITIES = {"tools": {"listChanged": False}}
 
 _LOOPBACK_IPS = frozenset({"127.0.0.1", "::1", "::ffff:127.0.0.1"})
+# A same-host reverse proxy (README's phone access) connects from loopback; refuse what it relays.
+_PROXY_HEADERS = ("Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-IP")
 _BRACKETED_IPV6_HOST_RE = re.compile(r"^\[([^\]]+)\](?::([0-9]{1,5}))?$")
 _EVIDENCE_ID_RE = re.compile(r"^(page|passage):[1-9][0-9]{0,18}$")
 _READ_ONLY_ANNOTATIONS = {
@@ -111,6 +113,10 @@ def _is_loopback_client(client_address):
         return False
     ip = client_address[0]
     return isinstance(ip, str) and ip in _LOOPBACK_IPS
+
+
+def _is_proxied(headers):
+    return any(_get_all_headers(headers, name) for name in _PROXY_HEADERS)
 
 
 def _is_loopback_host(headers):
@@ -380,7 +386,7 @@ def _read_bounded_body(handler):
 
 def handle_request(handler):
     """Handle any HTTP request targeting /mcp with strict fail-closed gates."""
-    if not _is_loopback_client(handler.client_address):
+    if not _is_loopback_client(handler.client_address) or _is_proxied(handler.headers):
         _send_json(handler, 403, {"error": "Local MCP accepts loopback connections only."})
         return
     if not _is_loopback_host(handler.headers):
@@ -438,7 +444,7 @@ def handle_request(handler):
 
         try:
             payload = json.loads(raw_body.decode("utf-8"))
-        except (UnicodeError, ValueError):
+        except (UnicodeError, ValueError, RecursionError):
             _send_json(handler, 400, _rpc_error(None, -32700, "Parse error."))
             return
 
