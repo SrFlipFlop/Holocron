@@ -1320,6 +1320,9 @@ def render(connection, path, *, credentials=None, shell=None):
             blocked_count=counts['blocked_count'] if not status_filter else 0,
             reader_items=reader_items,
         )
+        if not status_filter and not topic_filter and current_page == 1:
+            from . import revisits
+            body += revisits.ready_section(connection, back='home')
         body += '<h2>Source items</h2>' + _bento_grid(items) + pager
         if not status_filter and not topic_filter and (proposals or pages):
             body += (

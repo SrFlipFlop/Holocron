@@ -93,6 +93,10 @@ Search the **Library** and choose **Track learning** on a source card or knowled
 
 On a learning subject page choose **Practise recall**. Each prompt comes from a claim on a reviewed knowledge page whose cited passage is retained; claims without that support are never offered, and no model is called. Write your answer first: **Reveal guidance** then shows the reviewed claim and its cited passage, linked to the exact source version and page revision the prompt used, and says when that evidence has since been revised. You can **Skip** a prompt or **Flag as poor prompt** (flagged prompts are not offered again). Answers stay private to this page: they are not searched, sent to a provider, exposed through MCP or used for consultation. Practice never changes your progress marks.
 
+### Optional revisits
+
+After you answer a recall prompt for a subject, its learning page offers an **Optional revisit**: choose **in 3 days**, **1 week** or **1 month**, and later **Postpone** or **Dismiss** it. A subject has at most one revisit; requesting again replaces its time. When a revisit's time arrives, `/learn` and the home page show at most three, oldest request first, with a quiet note if more are waiting. Nothing becomes overdue: after any absence the same few are shown, and answering a recall prompt for the subject closes it. Revisits never change your progress marks; requests, postponements and dismissals appear in the activity history.
+
 Coverage is displayed beside content and explanations: full, truncated, abstract-only, excerpt or owner-supplied. HTML transport is bounded to 512,000 bytes (4 MiB for exact arXiv paper HTML routes), and readable extraction to 40,000 characters. Direct arXiv abstract pages retain only their abstract; a partial/abstract explanation is not a complete-paper analysis. Older versions whose full scope was not recorded are conservatively labeled excerpt. Unsupported or oversized material remains saved with recovery instructions.
 
 ### Set your priorities

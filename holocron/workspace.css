@@ -1811,10 +1811,17 @@ body.resizing-sheet .sheet-resizer::after {
 .recall-guidance blockquote { margin: 0; padding-left: 12px; border-left: 3px solid var(--kyber-ring); overflow-wrap: anywhere; }
 .recall-revised { border: 1px solid var(--border); border-radius: 12px; padding: 10px 14px; }
 .recall-revised p { margin: 4px 0 0; }
+.revisit-panel, .revisit-card { border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; background: var(--surface); display: grid; gap: 8px; align-content: start; min-width: 0; }
+.revisit-panel h2, .revisit-panel p, .revisit-card h3, .revisit-card p, .revisit-ready h2, .revisit-ready p { margin: 0; }
+.revisit-ready { display: grid; gap: 8px; margin-bottom: 16px; }
+.revisit-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.revisit-actions, .revisit-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0; }
 @media (max-width: 860px) {
   .learn-states { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .learn-state { padding: 12px 14px; }
   .learn-state .btn { width: 100%; }
   .recall-compare { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .recall-actions .btn { flex: 1 1 100%; }
+  .revisit-grid { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .revisit-actions .btn { flex: 1 1 100%; }
 }
