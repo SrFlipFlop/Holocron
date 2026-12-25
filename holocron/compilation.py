@@ -20,6 +20,23 @@ def inputs(connection, topic):
     return json.dumps([versions, bases])
 
 
+def already_published(connection, topic, key):
+    """Publication changes its own base revision without changing the evidence."""
+    versions, bases = json.loads(key)
+    if not bases:
+        return False
+    page, revision = max(bases, key=lambda pair: pair[1])
+    row = connection.execute(
+        "SELECT d.inputs FROM page_versions v JOIN topic_drafts d ON d.id=v.draft_id "
+        "WHERE v.id=? AND d.topic=?", (revision, topic)).fetchone()
+    if not row:
+        return False
+    old_versions, old_bases = json.loads(row[0])
+    expected = dict(old_bases)
+    expected[page] = revision
+    return versions == old_versions and dict(bases) == expected
+
+
 def queue(connection, topic):
     key = inputs(connection, topic)
     if not key:
@@ -31,6 +48,8 @@ def queue(connection, topic):
     connection.execute(
         "DELETE FROM process_now WHERE job_id IN (SELECT id FROM jobs WHERE topic=? AND status='superseded')",
         (topic,))
+    if already_published(connection, topic, key):
+        return '/topics?' + urlencode(dict(name=topic))
     if not connection.execute("SELECT 1 FROM topic_drafts WHERE topic=? AND inputs=?", (topic, key)).fetchone():
         cursor = connection.execute(
             "INSERT INTO jobs(task_type,topic,inputs,created_at) VALUES ('topic_compilation',?,?,?) "
@@ -79,6 +98,8 @@ def panel(connection, topic):
     key = inputs(connection, topic)
     if not key:
         return ''
+    if already_published(connection, topic, key):
+        return '<p>Published draft covers the current evidence.</p>'
     draft = connection.execute("SELECT claims FROM topic_drafts WHERE topic=? AND inputs=?", (topic, key)).fetchone()
     body = '<section class="topic-card">'
     if connection.execute("SELECT 1 FROM topic_memberships WHERE topic=? LIMIT 1 OFFSET 30", (topic,)).fetchone():

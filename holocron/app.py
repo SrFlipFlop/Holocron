@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import compilation, acquisition_policy, processing_actions, topics, review, discovery, kev, source_links, activity, workspace, reader_ui, runtime, recovery_http, recovery_ui
+from . import compilation, draft_review, acquisition_policy, processing_actions, topics, review, discovery, kev, source_links, activity, workspace, reader_ui, runtime, recovery_http, recovery_ui
 from .workspace import page
 from .supervisor import Supervisor
 from .db import connect, initialize
@@ -349,7 +349,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
         select_source_post = re.fullmatch(r"/items/(\d+)/select-source", self.path)
         capture_text_post = self.path == "/capture/text"
         if (
-            self.path not in ("/capture", "/topics/change", "/topics/compile")
+            self.path not in ("/capture", "/topics/change", "/topics/compile", "/topics/review")
             and not review_post
             and not refresh_post
             and not control
@@ -422,6 +422,8 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 )
                 else 65536
             )
+            if self.path == "/topics/review":
+                max_size = 12 * 30 * 4000 + 4096
             if size < 0 or size > max_size:
                 raise ValueError("Form is too large.")
             raw_body = self.rfile.read(size).decode("utf-8")
@@ -436,12 +438,14 @@ class CaptureHandler(BaseHTTPRequestHandler):
             ):
                 self.respond(403, page("Forbidden", "<p>Cross-site or missing CSRF token rejected.</p>"))
                 return
-            if self.path in ("/topics/change", "/topics/compile"):
+            if self.path in ("/topics/change", "/topics/compile", "/topics/review"):
                 if any(len(values) != 1 for values in fields.values()):
                     raise ValueError("Submit each field once.")
                 with connect(self.server.database) as connection:
                     connection.execute("BEGIN IMMEDIATE")
-                    if self.path == "/topics/compile":
+                    if self.path == "/topics/review":
+                        preview, location = None, draft_review.decide(connection, {k: v[0] for k, v in fields.items()})
+                    elif self.path == "/topics/compile":
                         preview, location = None, compilation.queue(connection, fields.get("topic", [""])[0])
                     else:
                         preview, location = topics.change(connection, {k: v[0] for k, v in fields.items()})
@@ -697,7 +701,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     csp="default-src 'none'",
                 )
                 return
-            if self.path in ("/topics/change", "/topics/compile"):
+            if self.path in ("/topics/change", "/topics/compile", "/topics/review"):
                 self.respond(400, page("Topic change", f'<p role="alert">{html.escape(str(error))}</p>'
                                        '<a href="/topics">Back to topics</a>'))
                 return

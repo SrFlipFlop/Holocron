@@ -234,6 +234,16 @@ CREATE TABLE IF NOT EXISTS social_post_contexts (
 );
 """
 
+PAGE_VERSIONS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS page_versions (
+ id INTEGER PRIMARY KEY, page_id INTEGER NOT NULL REFERENCES knowledge_pages(id),
+ body TEXT NOT NULL, citations TEXT NOT NULL, human_edited INTEGER NOT NULL,
+ proposal_id INTEGER UNIQUE REFERENCES proposals(id), created_at TEXT NOT NULL,
+ draft_id INTEGER UNIQUE REFERENCES topic_drafts(id),
+ CHECK ((proposal_id IS NULL) <> (draft_id IS NULL))
+);
+"""
+
 REVIEW_SCHEMA = """
 CREATE TABLE IF NOT EXISTS proposals (
  id INTEGER PRIMARY KEY, analysis_id INTEGER NOT NULL UNIQUE REFERENCES analyses(id),
@@ -241,11 +251,12 @@ CREATE TABLE IF NOT EXISTS proposals (
  claims TEXT NOT NULL, findings TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending'
 );
 CREATE TABLE IF NOT EXISTS knowledge_pages (id INTEGER PRIMARY KEY, topic TEXT NOT NULL UNIQUE);
-CREATE TABLE IF NOT EXISTS page_versions (
- id INTEGER PRIMARY KEY, page_id INTEGER NOT NULL REFERENCES knowledge_pages(id),
- body TEXT NOT NULL, citations TEXT NOT NULL, human_edited INTEGER NOT NULL,
- proposal_id INTEGER NOT NULL UNIQUE REFERENCES proposals(id), created_at TEXT NOT NULL
+""" + PAGE_VERSIONS_SCHEMA + """
+CREATE TABLE IF NOT EXISTS draft_reviews (
+ id INTEGER PRIMARY KEY, draft_id INTEGER NOT NULL REFERENCES topic_drafts(id),
+ decision TEXT NOT NULL, created_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_draft_reviews ON draft_reviews(draft_id,id);
 CREATE TABLE IF NOT EXISTS review_decisions (
  id INTEGER PRIMARY KEY, proposal_id INTEGER NOT NULL REFERENCES proposals(id),
  decision TEXT NOT NULL, topic TEXT NOT NULL, body TEXT NOT NULL,
@@ -440,6 +451,15 @@ def initialize_connection(connection):
     connection.execute("PRAGMA foreign_keys = OFF")
     connection.execute("BEGIN IMMEDIATE")
     try:
+        if not any(row[1] == "draft_id" for row in connection.execute("PRAGMA table_info(page_versions)")):
+            # Keep version IDs and the topic_memberships view intact across the rebuild.
+            connection.execute("CREATE TEMP TABLE saved_pages AS SELECT * FROM page_versions")
+            connection.execute("DROP TABLE page_versions")
+            connection.execute(PAGE_VERSIONS_SCHEMA)
+            columns = "id,page_id,body,citations,human_edited,proposal_id,created_at"
+            connection.execute(f"INSERT INTO page_versions ({columns}) SELECT {columns} FROM saved_pages")
+            connection.execute("DROP TABLE saved_pages")
+            connection.execute("CREATE INDEX idx_page_versions_page_id ON page_versions(page_id,id)")
         version_columns = {row[1] for row in connection.execute("PRAGMA table_info(source_versions)")}
         if "coverage" not in version_columns:
             connection.execute("ALTER TABLE source_versions ADD COLUMN coverage TEXT NOT NULL DEFAULT 'excerpt'")
