@@ -52,3 +52,11 @@ Ask the owner to select a topic with overlapping evidence, disagreement and a re
 ## Wiki integration
 
 - #59 acb03ca. Reviewed topic aliases, preview validation and membership reads. 20 agent checks and Chromium at 1366 and 390 px passed. Coordinator verified 12 topic and review checks, compilation, diff and upgrade of a synthetic 0da683c database with history, correction and queued work. Old names are reserved aliases.
+- Combined #50 and #59 at 3549661 passed all 420 tests across 42 modules.
+
+## Agy integration review
+
+Read spec-53-integration handoff at 27f8fa8. A separate detached merge rehearsal with 3549661 resolved app imports and POST dispatch plus appended CSS. Migration, 14 combined checks and four Chromium viewports passed. Hold integration for Agy fixes to #69. Reproduced through private HTTP with synthetic data.
+
+1. Create an interest, archive it, create another with the same title and restore the first. The client disconnects. The exception handler in app.py repeats the mutation after ValueError. Return a controlled 400 and preserve archived state.
+2. Submit keywords consisting of 249 a characters, a comma and 250 b characters. The 500-character input becomes 501 characters during normalization and readback rejects it. Make validation consistent across writes and reads.
