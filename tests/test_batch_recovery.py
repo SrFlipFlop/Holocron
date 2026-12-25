@@ -216,9 +216,9 @@ class BatchCaptureAndRecoveryTest(unittest.TestCase):
         self.assertIn("Alice highlighted section 3", reloaded_origin)
         self.assertNotIn("Retry job", reloaded_origin)
 
-        # Library search finds the target by its linked encounter notes too.
+        # Library search excludes linked encounter notes.
         _, search_doc, _ = self.request("/library?q=benchmarks")
-        self.assertIn(f'href="{target_path}"', search_doc)
+        self.assertNotIn(f'href="{target_path}"', search_doc)
 
     def test_pasted_source_text_recovery_and_standalone_post_flow_exclude_private_notes(self):
         from holocron.worker import fetch_public_source, process_next
@@ -805,7 +805,7 @@ class BatchCaptureAndRecoveryTest(unittest.TestCase):
         self.assertIn(f'Resolved to direct source: <a href="{c_path}">Terminal Research Article C</a>', inbox_doc)
 
         _, search_doc, _ = self.request("/library?q=SECRET-ORIGINAL-A")
-        self.assertIn(f'href="{c_path}"', search_doc)
+        self.assertNotIn(f'href="{c_path}"', search_doc)
 
     def test_text_forms_accept_full_unicode_boundary_with_metadata_and_keep_other_routes_bounded(self):
         from holocron.worker import process_next

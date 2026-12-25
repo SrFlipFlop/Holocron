@@ -192,7 +192,6 @@ def matching_source_ids(connection, query, *, limit=None, offset=0):
         '(SELECT group_concat(t.text,char(10)) FROM takeaways t JOIN analyses a ON a.id=t.analysis_id JOIN source_versions v ON v.id=a.version_id WHERE v.item_id=i.id)',
         '(SELECT group_concat(c.text,char(10)) FROM claims c JOIN analyses a ON a.id=c.analysis_id JOIN source_versions v ON v.id=a.version_id WHERE v.item_id=i.id)',
         '(SELECT group_concat(topic,char(10)) FROM grouped_proposals WHERE item_id=i.id)',
-        '(SELECT group_concat(note,char(10)) FROM captures WHERE item_id=i.id OR item_id IN (SELECT origin FROM ancestors WHERE target=i.id))',
         '(SELECT group_concat(commentary,char(10)) FROM social_post_contexts WHERE item_id IN (SELECT origin FROM ancestors WHERE target=i.id))',
     ]
     tail, params = '', [query.casefold()] * len(terms)
@@ -547,12 +546,11 @@ def source_items(
 
 
 def matching_page_ids(connection, query, *, limit, offset):
-    """Search current pages with historical contribution titles and personal notes."""
+    """Search current pages with historical contribution titles."""
     connection.create_function('casefold', 1, lambda value: (value or '').casefold(), deterministic=True)
     terms = [
         'p.topic', 'p.title', 'pv.body',
         '(SELECT group_concat(v.title,char(10)) FROM page_sources ps JOIN source_versions v ON v.id=ps.version_id WHERE ps.page_id=p.id)',
-        '(SELECT group_concat(c.note,char(10)) FROM page_sources ps JOIN source_versions v ON v.id=ps.version_id JOIN captures c ON c.item_id=v.item_id WHERE ps.page_id=p.id)',
     ]
     return [row[0] for row in connection.execute(
         'WITH current_pages AS (SELECT p.id,p.topic,p.title,pv.body,pv.citations FROM grouped_pages p '
@@ -561,6 +559,6 @@ def matching_page_ids(connection, query, *, limit, offset):
         'SELECT pv.page_id,a.version_id FROM page_versions pv JOIN proposals p ON p.id=pv.proposal_id JOIN analyses a ON a.id=p.analysis_id '
         "UNION SELECT p.id,json_extract(c.value,'$.version') FROM current_pages p,json_each(p.citations) c) "
         'SELECT p.id FROM current_pages p JOIN current_pages pv ON pv.id=p.id WHERE ' +
-        ' OR '.join('instr(casefold(' + term + '),?)>0' for term in terms) + ' ORDER BY p.topic LIMIT ? OFFSET ?',
+        ' OR '.join('instr(casefold(' + term + '),?)>0' for term in terms) + ' ORDER BY p.topic, p.id LIMIT ? OFFSET ?',
         [query.casefold()] * len(terms) + [limit, offset],
     )]

@@ -345,9 +345,9 @@ class SocialResolutionTest(unittest.TestCase):
             self.assertIn(commentary, origin_doc)
             self.assertNotIn("Retry job", origin_doc)
 
-        # Library search finds the underlying article via linked note and attributed commentary.
+        # Library search finds the underlying article via attributed commentary only.
         _, note_search, _ = self.request("/library?q=NOTE-FROM-X")
-        self.assertIn(f'href="{direct_path}"', note_search)
+        self.assertNotIn(f'href="{direct_path}"', note_search)
         _, commentary_search, _ = self.request("/library?q=LI-COMMENTARY-BOB")
         self.assertIn(f'href="{direct_path}"', commentary_search)
 
