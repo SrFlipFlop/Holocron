@@ -92,6 +92,18 @@ class TopicTest(unittest.TestCase):
         self.assertNotIn('href="/items/1"', self.request('/topics?name=Other')[1])
         self.assertIn('3 source items', self.request('/topics')[1])
 
+    def test_correction_to_renamed_topic_appends_to_its_page(self):
+        self.analyze('Alpha')
+        self.request('/proposals/1/review', data={'decision': 'accept'})
+        rename = self.preview(action='rename', source='Security', target='Safety')
+        self.assertEqual(self.request('/topics/change', data=rename)[0], 200)
+        self.analyze('Beta')
+        self.request('/proposals/2/review', data=dict(decision='correct', topic='Safety', acknowledge='yes'))
+        self.assertEqual(self.request('/pages/2')[0], 404)
+        page = test_capture.published_content(self.request, 1)
+        self.assertIn('Alpha describes', page)
+        self.assertIn('Beta describes', page)
+
     def test_preview_identifies_other_memberships_that_will_be_removed(self):
         self.analyze('Alpha')
         self.analyze('Revised', 'Secondary', refresh=True)
