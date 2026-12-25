@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import compilation, consultation, priorities, draft_review, acquisition_policy, mcp, processing_actions, topics, review, discovery, kev, source_links, activity, workspace, reader_ui, runtime, recovery_http, recovery_ui
+from . import compilation, consultation, priorities, ratings, draft_review, acquisition_policy, mcp, processing_actions, topics, review, discovery, kev, source_links, activity, workspace, reader_ui, runtime, recovery_http, recovery_ui
 from .workspace import page
 from .supervisor import Supervisor
 from .db import connect, initialize
@@ -324,6 +324,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 workspace.render(connection, self.path, credentials=self.server.credentials, shell=shell)
                 or consultation.render(connection, self.path)
                 or priorities.render(connection, self.path)
+                or ratings.render(connection, self.path)
                 or reader_ui.render(connection, self.path)
             )
         if rendered is not None:
@@ -377,6 +378,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
         select_source_post = re.fullmatch(r"/items/(\d+)/select-source", self.path)
         capture_text_post = self.path == "/capture/text"
         priority_route = priorities.match_post(self.path)
+        rating_route = ratings.match_post(self.path)
         if (
             self.path not in ("/capture", "/consult", "/topics/change", "/topics/compile", "/topics/review")
             and not review_post
@@ -398,6 +400,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
             and not select_source_post
             and not capture_text_post
             and priority_route is None
+            and rating_route is None
         ):
             self.respond(404, page("Not found", "<p>Page not found.</p>"))
             return
@@ -482,6 +485,12 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 with connect(self.server.database) as connection:
                     connection.execute("BEGIN IMMEDIATE")
                     location = priorities.handle_post(connection, priority_route, fields)
+                self.respond(303, "", {"Location": location})
+                return
+            if rating_route is not None:
+                with connect(self.server.database) as connection:
+                    connection.execute("BEGIN IMMEDIATE")
+                    location = ratings.handle_post(connection, rating_route, fields)
                 self.respond(303, "", {"Location": location})
                 return
             if self.path in ("/topics/change", "/topics/compile", "/topics/review"):
@@ -785,6 +794,12 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     shell = workspace.shell_context(connection, "/priorities", credentials=self.server.credentials)
                     title, body = priorities.render_error(connection, priority_route, fields, error)
                 self.respond(400, page(title, body, active="/priorities", shell=shell))
+                return
+            if rating_route is not None:
+                with connect(self.server.database) as connection:
+                    shell = workspace.shell_context(connection, "/inbox", credentials=self.server.credentials)
+                    title, body = ratings.render_error(connection, rating_route, fields, error)
+                self.respond(400, page(title, body, active="/inbox", shell=shell))
                 return
             if self.path in ("/topics/change", "/topics/compile", "/topics/review"):
                 self.respond(400, page("Topic change", f'<p role="alert">{html.escape(str(error))}</p>'

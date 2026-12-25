@@ -91,6 +91,12 @@ Coverage is displayed beside content and explanations: full, truncated, abstract
 
 Open **Priorities** from the sidebar or mobile tab bar. Add the interests you follow, projects you are working on, goals you want to reach and questions you are still trying to answer, each with an optional description. Edit an entry at any time. **Archive** keeps an entry but makes it inactive. Archived entries are listed separately and can be restored. Active priorities persist across restarts. Later curator features use them to judge alignment and choose reading selections.
 
+### Check and correct item ratings
+
+Each source item page shows a **Ratings** panel (also at `/items/<id>/ratings`) with quality, library novelty, alignment and usefulness on one 1–5 scale. Every dimension states a reason and comparison evidence: quality from how many distinct analysis claims cite a retained passage, usefulness from distinct takeaways and proposed applications, alignment from words shared with your active priorities, and novelty from word overlap with the most similar *retained* library items (never a claim about worldwide originality). Near-identical copies are cited once and do not count twice. The average covers only the dimensions that have a value and says how many; missing dimensions (for example quality and usefulness while analysis is off) are shown as missing, not zero. Ratings are computed on this device and nothing is sent to a provider; capture notes are not used. They recalculate the next time you view them after your library or priorities change.
+
+Choose **Your rating** on any dimension to correct it, with an optional private note. The panel shows whether your correction or the generated value is in effect. Recalculation updates generated values but never your corrections; **Clear correction** returns to the generated value.
+
 ## Discover an approved publisher feed
 
 Open **Sources**. Register an actual publisher RSS 2.0 or Atom feed URL, its terms URL, a polling interval (15 minutes to seven days), and optional comma-separated relevance keywords. Check the approval box after reviewing the publisher's terms and polling rules. The source retains its owner, public/no-auth access method, validators, last success, cursor and next eligible poll. Only metadata is retained during discovery; feed content is never sent to inference automatically.

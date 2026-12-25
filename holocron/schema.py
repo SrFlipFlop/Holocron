@@ -479,10 +479,33 @@ CREATE TABLE IF NOT EXISTS priorities (
 CREATE INDEX IF NOT EXISTS idx_priorities_state ON priorities(archived_at, kind, id);
 """
 
+# Generated ratings and owner corrections are stored independently: recalculation rewrites only
+# rating_assessments, while rating_corrections changes only through explicit owner action.
+RATINGS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS rating_assessments (
+ item_id INTEGER NOT NULL REFERENCES source_items(id),
+ dimension TEXT NOT NULL CHECK(dimension IN ('quality','novelty','alignment','usefulness')),
+ score INTEGER CHECK(score IS NULL OR score BETWEEN 1 AND 5),
+ reason TEXT NOT NULL,
+ evidence_json TEXT NOT NULL DEFAULT '[]',
+ fingerprint TEXT NOT NULL,
+ computed_at TEXT NOT NULL,
+ PRIMARY KEY(item_id, dimension)
+);
+CREATE TABLE IF NOT EXISTS rating_corrections (
+ item_id INTEGER NOT NULL REFERENCES source_items(id),
+ dimension TEXT NOT NULL CHECK(dimension IN ('quality','novelty','alignment','usefulness')),
+ score INTEGER NOT NULL CHECK(score BETWEEN 1 AND 5),
+ note TEXT NOT NULL DEFAULT '' CHECK(length(note) <= 500),
+ corrected_at TEXT NOT NULL,
+ PRIMARY KEY(item_id, dimension)
+);
+"""
+
 
 def initialize_connection(connection):
     connection.execute("PRAGMA journal_mode = WAL")
-    connection.executescript(CORE_SCHEMA + REVIEW_SCHEMA + DISCOVERY_SCHEMA + HN_SCHEMA + KEV_SCHEMA + PRIORITIES_SCHEMA)
+    connection.executescript(CORE_SCHEMA + REVIEW_SCHEMA + DISCOVERY_SCHEMA + HN_SCHEMA + KEV_SCHEMA + PRIORITIES_SCHEMA + RATINGS_SCHEMA)
     initialize_runtime(connection)
     initialize_activity(connection)
     initialize_social(connection)

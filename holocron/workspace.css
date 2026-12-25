@@ -1785,3 +1785,20 @@ body.resizing-sheet .sheet-resizer::after {
 .topic-controls form { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin-top: 16px; }
 .topic-controls label { display: grid; gap: 6px; flex: 1 1 220px; min-width: 0; }
 .topic-controls :is(input, select) { width: 100%; min-width: 0; }
+
+/* Item ratings (#70): two columns on desktop, one on the mobile shell. */
+.rating-card{border:1px solid var(--border,rgba(255,255,255,.08));border-radius:.75rem;padding:1rem 1.15rem;margin:1.25rem 0;overflow-wrap:anywhere}
+.rating-card h2{margin-top:0}
+.rating-average{font-size:1.05rem;margin:.3rem 0}
+.rating-incomplete{color:var(--warning,#f5c26b)}
+.rating-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.9rem;margin-top:.8rem}
+.rating-dim{border:1px solid var(--border,rgba(255,255,255,.08));border-radius:.6rem;padding:.8rem .9rem}
+.rating-dim h3{margin:0 0 .3rem;display:flex;justify-content:space-between;gap:.5rem;flex-wrap:wrap}
+.rating-value{font-variant-numeric:tabular-nums}
+.rating-missing .rating-value{color:var(--ink-2,#a5b0c4);font-style:italic}
+.rating-evidence{margin:.4rem 0;padding-left:1.1rem}
+.rating-form{display:grid;gap:.45rem;margin-top:.5rem}
+.rating-form select,.rating-form input{width:100%;box-sizing:border-box}
+.rating-actions{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}
+.rating-actions form{margin:0}
+@media (max-width:860px){.rating-grid{grid-template-columns:1fr}.rating-card{padding:.85rem .9rem}.rating-actions .btn{flex:1 1 auto}}
