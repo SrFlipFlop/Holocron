@@ -1,5 +1,7 @@
 # Issue #20 Scheduling Handoff (2026-12-13)
 
+> **Historical handoff.** The status, next steps and permissions below describe that checkpoint only. See the [issue tracker](../agents/issue-tracker.md) for current work and [setup guide](../../README.md#run-holocron) for current defaults.
+
 - **Issue:** #20 (`Ingestion: scheduled processing, process-now and quota-aware waits`, part of spec #15)
 - **Branch:** `issue-20-scheduling`
 - **Worktree:** `/tmp/holocron-spec15-issue20`

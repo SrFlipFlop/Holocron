@@ -12,29 +12,28 @@ python3 -m unittest discover -s tests -v
 
 The tests start a local HTTP server on an ephemeral port with a temporary SQLite database, submit the same form as the browser, process a fixed source and model result through the durable worker, restart the server, and read the item back. They check authentication, note and provenance retention, one item and job for repeated URLs, separate items for independent publishers, input rejection, summaries, cited passages, missing support, private-note exclusion, provider failure, and retry. The fixture source contains an embedded instruction; the worker treats it as source text rather than a command. The temporary database is removed after each test.
 
-## Manual browser path
+## Check capture defaults and recovery (#56)
 
-From the repository root, use a temporary directory to keep the check separate from your own inbox:
+Use a clean checkout without owner data. These focused checks use temporary SQLite databases, loopback servers and fixture responses. The browser scripts require Playwright for Python and its Chromium browser. They exercise the app without starting live discovery or inference.
 
 ```bash
-verify_dir=$(mktemp -d)
-export HOLOCRON_PASSWORD='temporary-verification-password'
-python3 -m holocron --database "$verify_dir/inbox.sqlite3"
+PYTHONPATH=tests python3 -m unittest test_engine_drawer test_personal_acquisition test_app_csrf_and_state test_bento_reader test_smart_unblock test_capture
+python3 scripts/verify_engine_drawer_browser.py
+python3 scripts/verify_bento_reader_browser.py
+python3 scripts/verify_smart_unblock_browser.py
 ```
 
-The `Holocron listening` line is the readiness signal. Open `http://127.0.0.1:8765/` in a browser and sign in as `owner`. The mobile layout can be checked with a phone through a private HTTPS proxy or with browser device emulation.
+Compare the [setup guide](../../README.md#which-links-fetch-automatically) with these observations.
 
-1. Submit `https://example.com/first` with note `Check after restart`. Record the item URL (`/items/1`). The page should show the original URL, note, `Manual capture`, `Captured`, and `Waiting for analysis`.
-2. Stop the app with Ctrl-C. Start it again with the same `--database` argument and password. Open the recorded item URL. The same fields should still be there, and the inbox should show `1 waiting job`.
-3. Submit `https://EXAMPLE.com/first#heading` with note `Second context`. It should return to `/items/1`, with both notes in capture history. The inbox should still have one source item and one waiting job.
-4. Submit `https://other.example/first`. It should create `/items/2`; the inbox should show two source items and `2 waiting jobs`.
-5. In a private browser window, visit the inbox without credentials. It should request the owner password.
+1. Open Engine from the sidebar or mobile bar. On a fresh database expect **Auto-approve personal links** On and **Respect robots.txt (personal)** Off. In **Full Settings**, analysis and discovery are unchecked and the publisher list is empty. The worker fixture acquires an ordinary public HTTPS article without a robots request or inference. Promoted discoveries retain publisher restrictions even when a personal capture shares the host.
+2. Change a personal preference and check it after restart. A blocked item stays blocked until you act. Verify anonymous requests receive 401 and invalid cross-site or missing-token submissions receive 403.
+3. Open a card title, compare the summary tabs with **Retained Text**, then close with Escape or mobile **Back**. On a blocked item check draft persistence, discard, **Unblock & analyze** and the separate exact-host approval action.
 
-Stop the app, then remove the isolated data with `rm -rf "$verify_dir"` after inspecting it. The SQLite database is the durable evidence; `source_items`, `captures`, and `jobs` hold the stored identity, provenance, and work state.
+On 2026-12-25, 74 targeted tests passed. The three Chromium scripts passed at 1280×800, 1440×900, 390×844 and 393×844. A separate fresh browser check confirmed both personal switches, both disabled services and the empty publisher field at 1280×800 and 390×844. The Engine HTTP test previously failed because its December 20 pause had expired. It now sets the retry one hour after the fixture's UTC time and checks that exact value and secret redaction.
 
 ## Owner live trial
 
-Follow the [analysis setup](../../README.md#analyse-a-captured-source) with one permitted public HTML article and the owner's explicit **ChatGPT plan-usage OAuth consent** for Holocron. Select a model returned by `python3 -m holocron.chatgpt_auth models` for that account. Eligibility is established by the granted plan-usage scope, available model and completed inference; a subscription or successful identity sign-in alone is insufficient. This route needs no ordinary OpenAI API project or API key. See the official [sign-in](https://developers.openai.com/siwc/token-sharing-open-source/sign-in) and [model/inference](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference) requirements.
+Follow the [analysis setup](../../README.md#enable-analysis) with one permitted public HTML article and the owner's explicit **ChatGPT plan-usage OAuth consent** for Holocron. Select a model returned by `python3 -m holocron.chatgpt_auth models` for that account. Eligibility is established by the granted plan-usage scope, available model and completed inference; a subscription or successful identity sign-in alone is insufficient. This route needs no ordinary OpenAI API project or API key. See the official [sign-in](https://developers.openai.com/siwc/token-sharing-open-source/sign-in) and [model/inference](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference) requirements.
 
 In ChatGPT Settings → Usage, choose a small Holocron allowance, leave extra credit spending disabled, and record only the limits/reset times actually displayed. Run one worker invocation against the same database as the app, then follow [the review path](#review-a-knowledge-page-proposal) through search and published-page read-back if accepting or correcting. On a provider failure, retain its error and the backlog state; resolve eligibility or usage before retrying. Fixture success proves repeatable state transitions and visible evidence links; source fidelity and usefulness remain owner judgments.
 
@@ -113,7 +112,7 @@ On **Sources**, register one official HN list, 1–50 stories per poll, an inter
 
 Run `PYTHONPATH=tests python3 -m unittest test_source_library test_public_source -v`. The private HTTP fixtures start the app-managed supervisor with deterministic source/provider responses. They capture a public article, an arXiv HTML paper exceeding the extraction bound and an abstract page; inspect full/truncated/abstract-only coverage and exact passages; enable analysis through Settings; and restart/read back without publishing a knowledge page. They also search unpublished titles/explanations, navigate topic membership, exclude private notes from provider payloads, and keep acquired content readable while analysis is disabled. Existing authentication, cross-site, evidence history and review regression tests remain required.
 
-For a manual isolated run, approve permitted public hosts in Settings, capture an article or arXiv HTML/abstract URL, and wait with the app running. Retained content should appear before model output. With analysis credentials and consent configured, enable analysis and return to the source reader for summaries, typed takeaways and citations. Search Library by its title or an explanation phrase and open its topic from Map. No proposal acceptance or worker command is needed to read the source explanation. Check coverage before treating a paper explanation as complete. Provider/source fixtures prove the workflow, not extraction quality or model fidelity on a live paper.
+For a separately authorized live run, check [capture permissions](../../README.md#which-links-fetch-automatically), capture an article or arXiv HTML/abstract URL, and wait with the app running. Retained content should appear before model output. With analysis credentials and consent configured, enable analysis and return to the source reader for summaries, typed takeaways and citations. Search Library by its title or an explanation phrase and open its topic from Map. No proposal acceptance or worker command is needed to read the source explanation. Check coverage before treating a paper explanation as complete. Provider/source fixtures prove the workflow, not extraction quality or model fidelity on a live paper.
 
 ## Processing & usage monitor
 
@@ -135,4 +134,4 @@ The optional cap limits app-managed **analysis admissions per rolling 24 hours**
 
 Run `PYTHONPATH=tests python3 -m unittest test_missing_robots test_public_source -v`. Private HTTP/settings and background worker fixtures verify robots 404/410 → readable retained content while analysis is paused with zero inference; permitted fixture analysis; restart and normal Retry job of a prior missing-robots block with attempt history preserved. Early Retry job and Process now preserve observed publisher backoff across restart; work resumes after the wait expires. Resource-specific failures cover article 404, robots 401/403, 429 with observed Retry-After, 503, timeout, DNS, TLS and explicit Disallow. Transport fixtures exercise redirected missing robots, original-authority scope and unsafe/unapproved redirect rejection. Existing real-wire framing/deadline regressions continue to cover the unchanged shared budget, TLS and response cleanup.
 
-The application deliberately treats only validated robots 404/410 as no published rules. Other robots HTTP errors and network failures remain failures; explicit Disallow still prevents article acquisition. This narrow policy is permitted by RFC 9309 §2.3.1.3, while §2.3.1.4 distinguishes unreachable robots resources. Approved hosts and retention consent remain required; absent robots grants no retention rights. Article 404/410 is always a source-fetch failure. No live model or owner-trial rerun is needed for these checks.
+When strict checks apply, the application treats only validated robots 404/410 as no published rules. Other robots HTTP errors and network failures remain failures; explicit Disallow still prevents article acquisition. This narrow policy is permitted by RFC 9309 §2.3.1.3, while §2.3.1.4 distinguishes unreachable robots resources. Host policy still applies. Missing robots rules grant no retention rights. Article 404/410 is always a source-fetch failure. No live model or owner-trial rerun is needed for these checks.
