@@ -1234,6 +1234,8 @@ def render(connection, path, *, credentials=None, shell=None):
             )
         return 'Knowledge library', ('<p class="eyebrow">SOURCES AND REVIEWED KNOWLEDGE</p><h1>Your library</h1>'
                                      '<p class="lead">Sources, retained explanations and reviewed knowledge, organized by topic.</p>'
+                                     '<p><a class="btn sm" href="/consult">Ask a question</a> '
+                                     '<span class="meta">Get a cited answer from matching reviewed knowledge and retained passages (separate from publication).</span></p>'
                                      + search + notice + ''.join(sections) + pager)
     if location.path in ("/", "/inbox"):
         pager = navigation(location.path, fields, current_page, has_more_sources)
