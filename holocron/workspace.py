@@ -5,7 +5,7 @@ from pathlib import Path
 from functools import lru_cache
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from . import compilation, draft_review, explanation_depth, recovery_ui, retrieval, runtime, scheduling, social, topics
+from . import compilation, draft_review, explanation_depth, recovery_ui, relationships, retrieval, runtime, scheduling, social, topics
 from .redaction import redact_text
 from .pagination import PAGE_SIZE, page_number, navigation
 from .workspace_queries import (
@@ -1066,6 +1066,7 @@ def _topic(connection, name, proposals, pages, items):
     body = (f'<p class="eyebrow">TOPIC INDEX</p><h1>{_esc(name)}</h1>'
             '<p class="lead">Published knowledge, proposed changes, and their retained source evidence.</p>'
             '<p><a href="/topics">All topics</a> · <a href="/">Knowledge map</a></p>'
+            + relationships.render(connection, topic=name)
             + compilation.panel(connection, name)
             + draft_review.panel(connection, name)
             + (topics.controls(name, members) if item_ids or published else "")

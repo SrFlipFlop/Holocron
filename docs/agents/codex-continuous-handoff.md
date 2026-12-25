@@ -68,3 +68,10 @@ Read spec-53-integration handoff at 27f8fa8. A separate detached merge rehearsal
 - Independent review found repeated 429 admissions and stale failures. Reproduced both. Follow-up 41adbb5 stops topic retries at three, keeps provider resets and marks outdated failures superseded. Source throttling unchanged.
 - #61 c41f519 integrated at 714a464. Exact wording groups and explicit stance plus matching conditions support conservative comparison. Unstructured findings stay separate unless identical. Six browser destinations checked across mobile and desktop. 15 coordinator checks and full 432 tests passed, including retry fixes. #65 dispatched from this baseline on spec-52-integration.
 - Agy handoff b69a64d adds ratings to source analysis persistence and reader. #69 findings still pending.
+
+## Publication and consultation
+
+- #62 cbf6918 integrated at f2d8a99. Fixed two assertions counting editable copies alongside rendered claims. Reviewed stale forms, page migration, review history and publication deduplication. Chromium 1280 and 375 px, legacy upgrade, compile, diff, 20 combined checks and full 437 tests passed.
+- #65 cfc95e8 integrated on spec-52-integration at a2ae8f4. Resolved shared workspace imports. Reviewed one-hop suggestions, membership and evidence links. Chromium 1440 and 390 px, 22 combined tests, compile and diff passed.
+- #63 and #66 active from f2d8a99. #66 is the release point for Agy.
+- At b69a64d Agy fixed the duplicate restore disconnect (retested HTTP 400). Keyword length issue remains. Static review of #70 flagged stale source versions in stored ratings, fractional overrides lost by integer dropdowns, ignored two-letter interests and potentially duplicate novelty peers. Await Agy review and correction before combining.
