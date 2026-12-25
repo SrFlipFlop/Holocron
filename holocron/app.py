@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import compilation, draft_review, acquisition_policy, processing_actions, topics, review, discovery, kev, source_links, activity, workspace, reader_ui, runtime, recovery_http, recovery_ui
+from . import compilation, draft_review, acquisition_policy, mcp, processing_actions, topics, review, discovery, kev, source_links, activity, workspace, reader_ui, runtime, recovery_http, recovery_ui
 from .workspace import page
 from .supervisor import Supervisor
 from .db import connect, initialize
@@ -210,7 +210,30 @@ class CaptureHandler(BaseHTTPRequestHandler):
             csp=response.csp,
         )
 
+    def _handle_mcp_if_matched(self):
+        if urlsplit(self.path).path == "/mcp":
+            mcp.handle_request(self)
+            return True
+        return False
+
+    def do_PUT(self):
+        if self._handle_mcp_if_matched():
+            return
+        self.send_error(501, "Unsupported method ('PUT')")
+
+    def do_PATCH(self):
+        if self._handle_mcp_if_matched():
+            return
+        self.send_error(501, "Unsupported method ('PATCH')")
+
+    def do_DELETE(self):
+        if self._handle_mcp_if_matched():
+            return
+        self.send_error(501, "Unsupported method ('DELETE')")
+
     def do_GET(self):
+        if self._handle_mcp_if_matched():
+            return
         if not self.authenticated():
             return
         parsed_url = urlsplit(self.path)
@@ -337,6 +360,8 @@ class CaptureHandler(BaseHTTPRequestHandler):
         self.respond(404, page("Not found", "<p>Page not found.</p>", shell=shell))
 
     def do_POST(self):
+        if self._handle_mcp_if_matched():
+            return
         if not self.authenticated():
             return
         control = re.fullmatch(r"/jobs/(\d+)/(priority|retry|process-now)", self.path)
@@ -358,6 +383,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 "/sources/arxiv",
                 "/sources/kev/register",
                 "/settings",
+                "/settings/mcp-token",
                 "/hosts/approve",
                 "/hosts/revoke",
             )
@@ -453,6 +479,29 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     self.respond(200, page("Preview topic change", preview, active="/topics"))
                 else:
                     self.respond(303, "", {"Location": location})
+                return
+            if self.path == "/settings/mcp-token":
+                if set(fields) != {"action"} or len(fields["action"]) != 1:
+                    raise ValueError("Submit a single MCP token action (generate or revoke).")
+                with connect(self.server.database) as connection:
+                    result = runtime.manage_mcp_token(connection, fields["action"][0])
+                    if wants_json:
+                        self.respond(
+                            200,
+                            json.dumps(result),
+                            content_type="application/json; charset=utf-8",
+                            csp="default-src 'none'",
+                        )
+                        return
+                    body = runtime.render(
+                        connection,
+                        self.server.credentials,
+                        getattr(self.server, "supervisor", None),
+                        mcp_token=result.get("token"),
+                        mcp_notice="Local MCP bearer token revoked and endpoint disabled." if result.get("revoked") else None,
+                    )
+                    shell = workspace.shell_context(connection, "/settings", credentials=self.server.credentials)
+                self.respond(200, page("Settings", body, active="/settings", shell=shell))
                 return
             if self.path == "/settings":
                 if any(len(values) != 1 for values in fields.values()):
@@ -693,7 +742,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     shell = workspace.shell_context(connection, self.path, credentials=self.server.credentials)
                 self.respond(400, page("Settings", f'<p class="error" role="alert">{html.escape(str(error))}</p>' + body, active="/settings", shell=shell))
                 return
-            if self.path in ("/hosts/approve", "/hosts/revoke") and wants_json:
+            if self.path in ("/hosts/approve", "/hosts/revoke", "/settings/mcp-token") and wants_json:
                 self.respond(
                     400,
                     json.dumps({"error": str(error)}),
