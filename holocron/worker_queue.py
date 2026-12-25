@@ -8,11 +8,13 @@ from . import activity_usage as activity, scheduling, source_links
 @dataclass(frozen=True)
 class ClaimedJob:
     job_id: int
-    item_id: int
-    url: str
+    item_id: int | None
+    url: str | None
     refresh_requested: bool
     attempt_id: int
     policy: dict
+    topic: str | None
+    inputs: str | None
     acquisition_scope: str = "restricted"
 
 
@@ -39,13 +41,13 @@ def claim_next(connection, *, started, token, lease_until, acquire_only, app_man
                 return None
     rows = connection.execute(
         "SELECT j.id, j.item_id, i.canonical_url, j.refresh_requested, "
-        "j.status, j.retry_at, j.lease_until, j.attempts, j.last_error, j.acquisition_scope "
-        "FROM jobs j JOIN source_items i ON i.id = j.item_id "
+        "j.status, j.retry_at, j.lease_until, j.attempts, j.last_error, j.acquisition_scope, j.topic, j.inputs "
+        "FROM jobs j LEFT JOIN source_items i ON i.id = j.item_id "
         "WHERE ((j.status IN ('waiting', 'retry_at') AND (j.retry_at IS NULL OR j.retry_at <= ?)) "
         "OR (j.status = 'running' AND j.lease_until <= ?)) "
-        "AND i.status <> 'resolved' AND NOT EXISTS (SELECT 1 FROM source_associations sa "
+        "AND (j.topic IS NOT NULL OR i.status <> 'resolved') AND NOT EXISTS (SELECT 1 FROM source_associations sa "
         f"WHERE sa.origin_item_id=i.id AND sa.relation IN {source_links.RELATIONS_SQL}) "
-        + ("AND (j.refresh_requested=1 OR j.status='running' OR NOT EXISTS (SELECT 1 FROM source_versions WHERE item_id=j.item_id)) " if acquire_only else "") +
+        + ("AND j.item_id IS NOT NULL AND (j.refresh_requested=1 OR j.status='running' OR NOT EXISTS (SELECT 1 FROM source_versions WHERE item_id=j.item_id)) " if acquire_only else "") +
         "ORDER BY j.priority DESC, EXISTS(SELECT 1 FROM captures c WHERE c.item_id = j.item_id "
         f"AND c.provenance IN {scheduling.MANUAL_PROVENANCES_SQL}) DESC, j.id",
         (now, now),
@@ -77,7 +79,7 @@ def claim_next(connection, *, started, token, lease_until, acquire_only, app_man
         connection,
         job_id=job_id,
         item_id=item_id,
-        task_type="source_acquisition" if acquire_only else "source_analysis",
+        task_type="source_acquisition" if acquire_only else ("topic_compilation" if item_id is None else "source_analysis"),
         stage="prepare",
         provider=None,
         model=None,
@@ -85,4 +87,4 @@ def claim_next(connection, *, started, token, lease_until, acquire_only, app_man
         started_at=now,
         claim_token=token,
     )
-    return ClaimedJob(job_id, item_id, url, refresh_requested, attempt_id, snapshot.policy, acquisition_scope)
+    return ClaimedJob(job_id, item_id, url, refresh_requested, attempt_id, snapshot.policy, row[10], row[11], acquisition_scope)

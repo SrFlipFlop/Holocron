@@ -7,8 +7,8 @@ Integration worktrees are /tmp/holo-int-N for spec-N-integration. Issue branches
 | Branch | Work |
 | --- | --- |
 | spec-50-integration | #55, #56 and #57 integrated at c8d0244. #58 awaits owner |
-| spec-51-integration | #59 dispatched from 0da683c. Next #60, then #62 and #61, then #63 |
-| spec-52-integration | Bring in #62 for #66 and #61 for #65. Release verified #66 to Agy for #73. Then #67 and #68 once prerequisites land |
+| spec-51-integration | #59–#63 integrated at 5546a12. #64 awaits owner |
+| spec-52-integration | #65 and #66 integrated on spec-52-integration. Release verified #66 to Agy for #73. Then #67 and #68 |
 
 Agy owns #69–76 and specs #53 and #54. No verified #66 commit yet. Keep GitHub and remote main unchanged.
 
@@ -48,3 +48,30 @@ Ask the owner to select a topic with overlapping evidence, disagreement and a re
 - Compilation and diff checks passed for both. The baseline ran 414 tests by module with one failure. The Engine fixture expects a December 20 reset to still be in the future on December 25. Assigned to #56.
 - #56 9e96851 integrated at c8d0244. Engine fixture now uses a relative UTC retry. Agent passed 74 checks and 12 Chromium viewport checks including mobile. Coordinator passed 11 Engine tests and 81 capture, usage and recovery checks. Full suite passed 417 tests by module using temporary databases on /dev/shm. Compilation and diff checks passed.
 - Cleanup interrupted a redundant #55 agent run. Its earlier targeted checks and the coordinator's independent repeated tests and full suite passed.
+
+## Wiki integration
+
+- #59 acb03ca. Reviewed topic aliases, preview validation and membership reads. 20 agent checks and Chromium at 1366 and 390 px passed. Coordinator verified 12 topic and review checks, compilation, diff and upgrade of a synthetic 0da683c database with history, correction and queued work. Old names are reserved aliases.
+- Combined #50 and #59 at 3549661 passed all 420 tests across 42 modules.
+
+## Agy integration review
+
+Read spec-53-integration handoff at 27f8fa8. A separate detached merge rehearsal with 3549661 resolved app imports and POST dispatch plus appended CSS. Migration, 14 combined checks and four Chromium viewports passed. Hold integration for Agy fixes to #69. Reproduced through private HTTP with synthetic data.
+
+1. Create an interest, archive it, create another with the same title and restore the first. The client disconnects. The exception handler in app.py repeats the mutation after ValueError. Return a controlled 400 and preserve archived state.
+2. Submit keywords consisting of 249 a characters, a comma and 250 b characters. The 500-character input becomes 501 characters during normalization and readback rejects it. Make validation consistent across writes and reads.
+
+## Topic compilation
+
+- #60 404e573 integrated at 702ee03. Reviewed shared jobs, validated provider schema, citation IDs and lease checks. Coordinator verified 65 worker and topic tests, 11 after baseline merge, plus upgrade, compile and diff checks. Full suite passed 428 tests. Agent verified Chromium at 1366 and 390 px. The UI discloses a comparison limit of the first 30 analyzed items by ID. Provider responses are fixtures.
+- #62 and #61 dispatched from 702ee03 after GitHub dependency checks. Prioritize #66 as soon as review lands.
+- Independent review found repeated 429 admissions and stale failures. Reproduced both. Follow-up 41adbb5 stops topic retries at three, keeps provider resets and marks outdated failures superseded. Source throttling unchanged.
+- #61 c41f519 integrated at 714a464. Exact wording groups and explicit stance plus matching conditions support conservative comparison. Unstructured findings stay separate unless identical. Six browser destinations checked across mobile and desktop. 15 coordinator checks and full 432 tests passed, including retry fixes. #65 dispatched from this baseline on spec-52-integration.
+- Agy handoff b69a64d adds ratings to source analysis persistence and reader. #69 findings still pending.
+
+## Publication and consultation
+
+- #62 cbf6918 integrated at f2d8a99. Fixed two assertions counting editable copies alongside rendered claims. Reviewed stale forms, page migration, review history and publication deduplication. Chromium 1280 and 375 px, legacy upgrade, compile, diff, 20 combined checks and full 437 tests passed.
+- #65 cfc95e8 integrated on spec-52-integration at a2ae8f4. Resolved shared workspace imports. Reviewed one-hop suggestions, membership and evidence links. Chromium 1440 and 390 px, 22 combined tests, compile and diff passed.
+- #63 f04fb25 + 61825a9 integrated at 5546a12. Incremental draft refresh batches pending source/revision/membership changes, shows escaped evidence change links across aliases, eagerly supersedes ineligible paused jobs, hides invalid Retry buttons on running/proposed jobs, and resolves topic aliases for already-published and unpublished drafts so pure renames schedule zero redundant work. Independent read-only review findings resolved. Chromium desktop (1280×800) and mobile (390×844) passed for pending and updated states with zero errors/overflow. Legacy 0da683c database upgrade, compileall, diff check, and full 446-test suite passed. Spec #51 implementation complete; #64 awaits owner assessment.
+- At b69a64d Agy fixed the duplicate restore disconnect (retested HTTP 400). Keyword length issue remains. Static review of #70 flagged stale source versions in stored ratings, fractional overrides lost by integer dropdowns, ignored two-letter interests and potentially duplicate novelty peers. Await Agy review and correction before combining.

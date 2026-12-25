@@ -395,11 +395,11 @@ def _knowledge_page(connection, parts):
     if len(parts) not in (2, 4) or (len(parts) == 4 and (parts[2] != 'versions' or not parts[3].isdigit())):
         return None
     page_id = int(parts[1])
-    versions = connection.execute('SELECT v.id,v.body,v.citations,p.topic,v.created_at,v.human_edited,v.proposal_id FROM page_versions v JOIN knowledge_pages p ON p.id=v.page_id WHERE p.id=? ORDER BY v.id DESC', (page_id,)).fetchall()
+    versions = connection.execute('SELECT v.id,v.body,v.citations,p.topic,v.created_at,v.human_edited,v.proposal_id,v.draft_id FROM page_versions v JOIN knowledge_pages p ON p.id=v.page_id WHERE p.id=? ORDER BY v.id DESC', (page_id,)).fetchall()
     version = next((v for v in versions if len(parts) == 2 or v[0] == int(parts[3])), None)
     if version is None:
         return None
-    vid, text, raw_citations, topic, at, human_edited, proposal_id = version
+    vid, text, raw_citations, topic, at, human_edited, proposal_id, draft_id = version
     citations = json.loads(raw_citations)
     notice = ('Retained citations are available for inspection. Semantic support has not been verified; citations do not establish source truth or support every sentence in this page.' if citations else
               'Insufficient evidence: No retained citations. Treat this page as an owner contribution, not a verified source claim.')
@@ -409,7 +409,11 @@ def _knowledge_page(connection, parts):
     side = '<div class="hr-kicker">Page history and evidence</div><h2>Read back the sources</h2>'
     if human_edited:
         side += '<p>Human edits are retained in this version. Later publication preserves prior corrections.</p>'
-    side += f'<p><a href="/proposals/{proposal_id}">Review decision for this version</a></p>'
+    if draft_id:
+        for (decision,) in connection.execute("SELECT decision FROM draft_reviews WHERE draft_id=? ORDER BY id", (draft_id,)):
+            side += f'<p>Draft #{draft_id} · {esc(decision)}</p>'
+    else:
+        side += f'<p><a href="/proposals/{proposal_id}">Review decision for this version</a></p>'
     side += f'<p><a href="/pages/{page_id}">Current page</a></p><h3>Previous versions</h3>'
     for previous in versions:
         side += f'<p><a href="/pages/{page_id}/versions/{previous[0]}">Version #{previous[0]}</a> · {esc(previous[4])}</p>'
@@ -597,8 +601,8 @@ def reader_payload(connection, item_id):
             })
 
         proposal = connection.execute(
-            'SELECT p.id,COALESCE((SELECT topic FROM review_decisions WHERE proposal_id=p.id ORDER BY id DESC LIMIT 1),p.topic) '
-            'FROM proposals p WHERE p.analysis_id=? ORDER BY p.id DESC LIMIT 1',
+            'SELECT p.id,p.topic '
+            'FROM grouped_proposals p WHERE p.analysis_id=? ORDER BY p.id DESC LIMIT 1',
             (aid,),
         ).fetchone()
         if proposal:
@@ -607,7 +611,7 @@ def reader_payload(connection, item_id):
 
     if not topic and version_id is not None:
         kp_row = connection.execute(
-            'SELECT kp.topic FROM knowledge_pages kp '
+            'SELECT kp.topic FROM grouped_pages kp '
             'JOIN page_versions pv ON pv.id=(SELECT id FROM page_versions WHERE page_id=kp.id ORDER BY id DESC LIMIT 1) '
             "JOIN json_each(pv.citations) c WHERE json_extract(c.value,'$.version')=? "
             'ORDER BY pv.id DESC LIMIT 1',

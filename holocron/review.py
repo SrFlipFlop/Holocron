@@ -6,6 +6,8 @@ import json
 from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlsplit
 
+from . import compilation
+
 
 def current(connection, topic):
     return connection.execute('SELECT v.id, v.body, v.citations, v.human_edited, p.id FROM knowledge_pages p '
@@ -69,7 +71,11 @@ def decide(connection, proposal_id, fields):
             raise ValueError('Corrected claim is too long.')
     if not topic or len(topic) > 160 or len(body) > 12000 or (decision != 'correct' and not body):
         raise ValueError('Enter a topic (up to 160 characters) and change (up to 12000).')
-    before = current(connection, topic)
+    # A renamed or merged topic keeps publishing to its existing page.
+    page_topic = connection.execute('SELECT title FROM grouped_pages WHERE topic=? ORDER BY title=? DESC, id LIMIT 1',
+                                    (topic, topic)).fetchone()
+    page_topic = page_topic[0] if page_topic else topic
+    before = current(connection, page_topic)
     observed = json.loads(findings)
     if (before[0] if before else None) != base:
         observed.append('Page changed since proposal: prior versions and human edits will be retained.')
@@ -83,8 +89,12 @@ def decide(connection, proposal_id, fields):
             raise ValueError('Missing passage: reject or defer this proposal; unsupported claims cannot be published.')
         if len(observed) > 1 and fields.get('acknowledge') != 'yes':
             raise ValueError('Read the verifier findings and acknowledge the evidence concerns before publishing.')
-        connection.execute('INSERT OR IGNORE INTO knowledge_pages (topic) VALUES (?)', (topic,))
-        page_id = connection.execute('SELECT id FROM knowledge_pages WHERE topic=?', (topic,)).fetchone()[0]
+        original, = connection.execute(
+            "SELECT topic FROM grouped_proposals WHERE id=?", (proposal_id,)).fetchone()
+        alias = connection.execute("SELECT topic FROM topic_aliases WHERE original=?", (topic,)).fetchone()
+        prior_inputs = compilation.snapshot(connection, {original, alias[0] if alias else topic})
+        connection.execute('INSERT OR IGNORE INTO knowledge_pages (topic) VALUES (?)', (page_topic,))
+        page_id = connection.execute('SELECT id FROM knowledge_pages WHERE topic=?', (page_topic,)).fetchone()[0]
         all_citations = (json.loads(before[2]) if before else []) + corrected_citations
         connection.execute('INSERT INTO page_versions (page_id,body,citations,human_edited,proposal_id,created_at) VALUES (?,?,?,?,?,?)',
                            (page_id, (before[1] + '\n\n' if before else '') + ('Owner correction:\n' if decision == 'correct' else '') + body, json.dumps(all_citations),
@@ -92,6 +102,8 @@ def decide(connection, proposal_id, fields):
     connection.execute('INSERT INTO review_decisions (proposal_id,decision,topic,body,findings,citations,created_at) VALUES (?,?,?,?,?,?,?)',
                        (proposal_id, decision, topic, body, json.dumps(observed), json.dumps(corrected_citations), datetime.now(timezone.utc).isoformat()))
     connection.execute('UPDATE proposals SET status=? WHERE id=?', (decision, proposal_id))
+    if decision in ('accept', 'correct'):
+        compilation.refresh_changed(connection, prior_inputs)
     return '/proposals/' + str(proposal_id)
 
 

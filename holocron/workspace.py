@@ -5,7 +5,7 @@ from pathlib import Path
 from functools import lru_cache
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from . import explanation_depth, recovery_ui, runtime, scheduling, social
+from . import compilation, draft_review, explanation_depth, recovery_ui, runtime, scheduling, social, topics
 from .redaction import redact_text
 from .pagination import PAGE_SIZE, page_number, navigation
 from .workspace_queries import (
@@ -940,13 +940,9 @@ def _source_list(items):
 
 def _proposals(connection):
     rows = connection.execute(
-        'SELECT p.id,p.topic,p.status,p.claims,v.item_id,v.title,'
-        '(SELECT topic FROM review_decisions WHERE proposal_id=p.id ORDER BY id DESC LIMIT 1),'
-        '(SELECT citations FROM review_decisions WHERE proposal_id=p.id ORDER BY id DESC LIMIT 1) '
-        'FROM proposals p JOIN analyses a ON a.id=p.analysis_id JOIN source_versions v ON v.id=a.version_id '
-        'ORDER BY p.id DESC').fetchall()
-    return [dict(id=pid, topic=reviewed_topic or topic, status=status, citations=json.loads(reviewed_claims or claims),
-                 item_id=iid, title=title) for pid, topic, status, claims, iid, title, reviewed_topic, reviewed_claims in rows]
+        'SELECT id,topic,status,citations,item_id,title FROM grouped_proposals ORDER BY id DESC')
+    return [dict(id=pid, topic=topic, status=status, citations=json.loads(citations),
+                 item_id=iid, title=title) for pid, topic, status, citations, iid, title in rows]
 
 
 def _pages(connection, *, page_ids=None, limit=None, offset=0):
@@ -960,9 +956,9 @@ def _pages(connection, *, page_ids=None, limit=None, offset=0):
     if limit is not None:
         tail += " LIMIT ? OFFSET ?"
         params.extend((limit, offset))
-    return [dict(id=pid, topic=topic, body=body, citations=json.loads(citations), at=at)
-            for pid, topic, body, citations, at in connection.execute(
-                'SELECT p.id,p.topic,v.body,v.citations,v.created_at FROM knowledge_pages p JOIN page_versions v '
+    return [dict(id=pid, topic=topic, title=title, body=body, citations=json.loads(citations), at=at)
+            for pid, topic, title, body, citations, at in connection.execute(
+                'SELECT p.id,p.topic,p.title,v.body,v.citations,v.created_at FROM grouped_pages p JOIN page_versions v '
                 'ON v.id=(SELECT id FROM page_versions WHERE page_id=p.id ORDER BY id DESC LIMIT 1)' + where + tail, params)]
 
 
@@ -1005,7 +1001,7 @@ def _page_cards(pages):
     body = '<div class="library-grid">'
     for page_record in pages:
         body += (f'<article class="library-card"><p class="eyebrow">REVIEWED KNOWLEDGE</p>'
-                 f'<h2><a href="/pages/{page_record["id"]}">{_esc(page_record["topic"])}</a></h2>'
+                 f'<h2><a href="/pages/{page_record["id"]}">{_esc(page_record["title"])}</a></h2>'
                  f'<p>{_esc(page_record["body"][:280])}{"…" if len(page_record["body"]) > 280 else ""}</p>'
                  f'<p class="meta">Updated {_esc(page_record["at"])} · {len(page_record["citations"])} citations</p>'
                  f'<a href="{_esc(_topic_url(page_record["topic"]))}">Open topic index →</a></article>')
@@ -1015,17 +1011,16 @@ def _page_cards(pages):
 def _topic(connection, name, proposals, pages, items):
     related = [p for p in proposals if p['topic'] == name]
     published = [p for p in pages if p['topic'] == name]
-    item_ids = {p['item_id'] for p in related}
-    # Publications can cite evidence from prior sources as well as their latest proposal.
-    for page_record in published:
-        for citation in page_record['citations']:
-            row = connection.execute('SELECT item_id FROM source_versions WHERE id=?', (citation['version'],)).fetchone()
-            if row:
-                item_ids.add(row[0])
+    item_ids = {row[0] for row in connection.execute(
+        "SELECT item_id FROM topic_memberships WHERE topic=?", (name,))}
+    members = [i for i in items if i["id"] in item_ids]
     body = (f'<p class="eyebrow">TOPIC INDEX</p><h1>{_esc(name)}</h1>'
             '<p class="lead">Published knowledge, proposed changes, and their retained source evidence.</p>'
             '<p><a href="/topics">All topics</a> · <a href="/">Knowledge map</a></p>'
-            '<h2>Knowledge pages</h2>' + _page_cards(published) + '<h2>Proposals and reviews</h2>')
+            + compilation.panel(connection, name)
+            + draft_review.panel(connection, name)
+            + (topics.controls(name, members) if item_ids or published else "")
+            + '<h2>Knowledge pages</h2>' + _page_cards(published) + '<h2>Proposals and reviews</h2>')
     if not related:
         body += '<p class="meta">No proposals assigned to this topic.</p>'
     for proposal in related:
@@ -1048,7 +1043,7 @@ def _topic(connection, name, proposals, pages, items):
                  f'{_esc(review_state)} · <a href="/proposals/{proposal["id"]}">Proposal #{proposal["id"]}</a><br>'
                  f'<a href="/items/{proposal["item_id"]}">Source item: {_esc(proposal["title"])}</a> · '
                  f'{link}</footer></blockquote>')
-    body += '<h2>Source items and personal notes</h2>' + _source_list([i for i in items if i['id'] in item_ids])
+    body += '<h2>Source items and personal notes</h2>' + _source_list(members)
     return name, body
 
 

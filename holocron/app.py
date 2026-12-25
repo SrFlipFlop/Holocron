@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import acquisition_policy, processing_actions, review, discovery, kev, source_links, activity, workspace, reader_ui, runtime, recovery_http, recovery_ui
+from . import compilation, draft_review, acquisition_policy, processing_actions, topics, review, discovery, kev, source_links, activity, workspace, reader_ui, runtime, recovery_http, recovery_ui
 from .workspace import page
 from .supervisor import Supervisor
 from .db import connect, initialize
@@ -349,7 +349,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
         select_source_post = re.fullmatch(r"/items/(\d+)/select-source", self.path)
         capture_text_post = self.path == "/capture/text"
         if (
-            self.path != "/capture"
+            self.path not in ("/capture", "/topics/change", "/topics/compile", "/topics/review")
             and not review_post
             and not refresh_post
             and not control
@@ -422,6 +422,8 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 )
                 else 65536
             )
+            if self.path == "/topics/review":
+                max_size = 12 * 30 * 4000 + 4096
             if size < 0 or size > max_size:
                 raise ValueError("Form is too large.")
             raw_body = self.rfile.read(size).decode("utf-8")
@@ -435,6 +437,22 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 or not hmac.compare_digest(csrf_values[0].encode("utf-8"), expected_csrf.encode("utf-8"))
             ):
                 self.respond(403, page("Forbidden", "<p>Cross-site or missing CSRF token rejected.</p>"))
+                return
+            if self.path in ("/topics/change", "/topics/compile", "/topics/review"):
+                if any(len(values) != 1 for values in fields.values()):
+                    raise ValueError("Submit each field once.")
+                with connect(self.server.database) as connection:
+                    connection.execute("BEGIN IMMEDIATE")
+                    if self.path == "/topics/review":
+                        preview, location = None, draft_review.decide(connection, {k: v[0] for k, v in fields.items()})
+                    elif self.path == "/topics/compile":
+                        preview, location = None, compilation.queue(connection, fields.get("topic", [""])[0])
+                    else:
+                        preview, location = topics.change(connection, {k: v[0] for k, v in fields.items()})
+                if preview:
+                    self.respond(200, page("Preview topic change", preview, active="/topics"))
+                else:
+                    self.respond(303, "", {"Location": location})
                 return
             if self.path == "/settings":
                 if any(len(values) != 1 for values in fields.values()):
@@ -597,7 +615,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     with connect(self.server.database) as connection:
                         connection.execute("BEGIN IMMEDIATE")
                         job = connection.execute("SELECT item_id, status FROM jobs WHERE id=?", (job_id,)).fetchone()
-                        if not job or job[1] in ('running', 'proposed', 'resolved') or source_links.is_resolved(connection, job[0]):
+                        if not job or job[1] in ('running', 'proposed', 'resolved', 'superseded') or source_links.is_resolved(connection, job[0]):
                             raise ValueError("Select queued work; running, completed, or resolved work cannot be requested now.")
                         connection.execute("INSERT OR IGNORE INTO process_now(job_id) VALUES (?)", (job_id,))
                     self.respond(303, "", {"Location": "/processing"})
@@ -682,6 +700,10 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     content_type="application/json; charset=utf-8",
                     csp="default-src 'none'",
                 )
+                return
+            if self.path in ("/topics/change", "/topics/compile", "/topics/review"):
+                self.respond(400, page("Topic change", f'<p role="alert">{html.escape(str(error))}</p>'
+                                       '<a href="/topics">Back to topics</a>'))
                 return
             self.respond(400, page("Invalid capture", f'<p>{html.escape(str(error))}</p><p><a href="/">Back to inbox</a></p>'))
             return
