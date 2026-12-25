@@ -56,7 +56,8 @@ class RecallPracticeTest(unittest.TestCase):
         self.assertEqual(self.request('/learn/recall', data=form, password=None)[0], 401)
         self.assertEqual(self.request('/learn/recall', data=form, csrf=False)[0], 403)
         self.assertEqual(self.recall_counts(), (1, 1, 0))
-        for path in ('/learn/recall/2', '/learn/recall/0', '/learn/recall?kind=source&ref=9',
+        for path in ('/learn/recall/2', '/learn/recall/0', '/learn/recall/' + '9' * 19,
+                     '/learn/recall?kind=source&ref=9',
                      '/learn/recall?kind=topic&ref=Missing', '/learn/recall', '/learn/recall?kind=source'):
             self.assertEqual(self.request(path)[0], 404, path)
 
@@ -226,7 +227,8 @@ class RecallPracticeTest(unittest.TestCase):
         self.published('Alpha')
         base = dict(kind='source', ref='1', page_version='1', claim='0', action='answer', answer='x')
         for change in (dict(action='reveal'), dict(kind='page'), dict(ref='01'), dict(ref='9'),
-                       dict(page_version='0'), dict(page_version='x'), dict(claim='-1'), dict(claim='01'),
+                       dict(page_version='0'), dict(page_version='x'), dict(page_version='9' * 19),
+                       dict(page_version='9' * 19, action='flag'), dict(claim='-1'), dict(claim='01'),
                        dict(extra='1'), dict(answer='x' * (recall.MAX_ANSWER + 1)), dict(answer='bad\x00')):
             self.assertEqual(self.request('/learn/recall', data={**base, **change})[0], 400, change)
         missing = dict(base)
@@ -245,7 +247,8 @@ class RecallPracticeTest(unittest.TestCase):
                     connection.execute(statement)
             with self.assertRaises(sqlite3.IntegrityError):
                 connection.execute("INSERT INTO recall_attempts (prompt_id,page_version_id,claim_key,subject_kind,"
-                                   "item_id,topic,outcome,answer,created_at) VALUES (1,1,0,'source',1,NULL,'skipped','x','t')")
+                                   "item_id,topic,outcome,answer,created_at) "
+                                   "VALUES (1,1,0,'source',1,NULL,'skipped','x','t')")
 
     def test_upgrade_from_pre_recall_database_preserves_data(self):
         self.published('Alpha')

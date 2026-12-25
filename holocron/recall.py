@@ -149,6 +149,8 @@ def submit(connection, fields):
     if not (re.fullmatch(_ID, fields['page_version']) and re.fullmatch(r'0|[1-9][0-9]{0,5}', fields['claim'])):
         raise ValueError('Choose a recall prompt for this subject.')
     page_version, claim_key, action = int(fields['page_version']), int(fields['claim']), fields['action']
+    if page_version >= 2**63:
+        raise ValueError('Choose a recall prompt for this subject.')
     now = _now()
     candidate = next((c for c in candidates(connection, subject)
                       if c['page_version_id'] == page_version and c['claim_key'] == claim_key), None)
@@ -346,7 +348,7 @@ def render(connection, path):
     location = urlsplit(path)
     match = re.fullmatch(rf'/learn/recall/({_ID})', location.path)
     if match:
-        attempt = _attempt(connection, int(match[1]))
+        attempt = _attempt(connection, int(match[1])) if int(match[1]) < 2**63 else None
         return _render_attempt(connection, attempt) if attempt else None
     if location.path != '/learn/recall':
         return None
