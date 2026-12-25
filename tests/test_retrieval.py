@@ -295,3 +295,86 @@ class RetrievalFlowTest(unittest.TestCase):
         self.assertIn('Previous page', page2)
         self.assertIn('href="/sources/1#passage-1"', page2)
         self.assertNotIn('href="/sources/1#passage-55"', page2)
+
+        # Previous page link drops overlong query string.
+        overlong_page2 = self.request('/library?scope=passages&page=2&q=' + long_query)[1]
+        self.assertIn('Search queries are limited to 512 characters.', overlong_page2)
+        self.assertIn('Previous page', overlong_page2)
+        self.assertNotIn(long_query, overlong_page2.split('<nav aria-label="List pages">', 1)[1].split('</nav>', 1)[0])
+
+    def test_unicode_casefold_excerpt_superseded_page_wildcards_and_boundaries(self):
+        from holocron import db, retrieval
+        self.propose(claim='Versions 1.0–1.4 are affected.')
+        self.request('/proposals/1/review', data={'decision': 'accept'})
+        # Revise the source and publish version 2 of page 1.
+        self.request('/items/1/refresh', data={})
+        process_next(
+            self.database,
+            lambda _: {
+                'title': 'Revised bulletin',
+                'publisher': 'Example',
+                'text': ('ß' * 200) + ' needle in haystack',
+                'coverage': 'excerpt',
+            },
+            lambda _: {
+                'brief_summary': 'Revised.',
+                'detailed_summary': 'Revised.',
+                'takeaways': [],
+                'claims': [{'text': 'Revision 2 note.', 'passage_id': 1}],
+                'topic': 'Security',
+                'page_change': 'Revised version 2 body.',
+            },
+        )
+        self.assertEqual(
+            self.request(
+                '/proposals/2/review',
+                data={'decision': 'correct', 'body': 'Revised version 2 body.', 'acknowledge': 'yes'},
+            )[0],
+            200,
+        )
+        # Add a literal SQL wildcard passage.
+        with db.connect(self.database) as connection:
+            connection.execute(
+                "INSERT INTO passages (version_id, ordinal, text) VALUES (2, 2, 'Literal 100%_match\\token')"
+            )
+            # Unicode casefold expansion: 'ß' (1 char) expands to 'ss' (2 chars).
+            hit = retrieval.search(connection, 'needle', scope='passages')['passages'][0]
+            self.assertIn('needle in haystack', hit['text'])
+            self.assertTrue(hit['truncated_start'])
+            self.assertFalse(hit['truncated_end'])
+            self.assertTrue(hit['truncated'])
+
+            # Superseded page version 1 remains addressable via lookup_evidence with version_id & topic.
+            latest_page = retrieval.search(connection, 'Revised', scope='pages')['pages'][0]
+            self.assertEqual(latest_page['page_id'], 1)
+            self.assertEqual(latest_page['version_id'], 2)
+            self.assertEqual(latest_page['topic'], 'Security')
+            self.assertEqual(latest_page['href'], '/pages/1/versions/2')
+            superseded = retrieval.lookup_evidence(connection, 'page:1')
+            self.assertEqual(superseded['href'], '/pages/1/versions/1')
+            self.assertEqual(superseded['version_id'], 1)
+            self.assertEqual(superseded['topic'], 'Security')
+            self.assertIn('Versions 1.0–1.4', superseded['text'])
+
+            # Literal SQL wildcards match literally, never as SQL LIKE patterns.
+            for token in ('%', '_', '\\', '100%_match\\token'):
+                found = retrieval.search(connection, token, scope='passages')['passages']
+                self.assertEqual([item['href'] for item in found], ['/sources/2#passage-3'])
+            for miss in ('100Xmatch', 'affected%'):
+                self.assertEqual(retrieval.search(connection, miss, scope='passages')['passages'], [])
+
+            # Boundary inputs: len == 512 accepted, len == 513 rejected, bool limit/offset rejected.
+            self.assertEqual(retrieval.search(connection, 'a' * 512, scope='passages')['passages'], [])
+            for kwargs in (
+                {'query': 'a' * 513},
+                {'query': 'needle', 'limit': True},
+                {'query': 'needle', 'limit': False},
+                {'query': 'needle', 'offset': False},
+                {'query': 'needle', 'offset': True},
+            ):
+                with self.assertRaises(ValueError):
+                    retrieval.search(connection, **kwargs)
+
+        # Rendered passage card shows leading ellipsis without bogus trailing ellipsis.
+        doc = self.request('/library?scope=passages&q=needle')[1]
+        self.assertIn('…' + ('ß' * 79) + ' needle in haystack</p>', doc)

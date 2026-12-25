@@ -11,8 +11,6 @@ from .pagination import PAGE_SIZE, page_number, navigation
 from .workspace_queries import (
     shell_summary,
     source_items,
-    matching_source_ids,
-    matching_page_ids,
     card_status as _card_status,
     plain_blocker as _plain_blocker,
     working_summary as _working_summary,
@@ -1024,14 +1022,19 @@ def _passage_cards(passages, query=''):
                 '<p>Acquire a source item to retain passages and search within source text.</p></div>')
     cards = []
     for hit in passages:
-        excerpt = hit['text'][:280]
-        ellipsis = '…' if hit.get('truncated') or len(hit['text']) > 280 else ''
+        raw = hit['text']
+        excerpt = raw[:280]
+        prefix = '…' if hit.get('truncated_start') else ''
+        if 'truncated_end' in hit:
+            suffix = '…' if len(raw) > 280 or hit['truncated_end'] else ''
+        else:
+            suffix = '…' if hit.get('truncated') or len(raw) > 280 else ''
         coverage = hit.get('coverage') or 'unknown'
         cards.append(
             '<article class="library-card">'
             '<p class="eyebrow">RETAINED PASSAGE</p>'
             f'<h2><a href="{_esc(hit["href"])}">{_esc(hit["title"])}</a></h2>'
-            f'<p>{_esc(excerpt)}{ellipsis}</p>'
+            f'<p>{prefix}{_esc(excerpt)}{suffix}</p>'
             f'<p class="meta">Coverage: {_esc(coverage)}</p>'
             '</article>'
         )
@@ -1198,6 +1201,8 @@ def render(connection, path, *, credentials=None, shell=None):
         pager_fields = dict(fields)
         if 'scope' in pager_fields:
             pager_fields['scope'] = [scope]
+        if query_too_long:
+            pager_fields.pop('q', None)
         has_next = has_more_sources or has_more_pages or has_more_passages
         pager = navigation(location.path, pager_fields, current_page, has_next)
         sections = []

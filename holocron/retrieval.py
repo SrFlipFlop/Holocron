@@ -12,14 +12,39 @@ SELECT p.id, v.id, v.item_id, v.title, v.coverage, p.text
 FROM passages p JOIN source_versions v ON v.id=p.version_id
 """
 _PAGES = """
-SELECT v.id, p.id, p.title, v.body
+SELECT v.id, p.id, p.topic, p.title, v.body
 FROM page_versions v JOIN grouped_pages p ON p.id=v.page_id
 """
 
 
+def _find_casefolded_offset(text, query):
+    folded_query = query.casefold()
+    if not folded_query:
+        return 0
+    folded_parts = []
+    folded_to_orig = []
+    for index, ch in enumerate(text):
+        piece = ch.casefold()
+        folded_parts.append(piece)
+        folded_to_orig.extend([index] * len(piece))
+    match = ''.join(folded_parts).find(folded_query)
+    if match < 0:
+        return -1
+    return folded_to_orig[match]
+
+
 def _excerpt(text, query, size):
-    start = max(0, text.casefold().find(query.casefold()) - 80) if query else 0
-    return dict(text=text[start:start + size], truncated=start > 0 or len(text) > size)
+    pos = _find_casefolded_offset(text, query) if query else 0
+    start = max(0, pos - 80) if pos >= 0 else 0
+    end = start + size
+    truncated_start = start > 0
+    truncated_end = end < len(text)
+    return dict(
+        text=text[start:end],
+        truncated=truncated_start or truncated_end,
+        truncated_start=truncated_start,
+        truncated_end=truncated_end,
+    )
 
 
 def _passage(row, query='', size=4096):
@@ -30,9 +55,9 @@ def _passage(row, query='', size=4096):
 
 
 def _page(row, query='', size=4096):
-    version, pid, title, text = row
+    version, pid, topic, title, text = row
     return dict(id=f'page:{version}', href=f'/pages/{pid}/versions/{version}',
-                page_id=pid, title=title[:300], **_excerpt(text, query, size))
+                page_id=pid, version_id=version, topic=topic, title=title[:300], **_excerpt(text, query, size))
 
 
 def lookup_evidence(connection, evidence_id):
