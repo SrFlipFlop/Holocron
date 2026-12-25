@@ -3,7 +3,7 @@
 import json
 from dataclasses import dataclass
 
-from . import activity_usage as activity, compilation
+from . import activity_usage as activity, compilation, exercises
 from .db import connect
 from .review import propose
 
@@ -18,6 +18,16 @@ class Attempt:
     model: str
     billing_mode: str
     consultation_id: int | None = None
+    exercise_id: int | None = None
+
+
+def _special_task(attempt):
+    """Task type for jobs without a source item that are not topic compilations."""
+    if attempt.consultation_id is not None:
+        return "consultation"
+    if attempt.exercise_id is not None:
+        return "exercise"
+    return None
 
 
 def owns_lease(connection, attempt, now):
@@ -94,6 +104,37 @@ def commit_consultation(database, attempt, validated, observation, clock):
     return "proposed"
 
 
+def commit_exercise(database, attempt, validated, observation, clock):
+    """Commit a validated exercise suggestion only while this attempt owns its lease."""
+    with connect(database) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        if not owns_lease(connection, attempt, clock()):
+            activity.finish_attempt(
+                connection, attempt.attempt_id, status="superseded", ended_at=clock(),
+                task_type="exercise", observation=observation,
+                outcome="Worker lease expired before commit; stale exercise discarded.",
+            )
+            return "superseded"
+        exercises.commit(connection, attempt.exercise_id, validated, model=attempt.model, now=clock().isoformat())
+        connection.execute(
+            "UPDATE jobs SET status='proposed', lease_until=NULL, claim_token=NULL, last_error=NULL, retry_at=NULL "
+            "WHERE id=?",
+            (attempt.job_id,),
+        )
+        connection.execute("DELETE FROM automatic_failures WHERE job_id=?", (attempt.job_id,))
+        activity.finish_attempt(
+            connection, attempt.attempt_id, status="proposed", ended_at=clock(),
+            task_type="exercise", provider=attempt.provider, model=attempt.model,
+            billing_mode=attempt.billing_mode, observation=observation,
+            outcome=(
+                "Exercise suggested with verifiable citations."
+                if validated["status"] == "suggested"
+                else "Exercise withheld due to insufficient evidence."
+            ),
+        )
+    return "proposed"
+
+
 def commit_analysis(database, attempt, *, version_id, result, passage_count,
                     requested_depth, created_at, observation, clock):
     """Commit validated output only while this attempt still owns its lease."""
@@ -149,10 +190,10 @@ def record_failure(database, attempt, decision, *, error, stage, version_id,
     source_retry_at = decision.source_retry_at
     provider_error, pause_reason = decision.provider_error, decision.pause_reason
     observed_backoff, err_code = decision.observed_backoff, decision.error_code
-    is_consultation = attempt.consultation_id is not None
-    is_topic = item_id is None and not is_consultation
+    special = _special_task(attempt)
+    is_topic = item_id is None and special is None
     final_task = (
-        "consultation" if is_consultation
+        special if special
         else "topic_compilation" if is_topic
         else decision.task_type
     )
@@ -259,11 +300,11 @@ def admit_inference(database, attempt, *, version_id, payload, app_managed, cloc
     admission_id = None
     with connect(database) as connection:
         connection.execute("BEGIN IMMEDIATE")
-        is_consultation = attempt.consultation_id is not None
-        is_topic = item_id is None and not is_consultation
+        special = _special_task(attempt)
+        is_topic = item_id is None and special is None
         if not owns_lease(connection, attempt, clock()):
             task_type = (
-                "consultation" if is_consultation
+                special if special
                 else "topic_compilation" if is_topic
                 else "source_acquisition"
             )

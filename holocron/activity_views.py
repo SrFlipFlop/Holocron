@@ -347,7 +347,7 @@ def render(connection, path, *, now=None):
         "COALESCE((SELECT title FROM source_versions WHERE item_id = j.item_id ORDER BY id DESC LIMIT 1), "
         "(SELECT title FROM discoveries WHERE item_id = j.item_id ORDER BY id LIMIT 1), i.original_url), "
         f"EXISTS(SELECT 1 FROM source_associations WHERE origin_item_id=i.id AND relation IN {source_links.RELATIONS_SQL}), "
-        "j.consultation_id "
+        "j.consultation_id, j.exercise_id "
         "FROM jobs j LEFT JOIN source_items i ON i.id = j.item_id ORDER BY j.priority DESC, "
         f"EXISTS(SELECT 1 FROM captures c WHERE c.item_id = j.item_id AND c.provenance IN {scheduling.MANUAL_PROVENANCES_SQL}) DESC, j.id LIMIT ? OFFSET ?",
         (PAGE_SIZE + 1, (current_page - 1) * PAGE_SIZE),
@@ -612,7 +612,7 @@ def render(connection, path, *, now=None):
                 where=f"a.id IN (SELECT MAX(id) FROM processing_attempts WHERE job_id IN ({placeholders}) GROUP BY job_id)", values=ids):
             attempts_by_job[attempt['job_id']] = [attempt]
 
-    for jid, iid, url, status, created, attempts_count, retry, error, priority, lease, _, item_status, title, linked, cid in jobs_rows:
+    for jid, iid, url, status, created, attempts_count, retry, error, priority, lease, _, item_status, title, linked, cid, eid in jobs_rows:
         resolved = status == "resolved" or linked
         decision = scheduling.eligibility(
             connection,
@@ -641,6 +641,9 @@ def render(connection, path, *, now=None):
         elif cid is not None:
             href = f"/consult/{cid}"
             label = f"Consultation · #{cid}"
+        elif eid is not None:
+            href = f"/learn/exercises/{eid}"
+            label = f"Practical exercise · #{eid}"
         else:
             href = "/topics?" + urlencode(dict(name=url))
             label = f"Topic compilation · {url}"
