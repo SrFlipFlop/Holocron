@@ -210,7 +210,8 @@ class EngineDrawerHTTPTest(unittest.TestCase):
         self.assertIn("0 / 12", drawer)
 
         # 3. Enabled + blocked items (no running jobs) -> X need 5s fix
-        now_iso = datetime.now(timezone.utc).isoformat()
+        now = datetime.now(timezone.utc)
+        now_iso = now.isoformat()
         with app.connect(self.database) as conn:
             for idx in (1, 2):
                 conn.execute(
@@ -247,6 +248,7 @@ class EngineDrawerHTTPTest(unittest.TestCase):
         self.assertIn("1 / 12", drawer)
 
         # 5. Provider auth pause / provider pause overrides live status & redacts tokens
+        retry_at = (now + timedelta(hours=1)).isoformat()
         with app.connect(self.database) as conn:
             conn.execute(
                 "INSERT INTO provider_auth_pause (id, reason) VALUES (1, ?)",
@@ -254,7 +256,7 @@ class EngineDrawerHTTPTest(unittest.TestCase):
             )
             conn.execute(
                 "INSERT INTO provider_pause (id, reason, retry_at) VALUES (1, ?, ?)",
-                ("Rate limit sk-secret-token-xyz", "2026-12-20T12:00:00+00:00"),
+                ("Rate limit sk-secret-token-xyz", retry_at),
             )
             conn.execute(
                 "UPDATE runtime_settings SET last_analysis_error = ? WHERE id = 1",
@@ -268,7 +270,7 @@ class EngineDrawerHTTPTest(unittest.TestCase):
         self.assertNotIn("sk-secret-token-xyz", drawer)
         self.assertNotIn("SECRET_VALUE_999", drawer)
         self.assertIn("&lt;x&gt;", drawer)
-        self.assertIn("2026-12-20T12:00:00+00:00", drawer)
+        self.assertIn(retry_at, drawer)
 
         self.assertEqual(self._get("/engine/status", password=None)[0], 401)
         status, headers, raw = self._get("/engine/status")
