@@ -358,6 +358,38 @@ class LocalMcpTest(unittest.TestCase):
 
         self.assertEqual(self._db_snapshot(), before)
 
+    def test_deeply_nested_json_returns_parse_error(self):
+        token = self._generate_token(enable=True)
+        nested = "[" * 8000 + "]" * 8000
+        headers = {"Content-Type": "application/json", "Authorization": f"Bearer {token}"}
+        # Python versions before 3.12 raise RecursionError from the C decoder.
+        with patch("holocron.mcp.json.loads", side_effect=RecursionError):
+            status, _, raw = self._raw_request("POST", "/mcp", nested, headers)
+        self.assertEqual(status, 400, raw)
+        self.assertEqual(json.loads(raw)["error"]["code"], -32700)
+        status, _, raw = self._raw_request("POST", "/mcp", nested, headers)
+        self.assertEqual(status, 400, raw)
+
+    def test_proxied_requests_are_not_treated_as_loopback(self):
+        token = self._generate_token(enable=True)
+        for header, value in (
+            ("X-Forwarded-For", "203.0.113.7"),
+            ("X-Real-IP", "203.0.113.7"),
+            ("Forwarded", "for=203.0.113.7"),
+            ("X-Forwarded-Host", "holocron.example"),
+            ("X-Forwarded-Proto", "https"),
+        ):
+            with self.subTest(header=header):
+                status, _, parsed = self._rpc("ping", token=token, headers={header: value})
+                self.assertEqual(status, 403, parsed)
+
+    def test_invalid_token_form_action_rerenders_settings(self):
+        status, _, body = self._post_form("/settings/mcp-token", {"action": "drop"})
+        self.assertEqual(status, 400)
+        self.assertIn("Local read-only MCP", body)
+        self.assertIn("Choose generate or revoke", body)
+        self.assertNotIn("Invalid capture", body)
+
     def test_protocol_handshake_and_tools_list(self):
         token = self._generate_token(enable=True)
         status, _, init = self._rpc("initialize", {"protocolVersion": "2024-11-05"}, token=token)
