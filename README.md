@@ -33,9 +33,20 @@ export HOLOCRON_PASSWORD='choose-a-long-private-password'
 .venv/bin/python -m holocron
 ```
 
-Open `http://127.0.0.1:8765/` and sign in as `owner` with that password. The map opens your topic index; the inbox captures links and private notes; Review shows proposed changes; Library contains published knowledge pages. Sources registers discovery connectors, and Backlog shows work, errors, priorities and retries. All of these screens use the same durable SQLite database, `data/holocron.sqlite3` by default (`--database PATH` selects another).
+Open `http://127.0.0.1:8765/` and sign in as `owner` with that password. Use **Home** to capture links and private notes, **Library** to search and **Sources** to register discovery connectors. SQLite stores the workspace and settings in `data/holocron.sqlite3` by default (`--database PATH` selects another).
 
-The app includes background analysis and discovery. Both start disabled. In **Settings**, choose what to enable; settings survive restart. Capturing a link always saves it before analysis, even while processing is paused. Review every proposed addition before publication; inspecting a citation does not establish semantic correctness.
+### Which links fetch automatically?
+
+On a fresh database **Background analysis** and **discovery** are off. **Engine paused still allows personal captures to fetch and retain content** while the app runs. Check access and retention rights before submitting a link. To require approval for unfamiliar hosts, turn off auto-approval before capturing.
+
+Open **Engine** in the desktop sidebar or the mobile bottom bar. The drawer shows two independent personal settings.
+
+- **Auto-approve personal links** starts **On**. Ordinary public HTTPS DNS names on port 443 qualify per request, including a fresh check at each redirect. This adds nothing to your saved approvals. Unapproved plain HTTP hosts, public IP literals, internationalized names and uncertain hosts require review. Private network and unsafe destinations remain blocked.
+- **Respect robots.txt (personal)** starts **Off**. Personal requests skip both robots lookups and cached decisions. Choose **Strict** to check every hop. This works independently of host approval.
+
+Changes persist across restarts and apply when the worker next claims a job. They do not replay blocked jobs. Older queued captures can retain their previous restrictions until you explicitly retry or refresh them.
+
+**Discovery is separate.** Register and approve the connector under **Sources**. Enable scheduled discovery in **Engine → Full Settings**. Personal switches and personal host approvals never authorize discovery. For publisher article fetches from promoted discoveries, add the exact host to **Approved publisher hosts** in Full Settings. Strict robots checks still apply. Connectors that use retained metadata for analysis need no article fetch.
 
 ### Enable analysis
 
@@ -46,7 +57,9 @@ Sign in once using Holocron's own official ChatGPT plan-usage flow:
 .venv/bin/python -m holocron.chatgpt_auth models
 ```
 
-Complete browser consent, then choose an available model in **Settings**. Review a publisher's access and retention rules, add its exact hostname to the approved-host list, and explicitly enable analysis. The app then processes queued items sequentially without manual worker commands. Private capture notes stay outside model requests. Observed provider limits and authentication failures remain visible in Backlog; pause processing or retry after resolving an issue. A matching explicit robots Disallow prevents fetching. A validated `robots.txt` HTTP 404 or 410 is treated as no published rules and permits the already-approved public fetch; this does not establish retention rights. Robots 401/403 remain access blocks, 429 waits with any observed Retry-After, and 5xx, timeout, DNS and TLS transport failures remain retryable; certificate verification failures require owner action. Other robots errors remain failures. Article 404/410 still fails acquisition. Private item and Processing views identify the failed resource; use Retry job after resolving a block. Retrying preserves observed publisher retry times; an owner retry can clear the default wait after other transient failures.
+Complete browser consent, then choose an available model in **Settings**. Grant plan usage consent and enable background analysis. The app then processes queued items sequentially without manual worker commands. Private capture notes stay outside model requests. Observed provider limits and authentication failures remain visible in Backlog; pause processing or retry after resolving an issue.
+
+When strict robots checks apply, a matching explicit Disallow prevents fetching. A validated `robots.txt` HTTP 404 or 410 is treated as no published rules and permits the already-approved public fetch; this does not establish retention rights. Robots 401/403 remain access blocks, 429 waits with any observed Retry-After, and 5xx, timeout, DNS and TLS transport failures remain retryable; certificate verification failures require owner action. Other robots errors remain failures. Article 404/410 still fails acquisition. Private item and Processing views identify the failed resource; use Retry job after resolving a block. Retrying preserves observed publisher retry times; an owner retry can clear the default wait after other transient failures.
 
 Credentials stay in ignored `data/chatgpt-auth.json`; `--credentials PATH` selects another file. The [official plan-usage flow](https://developers.openai.com/siwc/token-sharing-open-source/) has its own eligibility and shared limits; ordinary ChatGPT subscriptions do not provide general API credits.
 
@@ -65,7 +78,9 @@ Run deterministic checks with `python3 -m unittest discover -s tests -v`. The [v
 
 Open a captured item to read its retained content, original link, summaries, typed takeaways and exact supporting passages. Source explanations appear automatically after analysis; reviewing a knowledge-page proposal is a separate publishing action. **Library** searches source titles and retained explanations, including unpublished items, alongside reviewed pages. **Map** and **Topics** provide source membership navigation; membership does not assert a stronger conceptual relationship.
 
-With the app running, approved public HTML hosts are acquired in the background even while model analysis is disabled or paused. Enable analysis in **Settings** after configuring credentials and granting plan usage consent to generate explanations without worker commands. The local host must remain running. Captures, retained content and explanations survive restart.
+Select a card title on **Home**. On desktop the reader opens alongside the workspace. On mobile it fills the screen. Switch between **Brief**, **Fuller** and **Retained Text** to compare an explanation with the saved source. Close with Escape on desktop or **Back** on mobile. Check the coverage label before treating an explanation as complete. Review proposals separately before publishing knowledge pages.
+
+For a blocked item, open **Needs 5s fix** on Home or open the item directly. Check the reason and exact host before using **Approve** when offered. Manage saved approvals under **Engine → Approved personal hosts**. For an inaccessible post, paste the direct article URL, permitted source text or both (URL first, on its own line) in **5s unblock**. Check the detected input before choosing **Unblock & analyze**. Saving a draft alone does not queue analysis. Keep personal notes out of the source text. Use the guided recovery link to review before confirming, or **Retry job** after fixing a temporary block.
 
 **Settings → Explanation depth** controls new summaries and takeaways: **Modest** aims for 200–300 detailed-summary words and two-sentence takeaways; **Fuller** (default) aims for 300–500 words and takeaways of 2–4 sentences; **Deep** aims for 700–1000 words and expanded takeaways. The source determines how many distinct takeaways are worth keeping. Depth controls how fully each is explained. Brief summaries aim for 60–100 words. These are soft, source-proportionate targets: excerpts, abstracts and thin sources can be shorter, with their scope explicit. Unsupported claims are never added to reach a length. The preference survives restart, applies when a worker claims a job, and does not regenerate existing explanations. Readers show the depth requested for each new analysis; legacy analyses have unknown depth.
 
@@ -74,7 +89,7 @@ Coverage is displayed beside content and explanations: full, truncated, abstract
 
 ## Discover an approved publisher feed
 
-Open **Sources** from the private inbox. Register an actual publisher RSS 2.0 or Atom feed URL, its terms URL, a polling interval (15 minutes to seven days), and optional comma-separated relevance keywords. Check the approval box after reviewing the publisher's terms and polling rules. The source retains its owner, public/no-auth access method, validators, last success, cursor and next eligible poll. Only metadata is retained during discovery; feed content is never sent to inference automatically.
+Open **Sources**. Register an actual publisher RSS 2.0 or Atom feed URL, its terms URL, a polling interval (15 minutes to seven days), and optional comma-separated relevance keywords. Check the approval box after reviewing the publisher's terms and polling rules. The source retains its owner, public/no-auth access method, validators, last success, cursor and next eligible poll. Only metadata is retained during discovery; feed content is never sent to inference automatically.
 
 Run one bounded discovery tick against the same database:
 
@@ -90,7 +105,7 @@ Enable discovery in **Settings** to let the running app poll registered sources 
 
 Each invocation polls at most one due source, with a five-minute durable lease, a 20-second HTTP timeout, a 2 MB response limit and at most 500 entries. Replays deduplicate native IDs and article URLs, retain provenance from distinct feed events, and update metadata for edited native records. A successful response saves all entries and its validators/cursor atomically; failures retain the previous cursor and back off, honoring a longer `Retry-After`. A stopped invocation becomes eligible again when its lease expires. Missed polls recover entries still present in the publisher's bounded feed; entries already removed upstream cannot be recovered from RSS alone. Oversized or invalid feeds show an error on Sources and retain the prior cursor instead of silently truncating entries.
 
-Open a discovered source item to see its title, excerpt, publisher/author, native ID, publication/update timestamps, relevance keyword reason and URL novelty. These are simple metadata heuristics for owner selection, not model judgments. **Promote for analysis** queues one job through the existing analysis and review path. The discovery event retains publisher provenance; manual captures continue to receive worker priority. Full article fetching still requires the separate `HOLOCRON_ALLOWED_HOSTS` permission and publisher access checks described above.
+Open a discovered source item to see its title, excerpt, publisher/author, native ID, publication/update timestamps, relevance keyword reason and URL novelty. These are simple metadata heuristics for owner selection, not model judgments. **Promote for analysis** queues one job through the existing analysis and review path. The discovery event retains publisher provenance; manual captures continue to receive worker priority. For article fetching, follow the [discovery host requirements](#which-links-fetch-automatically) above.
 
 ### Discover an arXiv subject
 

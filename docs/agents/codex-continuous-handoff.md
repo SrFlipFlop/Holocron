@@ -1,0 +1,50 @@
+# Codex integration handoff
+
+Baseline on 2026-12-25 was main at 0da683c, matching GitHub with no open PRs. GitHub blocking links matched the parallel plan. The local #24 handoff predates merged work. Leave the main checkout, its three local documentation changes and data/app alone.
+
+Integration worktrees are /tmp/holo-int-N for spec-N-integration. Issue branches follow issue-N-codex in /tmp/holocron-N-codex. Recreate clean worktrees from branches if needed. Run HTTP tests with loopback access.
+
+| Branch | Work |
+| --- | --- |
+| spec-50-integration | #55, #56 and #57 integrated at c8d0244. #58 awaits owner |
+| spec-51-integration | #59 dispatched from 0da683c. Next #60, then #62 and #61, then #63 |
+| spec-52-integration | Bring in #62 for #66 and #61 for #65. Release verified #66 to Agy for #73. Then #67 and #68 once prerequisites land |
+
+Agy owns #69–76 and specs #53 and #54. No verified #66 commit yet. Keep GitHub and remote main unchanged.
+
+## Owner assessment worksheets
+
+Use isolated fixtures for rehearsals. Record only aggregate observations, commit, date and outstanding concerns here. Keep URLs, excerpts, private identifiers, notes, credentials and screenshots out of reports. No live calls authorized.
+
+### #58 after #56 and #57
+
+Rehearse with PYTHONPATH=tests python3 -m unittest test_personal_acquisition test_social_resolution test_guided_recovery test_source_library test_processing_usage. Confirm coverage labels and duplicate context retention, reopen a recovery draft and follow a citation after restart.
+
+Before a real trial agree privately on 20–30 links including social, technical, oversized and repeated items. Agree the route, call budget including retries and stop point first. Keep paid fallback off. Count captures separately from unique items.
+
+| Measure | Owner trial |
+| --- | --- |
+| Sample size, unique items, full / partial / blocked acquisitions | Pending |
+| Recoveries attempted / successful, time and manual steps | Pending |
+| Useful explanations / inspected, supported citations / checked | Pending |
+| Items retrieved after restart / attempted | Pending |
+| Calls, reported usage, estimates and unavailable measurements | Pending |
+| Owner verdict, concerns and follow-ups | Pending |
+
+### #64 after #63
+
+Ask the owner to select a topic with overlapping evidence, disagreement and a revision. Prefer retained outputs. Obtain separate authorization before live calls. Compare the draft with each cited passage on desktop and mobile. Check scope, changed evidence and prior corrections after restart.
+
+| Measure | Desktop | Mobile |
+| --- | --- | --- |
+| Faithful claims / checked, missing nuance and unresolved conflicts | Pending | Pending |
+| Correction count, effort and usefulness for the intended task | Pending | Pending |
+| Owner decision to proceed or revise, concerns and follow-ups | Pending | Pending |
+
+## Integrated stabilization
+
+- #55 a7e75b3 integrated at 0357818. Reviewed registration clock, backward step, first poll, cursor, validator and restart checks. All 13 coordinator checks passed including a repeated rate-limit case. Production polling unchanged.
+- #57 53750dc integrated at 8982736. Reviewed fresh-directory creation, read-only backup and validation before publication. Three snapshot tests passed including WAL, restore, restart, overwrite, corruption, access and separate credentials. See [restore instructions](../restore.md).
+- Compilation and diff checks passed for both. The baseline ran 414 tests by module with one failure. The Engine fixture expects a December 20 reset to still be in the future on December 25. Assigned to #56.
+- #56 9e96851 integrated at c8d0244. Engine fixture now uses a relative UTC retry. Agent passed 74 checks and 12 Chromium viewport checks including mobile. Coordinator passed 11 Engine tests and 81 capture, usage and recovery checks. Full suite passed 417 tests by module using temporary databases on /dev/shm. Compilation and diff checks passed.
+- Cleanup interrupted a redundant #55 agent run. Its earlier targeted checks and the coordinator's independent repeated tests and full suite passed.

@@ -1,12 +1,21 @@
 """arXiv owner actions, bounded polling and durable evidence read-back."""
+from datetime import datetime, timedelta, timezone
+from html import unescape
+from unittest.mock import patch
+
+from holocron.arxiv import poll_next
 from test_capture import CaptureFlowTest
+
+REGISTERED_AT = datetime(2026, 12, 10, 12, tzinfo=timezone.utc)
 
 
 class ArxivFlowTest(CaptureFlowTest):
     def register(self, **changes):
         fields = {'subject': 'cs.AI', 'approved': 'yes'}
         fields.update(changes)
-        return self.request('/sources/arxiv', data=fields)
+        with patch('holocron.arxiv.datetime') as clock:
+            clock.now.return_value = REGISTERED_AT
+            return self.request('/sources/arxiv', data=fields)
 
     def test_owner_selects_one_official_subject_and_registration_survives_restart(self):
         self.assertIn('arXiv subject', self.request('/sources')[1])
@@ -33,11 +42,11 @@ class ArxivFlowTest(CaptureFlowTest):
         </entry></feed>'''.encode()
 
     def test_bounded_poll_keeps_immutable_versions_and_no_analysis_jobs(self):
-        from datetime import datetime, timedelta, timezone
-        from holocron.arxiv import poll_next
-        self.register()
-        now = datetime.now(timezone.utc)
+        self.assertEqual(self.register()[0], 200)
+        now = REGISTERED_AT
         self.assertEqual(poll_next(self.database, lambda *_: (200, {'ETag': '"v1"'}, self.feed()), now=now), 'polled')
+        self.assertEqual(poll_next(self.database, lambda *_: self.fail('Clock stepped back after a poll'),
+                                   now=now - timedelta(hours=1)), 'idle')
         def unchanged(url, headers):
             self.assertEqual(url, 'https://rss.arxiv.org/atom/cs.AI')
             self.assertEqual(headers['If-None-Match'], '"v1"')
@@ -62,10 +71,10 @@ class ArxivFlowTest(CaptureFlowTest):
         self.assertIn('0 waiting jobs', self.request('/')[1])
 
     def test_selected_paper_uses_retained_abstract_for_cited_proposal_and_owner_review(self):
-        from holocron.arxiv import poll_next
         from holocron.worker import process_next
-        self.register()
-        poll_next(self.database, lambda *_: (200, {}, self.feed()))
+        self.assertEqual(self.register()[0], 200)
+        self.assertEqual(poll_next(self.database, lambda *_: (200, {}, self.feed()),
+                                   now=REGISTERED_AT), 'polled')
         self.assertEqual(process_next(self.database, analyzer=lambda _: self.fail('Metadata must not queue analysis')), 'idle')
         self.request('/items/1/promote', data={})
         self.stop_server()
@@ -90,19 +99,24 @@ class ArxivFlowTest(CaptureFlowTest):
         self.assertIn('/sources/1#passage-1', page)
 
     def test_rate_limit_and_ambiguous_revision_preserve_last_good_cursor(self):
-        from datetime import datetime, timedelta, timezone
-        from holocron.arxiv import poll_next
-        self.register()
-        now = datetime.now(timezone.utc)
-        poll_next(self.database, lambda *_: (200, {'ETag': '"good"'}, self.feed()), now=now)
+        self.assertEqual(self.register()[0], 200)
+        now = REGISTERED_AT
+        self.assertEqual(poll_next(self.database, lambda *_: self.fail('Before registration'),
+                                   now=now - timedelta(seconds=1)), 'idle')
+        self.assertEqual(poll_next(self.database, lambda *_: (200, {'ETag': '"good"'}, self.feed()),
+                                   now=now), 'polled')
+        good_cursor = 'Cursor: ["2612.01234v1"]'
+        self.assertIn(good_cursor, unescape(self.request('/sources')[1]))
         self.assertEqual(poll_next(self.database, lambda *_: (429, {'Retry-After': '172800'}, b''), now=now+timedelta(days=1)), 'retry scheduled')
+        self.assertIn(good_cursor, unescape(self.request('/sources')[1]))
         self.assertEqual(poll_next(self.database, lambda *_: self.fail('Honor server retry time'), now=now+timedelta(days=2)), 'idle')
         ambiguous = self.feed(2).replace(b'oai:arXiv.org:2612.01234v2', b'oai:arXiv.org:2612.01234')
         self.assertEqual(poll_next(self.database, lambda *_: (200, {'ETag': '"bad"'}, ambiguous), now=now+timedelta(days=3)), 'retry scheduled')
         self.stop_server()
         self.start_server()
-        self.assertIn('explicit paper version', self.request('/sources')[1])
-        self.assertIn('2612.01234v1', self.request('/sources')[1])
+        sources = unescape(self.request('/sources')[1])
+        self.assertIn('explicit paper version', sources)
+        self.assertIn(good_cursor, sources)
         self.assertEqual(self.request('/items/2')[0], 404)
         def recover(url, headers):
             self.assertEqual(headers['If-None-Match'], '"good"')
