@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import compilation, consultation, priorities, draft_review, learning, acquisition_policy, mcp, processing_actions, topics, review, discovery, kev, source_links, activity, workspace, reader_ui, runtime, recovery_http, recovery_ui
+from . import compilation, consultation, priorities, draft_review, learning, recall, acquisition_policy, mcp, processing_actions, topics, review, discovery, kev, source_links, activity, workspace, reader_ui, runtime, recovery_http, recovery_ui
 from .workspace import page
 from .supervisor import Supervisor
 from .db import connect, initialize
@@ -325,6 +325,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 or consultation.render(connection, self.path)
                 or learning.render(connection, self.path)
                 or priorities.render(connection, self.path)
+                or recall.render(connection, self.path)
                 or reader_ui.render(connection, self.path)
             )
         if rendered is not None:
@@ -379,7 +380,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
         capture_text_post = self.path == "/capture/text"
         priority_route = priorities.match_post(self.path)
         if (
-            self.path not in ("/capture", "/consult", "/learn/progress", "/topics/change", "/topics/compile", "/topics/review")
+            self.path not in ("/capture", "/consult", "/learn/progress", "/learn/recall", "/topics/change", "/topics/compile", "/topics/review")
             and not review_post
             and not refresh_post
             and not control
@@ -479,12 +480,13 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     location = consultation.ask(connection, fields["question"][0])
                 self.respond(303, "", {"Location": location})
                 return
-            if self.path == "/learn/progress":
+            if self.path in ("/learn/progress", "/learn/recall"):
                 if any(len(values) != 1 for values in fields.values()):
                     raise ValueError("Submit each field once.")
+                handler = learning.submit if self.path == "/learn/progress" else recall.submit
                 with connect(self.server.database) as connection:
                     connection.execute("BEGIN IMMEDIATE")
-                    location = learning.submit(connection, {k: v[0] for k, v in fields.items()})
+                    location = handler(connection, {k: v[0] for k, v in fields.items()})
                 self.respond(303, "", {"Location": location})
                 return
             if priority_route is not None:
@@ -789,10 +791,10 @@ class CaptureHandler(BaseHTTPRequestHandler):
                          active="/library", shell=shell),
                 )
                 return
-            if self.path == "/learn/progress":
+            if self.path in ("/learn/progress", "/learn/recall"):
                 with connect(self.server.database) as connection:
                     shell = workspace.shell_context(connection, self.path, credentials=self.server.credentials)
-                self.respond(400, page("Learning progress", f'<p class="warning" role="alert">{html.escape(str(error))}</p>'
+                self.respond(400, page("Learning progress" if self.path == "/learn/progress" else "Recall practice", f'<p class="warning" role="alert">{html.escape(str(error))}</p>'
                                        '<a href="/learn">Back to learning</a>', active="/library", shell=shell))
                 return
             if priority_route is not None:

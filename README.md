@@ -89,6 +89,10 @@ For a blocked item, open **Needs 5s fix** on Home or open the item directly. Che
 
 Search the **Library** and choose **Track learning** on a source card or knowledge page, or open **Learning progress** from a source item or topic index. Mark **Explored**, **Understood** and **Applied** independently, and clear any of them later. Only you change these marks: reading, searching and later practice never do. Progress for a source stays with the source item across revised versions; progress for a topic follows owner renames and merges (a merge keeps every mark either topic had). Each change is added to the subject's activity history. `/learn` lists the subjects you have marked.
 
+### Practise recall
+
+On a learning subject page choose **Practise recall**. Each prompt comes from a claim on a reviewed knowledge page whose cited passage is retained; claims without that support are never offered, and no model is called. Write your answer first: **Reveal guidance** then shows the reviewed claim and its cited passage, linked to the exact source version and page revision the prompt used, and says when that evidence has since been revised. You can **Skip** a prompt or **Flag as poor prompt** (flagged prompts are not offered again). Answers stay private to this page: they are not searched, sent to a provider, exposed through MCP or used for consultation. Practice never changes your progress marks.
+
 Coverage is displayed beside content and explanations: full, truncated, abstract-only, excerpt or owner-supplied. HTML transport is bounded to 512,000 bytes (4 MiB for exact arXiv paper HTML routes), and readable extraction to 40,000 characters. Direct arXiv abstract pages retain only their abstract; a partial/abstract explanation is not a complete-paper analysis. Older versions whose full scope was not recorded are conservatively labeled excerpt. Unsupported or oversized material remains saved with recovery instructions.
 
 ### Set your priorities
