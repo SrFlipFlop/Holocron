@@ -6,7 +6,7 @@ Integration worktrees are /tmp/holo-int-N for spec-N-integration. Issue branches
 
 | Branch | Work |
 | --- | --- |
-| spec-50-integration | #55, #56 and #57 dispatched from 0da683c |
+| spec-50-integration | #55, #56 and #57 integrated at c8d0244. #58 awaits owner |
 | spec-51-integration | #59 dispatched from 0da683c. Next #60, then #62 and #61, then #63 |
 | spec-52-integration | Bring in #62 for #66 and #61 for #65. Release verified #66 to Agy for #73. Then #67 and #68 once prerequisites land |
 
@@ -46,3 +46,5 @@ Ask the owner to select a topic with overlapping evidence, disagreement and a re
 - #55 a7e75b3 integrated at 0357818. Reviewed registration clock, backward step, first poll, cursor, validator and restart checks. All 13 coordinator checks passed including a repeated rate-limit case. Production polling unchanged.
 - #57 53750dc integrated at 8982736. Reviewed fresh-directory creation, read-only backup and validation before publication. Three snapshot tests passed including WAL, restore, restart, overwrite, corruption, access and separate credentials. See [restore instructions](../restore.md).
 - Compilation and diff checks passed for both. The baseline ran 414 tests by module with one failure. The Engine fixture expects a December 20 reset to still be in the future on December 25. Assigned to #56.
+- #56 9e96851 integrated at c8d0244. Engine fixture now uses a relative UTC retry. Agent passed 74 checks and 12 Chromium viewport checks including mobile. Coordinator passed 11 Engine tests and 81 capture, usage and recovery checks. Full suite passed 417 tests by module using temporary databases on /dev/shm. Compilation and diff checks passed.
+- Cleanup interrupted a redundant #55 agent run. Its earlier targeted checks and the coordinator's independent repeated tests and full suite passed.
