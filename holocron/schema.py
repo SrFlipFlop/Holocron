@@ -378,6 +378,41 @@ CREATE TRIGGER IF NOT EXISTS learning_activity_no_update BEFORE UPDATE ON learni
 BEGIN SELECT RAISE(ABORT, 'learning activity is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS learning_activity_no_delete BEFORE DELETE ON learning_activity
 BEGIN SELECT RAISE(ABORT, 'learning activity is append-only'); END;
+-- Recall prompts are identified by their evidence (page, cited version, passage,
+-- claim text) so an unchanged citation keeps its prompt and flag across revisions.
+CREATE TABLE IF NOT EXISTS recall_prompts (
+ id INTEGER PRIMARY KEY,
+ page_id INTEGER NOT NULL REFERENCES knowledge_pages(id),
+ version_id INTEGER NOT NULL REFERENCES source_versions(id),
+ passage_id INTEGER NOT NULL REFERENCES passages(id),
+ claim TEXT NOT NULL,
+ prompt TEXT NOT NULL,
+ created_at TEXT NOT NULL,
+ flagged_at TEXT,
+ UNIQUE(page_id, version_id, passage_id, claim)
+);
+-- Private, append-only attempts pinned to the page revision they were taken from.
+CREATE TABLE IF NOT EXISTS recall_attempts (
+ id INTEGER PRIMARY KEY,
+ prompt_id INTEGER NOT NULL REFERENCES recall_prompts(id),
+ page_version_id INTEGER NOT NULL REFERENCES page_versions(id),
+ claim_key INTEGER NOT NULL,
+ subject_kind TEXT NOT NULL,
+ item_id INTEGER REFERENCES source_items(id),
+ topic TEXT,
+ outcome TEXT NOT NULL CHECK(outcome IN ('answered','skipped')),
+ answer TEXT,
+ created_at TEXT NOT NULL,
+ CHECK ((subject_kind='source' AND item_id IS NOT NULL AND topic IS NULL)
+     OR (subject_kind='topic' AND item_id IS NULL AND topic IS NOT NULL)),
+ CHECK ((outcome='answered') = (answer IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_recall_attempts_item ON recall_attempts(item_id, id);
+CREATE INDEX IF NOT EXISTS idx_recall_attempts_topic ON recall_attempts(topic, id);
+CREATE TRIGGER IF NOT EXISTS recall_attempts_no_update BEFORE UPDATE ON recall_attempts
+BEGIN SELECT RAISE(ABORT, 'recall attempts are append-only'); END;
+CREATE TRIGGER IF NOT EXISTS recall_attempts_no_delete BEFORE DELETE ON recall_attempts
+BEGIN SELECT RAISE(ABORT, 'recall attempts are append-only'); END;
 """
 
 SCHEDULE_COLUMNS = {'timezone': "TEXT NOT NULL DEFAULT 'UTC'", 'hours_start': "TEXT NOT NULL DEFAULT '00:00'",

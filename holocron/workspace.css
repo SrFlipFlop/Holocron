@@ -1796,8 +1796,25 @@ body.resizing-sheet .sheet-resizer::after {
 .learn-history { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
 .learn-badges { display: flex; flex-wrap: wrap; gap: 6px; }
 .bento-learn { margin: 0; }
+.recall-panel { border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; background: var(--surface); display: grid; gap: 8px; }
+.recall-panel h2, .recall-panel h3, .recall-panel p { margin: 0; }
+.recall-recent { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
+.recall-card { border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; background: var(--surface); display: grid; gap: 8px; align-content: start; min-width: 0; }
+.recall-card h2, .recall-card h3, .recall-card p { margin: 0; }
+.recall-prompt { font-size: 1.05rem; font-weight: 600; }
+.recall-form { display: grid; gap: 8px; }
+.recall-form textarea { width: 100%; min-width: 0; box-sizing: border-box; }
+.recall-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.recall-actions form { margin: 0; }
+.recall-compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.recall-answer { white-space: pre-wrap; overflow-wrap: anywhere; }
+.recall-guidance blockquote { margin: 0; padding-left: 12px; border-left: 3px solid var(--kyber-ring); overflow-wrap: anywhere; }
+.recall-revised { border: 1px solid var(--border); border-radius: 12px; padding: 10px 14px; }
+.recall-revised p { margin: 4px 0 0; }
 @media (max-width: 860px) {
   .learn-states { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .learn-state { padding: 12px 14px; }
   .learn-state .btn { width: 100%; }
+  .recall-compare { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .recall-actions .btn { flex: 1 1 100%; }
 }

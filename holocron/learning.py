@@ -24,7 +24,9 @@ HINTS = dict(explored='You have looked into this subject.',
              applied='You have used it in practice.')
 MAX_TOPIC = 160
 HISTORY_LIMIT = 20
-EVENT_LABELS = dict(progress_marked='Marked', progress_cleared='Cleared')
+EVENT_LABELS = dict(progress_marked='Marked', progress_cleared='Cleared',
+                    recall_answered='Answered a recall prompt', recall_skipped='Skipped a recall prompt',
+                    recall_flagged='Flagged a recall prompt as poor')
 
 
 class Subject(NamedTuple):
@@ -234,7 +236,8 @@ def _history(connection, subject):
 
 
 def render_subject(connection, subject):
-    """Subject page; later practice features add sections between progress and history."""
+    """Subject page; practice features add sections between progress and history."""
+    from . import recall  # recall builds on this module
     marks = progress(connection, subject)
     name = title(connection, subject)
     eyebrow = 'LEARNING · TOPIC' if subject.kind == 'topic' else 'LEARNING · SOURCE'
@@ -243,6 +246,7 @@ def render_subject(connection, subject):
             'only you mark or clear each state.</p>'
             f'<p class="learn-evidence">{_evidence(connection, subject)}</p>'
             + _controls(subject, marks)
+            + recall.panel(connection, subject)
             + '<h2>Activity history</h2>' + _history(connection, subject)
             + '<p><a href="/learn">All learning subjects</a> · <a href="/library">Search the library</a></p></div>')
     return f'Learning: {name}', body
