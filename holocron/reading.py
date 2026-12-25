@@ -1,0 +1,564 @@
+"""Time-bounded reading selections: a short, explained choice of what to read now.
+
+A *reading selection* picks unread retained source items whose estimated reading
+time fits the owner's time budget (default 15 minutes, stored in
+``runtime_settings.reading_budget_minutes``). Every selected item explains:
+
+* estimated reading time — retained word count at ``WORDS_PER_MINUTE``; an
+  estimate from partial coverage (truncated, excerpt, abstract-only, owner-supplied)
+  says so, because the original is probably longer;
+* relevance — the item's rating (``ratings.effective_many``), naming the
+  dimensions and active priorities that drove it and flagging incomplete ratings;
+* the benefit of opening the original — honest about whether the retained copy is
+  partial or already complete.
+
+Selections are persisted and stable for one *period*: the owner's local calendar
+day in the scheduling timezone. Reloading shows the same selection; a new day,
+a budget change or an explicit refresh builds a fresh one. A new selection is
+bounded by the budget like any other: there is no backlog of missed days.
+
+An item counts as *opened* once the owner uses **Open** (reader) or **Mark read**
+on it in a selection; ``reading_selection_items.opened_at`` records it and opened
+items are never suggested again. The plain link to the original cannot be
+observed and does not count. Everything is computed locally; nothing is sent to a
+provider and no jobs are scheduled.
+
+Feedback features extend ``score`` (ranking components) and the persisted
+``reading_selections`` / ``reading_selection_items`` model.
+"""
+from datetime import datetime, timezone
+from html import escape
+import json
+import math
+import re
+import sqlite3
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from . import priorities, ratings, source_links
+
+WORDS_PER_MINUTE = 230
+DEFAULT_BUDGET = 15
+MIN_BUDGET = 5
+MAX_BUDGET = 240
+CANDIDATE_LIMIT = 200   # most recently retained unread items considered per build
+MAX_ITEMS = 12          # a selection stays short even with a generous budget
+WORD_LIMIT = 200_000    # stop counting words in absurdly long retained texts
+
+# Ranking weights; see ``score``.
+ALIGNMENT_WEIGHT = 0.5
+MISSING_PENALTY = 0.25
+REPEAT_PENALTY = 0.75
+
+COVERAGE_LABELS = {'full': 'full text', 'truncated': 'truncated text', 'abstract-only': 'abstract only',
+                   'excerpt': 'excerpt', 'owner-supplied': 'owner-supplied text'}
+_FIGURES = re.compile(r'\b(?:fig(?:ure)?s?\.?|tables?|equations?|diagrams?|charts?)\s*\(?\d', re.IGNORECASE)
+_CODE = re.compile(r'```|^\s*(?:def|class|import|function|const|let|var|#include)\b|\$ \w', re.MULTILINE)
+
+
+def _now():
+    return datetime.now(timezone.utc)
+
+
+def _stamp(now):
+    return now.astimezone(timezone.utc).isoformat()
+
+
+# ---- Settings ------------------------------------------------------------------------------------
+
+def budget(connection):
+    """Return the owner's reading budget in minutes."""
+    row = connection.execute('SELECT reading_budget_minutes FROM runtime_settings WHERE id=1').fetchone()
+    value = row[0] if row else DEFAULT_BUDGET
+    return value if isinstance(value, int) and MIN_BUDGET <= value <= MAX_BUDGET else DEFAULT_BUDGET
+
+
+def set_budget(connection, minutes):
+    """Store a new budget; the current selection is rebuilt the next time it is viewed."""
+    if type(minutes) is not int or not MIN_BUDGET <= minutes <= MAX_BUDGET:
+        raise ValueError(f'Choose a reading time from {MIN_BUDGET} to {MAX_BUDGET} minutes.')
+    connection.execute('UPDATE runtime_settings SET reading_budget_minutes=? WHERE id=1', (minutes,))
+
+
+def period(connection, now=None):
+    """Return the selection period: the owner's local date (scheduling timezone) as YYYY-MM-DD."""
+    row = connection.execute('SELECT timezone FROM runtime_settings WHERE id=1').fetchone()
+    try:
+        zone = ZoneInfo(row[0]) if row and row[0] else timezone.utc
+    except (ZoneInfoNotFoundError, ValueError):
+        zone = timezone.utc
+    return (now or _now()).astimezone(zone).date().isoformat()
+
+
+# ---- Candidates ----------------------------------------------------------------------------------
+
+def estimate(words, coverage):
+    """Return (minutes, partial) for a retained text: at least one minute, rounded up."""
+    return max(1, math.ceil(words / WORDS_PER_MINUTE)), coverage != 'full'
+
+
+def candidates(connection, current_period, *, limit=CANDIDATE_LIMIT):
+    """Unread, readable items: latest retained version with text, not resolved, never opened.
+
+    Bounded to the ``limit`` most recently retained items before any rating work.
+    """
+    rows = connection.execute(
+        'SELECT i.id, i.original_url, v.id, v.title, v.publisher, v.coverage '
+        'FROM source_items i JOIN source_versions v '
+        'ON v.id=(SELECT MAX(id) FROM source_versions WHERE item_id=i.id) '
+        "WHERE i.status<>'resolved' "
+        'AND NOT EXISTS (SELECT 1 FROM source_associations sa WHERE sa.origin_item_id=i.id '
+        f'AND sa.relation IN {source_links.RELATIONS_SQL}) '
+        'AND NOT EXISTS (SELECT 1 FROM reading_selection_items r WHERE r.item_id=i.id AND r.opened_at IS NOT NULL) '
+        'AND EXISTS (SELECT 1 FROM passages p WHERE p.version_id=v.id AND trim(p.text)<>\'\') '
+        'ORDER BY v.id DESC LIMIT ?', (limit,)).fetchall()
+    found = {}
+    for item_id, url, version_id, title, publisher, coverage in rows:
+        found[item_id] = dict(item_id=item_id, url=url, version_id=version_id, title=title or f'Source item #{item_id}',
+                              publisher=publisher or '', coverage=coverage or 'excerpt', words=0,
+                              figures=False, code=False, discussion='', repeat=False)
+    if not found:
+        return []
+    ids = list(found)
+    marks = ','.join('?' * len(ids))
+    versions = {c['version_id']: c for c in found.values()}
+    vmarks = ','.join('?' * len(versions))
+    for version_id, text in connection.execute(
+            f'SELECT version_id, text FROM passages WHERE version_id IN ({vmarks}) ORDER BY version_id, ordinal',
+            list(versions)):
+        record = versions[version_id]
+        if record['words'] >= WORD_LIMIT:
+            continue
+        text = text or ''
+        record['words'] += len(text.split())
+        record['figures'] = record['figures'] or bool(_FIGURES.search(text))
+        record['code'] = record['code'] or bool(_CODE.search(text))
+    for target, platform in connection.execute(
+            'SELECT sa.target_item_id, s.platform FROM source_associations sa '
+            'JOIN social_post_contexts s ON s.item_id=sa.origin_item_id '
+            f'WHERE sa.target_item_id IN ({marks}) ORDER BY sa.id', ids):
+        found[target]['discussion'] = found[target]['discussion'] or (platform or 'social')
+    for (item_id,) in connection.execute(
+            'SELECT DISTINCT r.item_id FROM reading_selection_items r JOIN reading_selections s ON s.id=r.selection_id '
+            f'WHERE s.period<? AND r.item_id IN ({marks})', [current_period, *ids]):
+        found[item_id]['repeat'] = True
+    return list(found.values())
+
+
+# ---- Ranking -------------------------------------------------------------------------------------
+
+def score(rating, *, repeat=False):
+    """Rank one candidate. Returns ``{'total', 'components'}``; components are ``{key, label, value}``.
+
+    * ``average``    — the visible rating average (0 when no dimension has a value);
+    * ``alignment``  — ``ALIGNMENT_WEIGHT`` × (alignment − 3): priorities matter for "what to read now";
+    * ``incomplete`` — −``MISSING_PENALTY`` per missing dimension, so thin evidence ranks lower;
+    * ``repeat``     — −``REPEAT_PENALTY`` when an earlier period suggested it and it was not opened,
+                       so returning brings a fresh mix instead of the same leftovers.
+    """
+    dims = rating['dimensions'] if rating else {}
+    alignment = (dims.get('alignment') or {}).get('effective')
+    missing = len(rating['missing']) if rating else len(ratings.DIMENSIONS)
+    components = [
+        dict(key='average', label='Rating average', value=float(rating['average'] or 0) if rating else 0.0),
+        dict(key='alignment', label='Priority alignment',
+             value=ALIGNMENT_WEIGHT * (alignment - 3) if alignment is not None else 0.0),
+        dict(key='incomplete', label='Missing rating dimensions', value=-MISSING_PENALTY * missing),
+        dict(key='repeat', label='Suggested on an earlier day, not opened', value=-REPEAT_PENALTY if repeat else 0.0),
+    ]
+    return dict(total=round(sum(c['value'] for c in components), 3), components=components)
+
+
+def choose(ranked, budget_minutes, *, max_items=MAX_ITEMS):
+    """Greedily fill the budget from best-ranked candidates (each needs ``minutes``).
+
+    Never exceeds the budget, with one documented exception: when *no* candidate fits,
+    the single best-ranked one is offered with ``over_budget`` set and an explicit note.
+    Returns ``(picked, total, skipped_long, over_budget)``.
+    """
+    picked, total, skipped_long = [], 0, 0
+    for candidate in ranked:
+        if len(picked) >= max_items:
+            break
+        if total + candidate['minutes'] <= budget_minutes:
+            picked.append(candidate)
+            total += candidate['minutes']
+        else:
+            skipped_long += 1
+    if not picked and ranked:
+        return [ranked[0]], ranked[0]['minutes'], len(ranked) - 1, True
+    return picked, total, skipped_long, False
+
+
+# ---- Explanations --------------------------------------------------------------------------------
+
+def _time_text(candidate):
+    words = f'{candidate["words"]:,} retained word{"s" if candidate["words"] != 1 else ""}'
+    text = f'About {candidate["minutes"]} min at {WORDS_PER_MINUTE} words per minute ({words}).'
+    if candidate['partial']:
+        text += (f' Estimated from partial coverage ({COVERAGE_LABELS.get(candidate["coverage"], candidate["coverage"])}'
+                 '): the original is probably longer.')
+    return text
+
+
+def _relevance(rating):
+    if rating is None or rating['average'] is None:
+        return ['No rating dimension has a value yet, so this ranks on reading time alone.'], \
+            'Incomplete rating: every dimension is missing.'
+    dims = rating['dimensions']
+    lines = [f'Rating average {rating["average"]:.1f} / 5 from {rating["available"]} of {rating["total"]} dimensions.']
+    strong = [f'{ratings.LABELS[d].lower()} {dims[d]["effective"]}/5'
+              + (' (your correction)' if dims[d]['source'] == 'owner' else '')
+              for d in ratings.DIMENSIONS if (dims[d]['effective'] or 0) >= 4]
+    if strong:
+        lines.append('Driven by ' + ', '.join(strong) + '.')
+    alignment = dims['alignment']
+    matched = [entry['text'].split(' — ', 1)[0] for entry in alignment['evidence']
+               if str(entry.get('href', '')).startswith('/priorities#priority-')]
+    if matched and alignment['effective'] is not None and alignment['effective'] > 1:
+        lines.append('Matches your priorities: ' + '; '.join(matched) + '.')
+    elif alignment['effective'] is None:
+        lines.append('Alignment not counted: ' + alignment['reason'])
+    incomplete = '' if rating['complete'] else (
+        'Incomplete rating: missing ' + ', '.join(ratings.LABELS[d].lower() for d in rating['missing']) + '.')
+    return lines, incomplete
+
+
+def _original(candidate):
+    coverage = candidate['coverage']
+    reasons = {
+        'truncated': 'Holocron kept a truncated copy; the original has the rest of the text.',
+        'abstract-only': 'Only the abstract is retained; the original has the full work.',
+        'excerpt': 'Only an excerpt is retained; the original has the complete text.',
+        'owner-supplied': 'You supplied this text; the original may differ or contain more.',
+    }
+    lines = [reasons.get(coverage) or 'The retained text is complete, so the original adds little beyond layout and images.']
+    if candidate['figures']:
+        lines.append('The text refers to figures, tables or equations that are only visible in the original.')
+    if candidate['code']:
+        lines.append('It includes code; the original keeps its formatting.')
+    if candidate['discussion']:
+        lines.append(f'You found it through a {candidate["discussion"]} post; any discussion stays with that post.')
+    return lines
+
+
+def explain(candidate, rating):
+    relevance, incomplete = _relevance(rating)
+    return dict(title=candidate['title'], publisher=candidate['publisher'], coverage=candidate['coverage'],
+                url=candidate['url'], time=_time_text(candidate), relevance=relevance, incomplete=incomplete,
+                original=_original(candidate))
+
+
+# ---- Persisted selections ------------------------------------------------------------------------
+
+def _active_priorities(connection):
+    return len(priorities.active(connection))
+
+
+def build(connection, now=None):
+    """Compute (not store) a selection for the current period and budget."""
+    now = now or _now()
+    current = period(connection, now)
+    minutes_budget = budget(connection)
+    pool = candidates(connection, current)
+    rated = ratings.effective_many(connection, [c['item_id'] for c in pool]) if pool else {}
+    ranked = []
+    for candidate in pool:
+        candidate['minutes'], candidate['partial'] = estimate(candidate['words'], candidate['coverage'])
+        candidate['rank_score'] = score(rated.get(candidate['item_id']), repeat=candidate['repeat'])
+        ranked.append(candidate)
+    ranked.sort(key=lambda c: (-c['rank_score']['total'], -c['item_id']))
+    picked, total, skipped_long, over = choose(ranked, minutes_budget)
+    notes = []
+    if not pool:
+        notes.append(_empty_reason(connection))
+    elif over:
+        notes.append(f'Nothing unread fits in {minutes_budget} minutes. The best match is offered anyway and is '
+                     'marked as longer than your budget; read part of it now or come back with more time.')
+    else:
+        if skipped_long:
+            notes.append(f'{skipped_long} other unread item{"s were" if skipped_long != 1 else " was"} longer than '
+                         'the time left and stayed out of this selection.')
+        if len(picked) == len(ranked) and total < minutes_budget:
+            notes.append(f'Only {total} minute{"s" if total != 1 else ""} of unread material is available, so this '
+                         f'selection is shorter than your {minutes_budget}-minute budget rather than padded.')
+    if pool and not _active_priorities(connection):
+        notes.append('No active priorities yet, so relevance relies on quality, novelty and usefulness. '
+                     'Add priorities to steer selections.')
+    items = []
+    for rank, candidate in enumerate(picked, 1):
+        items.append(dict(item_id=candidate['item_id'], rank=rank, minutes=candidate['minutes'],
+                          words=candidate['words'], partial=candidate['partial'],
+                          over_budget=over and rank == 1, score=candidate['rank_score']['total'],
+                          components=candidate['rank_score']['components'],
+                          explanation=explain(candidate, rated.get(candidate['item_id'])), opened_at=None))
+    return dict(period=current, budget=minutes_budget, total=total, candidate_count=len(pool), notes=notes,
+                items=items, created_at=_stamp(now))
+
+
+def _empty_reason(connection):
+    retained = connection.execute(
+        "SELECT COUNT(DISTINCT v.item_id) FROM source_versions v JOIN source_items i ON i.id=v.item_id "
+        "WHERE i.status<>'resolved'").fetchone()[0]
+    if not retained:
+        return ('Nothing is retained in your library yet. Capture links from Home; items appear here once their text '
+                'is retained.')
+    return ('Everything retained has already been opened from a selection. New captures will appear here once their '
+            'text is retained.')
+
+
+def _load(connection, row):
+    selection_id, current, budget_minutes, total, count, notes, created_at = row
+    items = []
+    for (item_id, rank, minutes, words, partial, over, value, components, explanation,
+         opened_at) in connection.execute(
+            'SELECT item_id, rank, minutes, words, partial, over_budget, score, components_json, explanation_json, '
+            'opened_at FROM reading_selection_items WHERE selection_id=? ORDER BY rank', (selection_id,)):
+        items.append(dict(item_id=item_id, rank=rank, minutes=minutes, words=words, partial=bool(partial),
+                          over_budget=bool(over), score=value, components=json.loads(components),
+                          explanation=json.loads(explanation), opened_at=opened_at))
+    return dict(id=selection_id, period=current, budget=budget_minutes, total=total, candidate_count=count,
+                notes=json.loads(notes), items=items, created_at=created_at)
+
+
+_SELECT = ('SELECT id, period, budget_minutes, total_minutes, candidate_count, notes_json, created_at '
+           'FROM reading_selections ')
+
+
+def stored_current(connection):
+    """Return the latest unsuperseded selection, whatever its period, or None."""
+    row = connection.execute(_SELECT + 'WHERE superseded_at IS NULL ORDER BY id DESC LIMIT 1').fetchone()
+    return _load(connection, row) if row else None
+
+
+def get(connection, selection_id):
+    row = connection.execute(_SELECT + 'WHERE id=?', (selection_id,)).fetchone()
+    return _load(connection, row) if row else None
+
+
+def _store(connection, selection, now):
+    stamp = _stamp(now)
+    connection.execute('UPDATE reading_selections SET superseded_at=? WHERE superseded_at IS NULL', (stamp,))
+    selection_id = connection.execute(
+        'INSERT INTO reading_selections(period, budget_minutes, total_minutes, candidate_count, notes_json, '
+        'created_at) VALUES (?,?,?,?,?,?)',
+        (selection['period'], selection['budget'], selection['total'], selection['candidate_count'],
+         json.dumps(selection['notes']), selection['created_at'])).lastrowid
+    connection.executemany(
+        'INSERT INTO reading_selection_items(selection_id, item_id, rank, minutes, words, partial, over_budget, '
+        'score, components_json, explanation_json) VALUES (?,?,?,?,?,?,?,?,?,?)',
+        [(selection_id, i['item_id'], i['rank'], i['minutes'], i['words'], int(i['partial']), int(i['over_budget']),
+          i['score'], json.dumps(i['components']), json.dumps(i['explanation'])) for i in selection['items']])
+    return selection_id
+
+
+def current(connection, now=None, *, rebuild=False):
+    """Return the stable selection for this period, building and storing one when needed.
+
+    A stored selection is reused while its period and budget match, so reloading never
+    reshuffles; only an *empty* stored selection is rebuilt once material arrives. A busy or
+    read-only database still returns the computed selection.
+    """
+    now = now or _now()
+    existing = stored_current(connection)
+    fresh = (not rebuild and existing and existing['period'] == period(connection, now)
+             and existing['budget'] == budget(connection))
+    if fresh and existing['items']:
+        return existing
+    selection = build(connection, now)
+    if fresh and not selection['items']:
+        return existing   # still nothing to suggest: keep the stored empty selection instead of adding rows
+    nested = connection.in_transaction
+    try:
+        connection.execute('SAVEPOINT reading_selection' if nested else 'BEGIN IMMEDIATE')
+    except sqlite3.OperationalError:
+        return selection
+    try:
+        latest = stored_current(connection)
+        if (not rebuild and latest and latest['id'] != (existing or {}).get('id')
+                and latest['period'] == selection['period'] and latest['budget'] == selection['budget']):
+            stored = latest   # another request stored this period's selection first
+        else:
+            stored = get(connection, _store(connection, selection, now))
+        connection.execute('RELEASE SAVEPOINT reading_selection' if nested else 'COMMIT')
+        return stored
+    except sqlite3.OperationalError:
+        if nested:
+            connection.execute('ROLLBACK TO SAVEPOINT reading_selection')
+            connection.execute('RELEASE SAVEPOINT reading_selection')
+        elif connection.in_transaction:
+            connection.rollback()
+        return selection
+
+
+def mark_opened(connection, item_id, now=None):
+    """Record that the owner opened an item from the current selection (first time only)."""
+    selection = stored_current(connection)
+    if selection is None or item_id not in {i['item_id'] for i in selection['items']}:
+        raise ValueError('That item is not in your current reading selection.')
+    connection.execute('UPDATE reading_selection_items SET opened_at=COALESCE(opened_at, ?) '
+                       'WHERE selection_id=? AND item_id=?', (_stamp(now or _now()), selection['id'], item_id))
+
+
+def summary(connection, now=None):
+    """Cheap home-screen summary of today's stored selection, without building one."""
+    selection = stored_current(connection)
+    if selection and selection['period'] == period(connection, now) and selection['budget'] == budget(connection):
+        unread = [i for i in selection['items'] if not i['opened_at']]
+        return dict(ready=True, count=len(unread), minutes=sum(i['minutes'] for i in unread),
+                    budget=selection['budget'])
+    return dict(ready=False, budget=budget(connection))
+
+
+# ---- HTTP ----------------------------------------------------------------------------------------
+
+_POST_ROUTE = re.compile(r'/reading/(budget|refresh|items/(\d{1,19})/(open|read))')
+
+
+def match_post(path):
+    """Return (action, item_id or None) for a reading POST path, else None."""
+    match = _POST_ROUTE.fullmatch(path)
+    if not match:
+        return None
+    if match[2] is None:
+        return match[1], None
+    item_id = int(match[2])
+    return (match[3], item_id) if 0 < item_id < 2**63 else None
+
+
+def handle_post(connection, route, fields):
+    """Apply one reading form under the caller's write transaction and return the redirect."""
+    action, item_id = route
+    if any(len(values) != 1 for values in fields.values()):
+        raise ValueError('Submit each field once.')
+    values = {key: value[0] for key, value in fields.items()}
+    if action == 'budget':
+        raw = values.get('minutes', '').strip()
+        if set(values) != {'minutes'} or not re.fullmatch(r'\d{1,3}', raw):
+            raise ValueError(f'Choose a reading time from {MIN_BUDGET} to {MAX_BUDGET} minutes.')
+        set_budget(connection, int(raw))
+        current(connection)
+        return '/reading'
+    if values:
+        raise ValueError('Submit the form without extra fields.')
+    if action == 'refresh':
+        current(connection, rebuild=True)
+        return '/reading'
+    mark_opened(connection, item_id)
+    return f'/items/{item_id}' if action == 'open' else f'/reading#reading-item-{item_id}'
+
+
+def _esc(value):
+    return escape(str(value), quote=True)
+
+
+def _safe_url(url):
+    try:
+        parts = urlsplit(url or '')
+    except ValueError:
+        return None
+    return url if parts.scheme in ('http', 'https') and parts.netloc else None
+
+
+def _item_card(item):
+    info = item['explanation']
+    item_id = item['item_id']
+    opened = item['opened_at']
+    flag = ('<p class="reading-over"><strong>Longer than your budget.</strong> Nothing shorter was available; '
+            'read part of it now or save it for a longer session.</p>' if item['over_budget'] else '')
+    state = (f'<span class="reading-opened">Opened {_esc(opened[:10])}</span>' if opened else '')
+    relevance = ''.join(f'<li>{_esc(line)}</li>' for line in info['relevance'])
+    incomplete = f'<p class="rating-incomplete">{_esc(info["incomplete"])}</p>' if info['incomplete'] else ''
+    original = ''.join(f'<li>{_esc(line)}</li>' for line in info['original'])
+    url = _safe_url(info.get('url'))
+    original_link = (f'<a class="btn ghost sm" href="{_esc(url)}" rel="noopener noreferrer" target="_blank">'
+                     'Open original</a>' if url else '')
+    components = ''.join(f'<li>{_esc(c["label"])}: {c["value"]:+.2f}</li>' for c in item['components'])
+    publisher = f' · {_esc(info["publisher"])}' if info.get('publisher') else ''
+    actions = (
+        f'<form method="post" action="/reading/items/{item_id}/open"><button class="btn primary sm" type="submit">'
+        'Open</button></form>'
+        + (f'<form method="post" action="/reading/items/{item_id}/read"><button class="btn ghost sm" type="submit">'
+           'Mark read</button></form>' if not opened else '')
+        + original_link)
+    return (
+        f'<li class="reading-item{" reading-done" if opened else ""}" id="reading-item-{item_id}">'
+        f'<div class="reading-head"><span class="reading-rank">{item["rank"]}</span>'
+        f'<h2><a href="/items/{item_id}">{_esc(info["title"])}</a></h2>'
+        f'<span class="reading-minutes">{item["minutes"]} min{"*" if item["partial"] else ""}</span>{state}</div>'
+        f'<p class="meta">{_esc(COVERAGE_LABELS.get(info["coverage"], info["coverage"]))}{publisher}</p>{flag}'
+        f'<div class="reading-why"><section><h3>Time</h3><p>{_esc(info["time"])}</p></section>'
+        f'<section><h3>Why it is relevant</h3><ul>{relevance}</ul>{incomplete}</section>'
+        f'<section><h3>Opening the original</h3><ul>{original}</ul></section></div>'
+        f'<details class="reading-score"><summary>How it ranked: score {item["score"]:+.2f}</summary>'
+        f'<ul>{components}</ul></details>'
+        f'<div class="reading-actions">{actions}</div></li>')
+
+
+def render_page(connection, *, now=None, error=None, draft_budget=None):
+    selection = current(connection, now)
+    unread = [i for i in selection['items'] if not i['opened_at']]
+    alert = f'<p class="warning" role="alert">{_esc(error)}</p>' if error else ''
+    minutes_value = draft_budget if draft_budget is not None else selection['budget']
+    count = len(selection['items'])
+    if count:
+        headline = (f'{count} item{"s" if count != 1 else ""} · {selection["total"]} of {selection["budget"]} minutes'
+                    + (f' · {len(unread)} not opened yet' if len(unread) != count else ''))
+    else:
+        headline = 'Nothing to suggest right now'
+    notes = ''.join(f'<p class="reading-note">{_esc(note)}</p>' for note in selection['notes'])
+    items = ''.join(_item_card(item) for item in selection['items'])
+    listing = f'<ol class="reading-list">{items}</ol>' if items else ''
+    body = (
+        alert + '<div class="reading-wrap">'
+        '<section class="reading-card"><p class="eyebrow">PRIVATE · READ NOW</p><h1>Reading selection</h1>'
+        f'<p class="reading-headline"><strong>{_esc(headline)}</strong></p>'
+        f'<p class="meta">Chosen for {_esc(selection["period"])} from {selection["candidate_count"]} unread retained '
+        'item' + ('s' if selection['candidate_count'] != 1 else '') + '. It stays the same when you reload today; '
+        'tomorrow brings a fresh, equally short selection, never a backlog.</p>'
+        '<form class="reading-budget" method="post" action="/reading/budget">'
+        '<label for="reading-minutes">Time budget (minutes)</label>'
+        f'<input id="reading-minutes" name="minutes" type="number" inputmode="numeric" min="{MIN_BUDGET}" '
+        f'max="{MAX_BUDGET}" step="1" required value="{_esc(minutes_value)}">'
+        '<button class="btn sm" type="submit">Save budget</button></form>'
+        '<form method="post" action="/reading/refresh"><button class="btn ghost sm" type="submit">'
+        'Rebuild with current material</button></form>'
+        + notes + '</section>' + listing
+        + '<section class="reading-card"><h2>How selections work</h2><ul class="meta">'
+        f'<li>Reading time is the retained word count at {WORDS_PER_MINUTE} words per minute. Times marked * come from '
+        'partial coverage, so the original is probably longer.</li>'
+        '<li>Items fill your budget best rating first and never exceed it. Only when nothing fits is a single longer '
+        'item offered, marked as longer than your budget.</li>'
+        '<li>Relevance comes from item ratings and your active priorities, computed on this device. Nothing is sent '
+        'to a provider.</li>'
+        '<li><strong>Open</strong> or <strong>Mark read</strong> records the item as opened and it is not suggested '
+        'again. The external <em>Open original</em> link is not tracked.</li>'
+        '</ul><p class="meta"><a href="/priorities">Edit priorities</a></p></section></div>')
+    return 'Reading selection', body
+
+
+def render(connection, path):
+    """Render GET /reading; return None for unrelated routes."""
+    if urlsplit(path).path != '/reading':
+        return None
+    return render_page(connection)
+
+
+def render_error(connection, route, fields, error):
+    action, _ = route
+    draft = (fields.get('minutes') or [''])[0][:10] if action == 'budget' else None
+    return render_page(connection, error=error, draft_budget=draft)
+
+
+def home_card(connection):
+    """Small Home entry point to the selection; reads only what is already stored."""
+    info = summary(connection)
+    if info['ready'] and info['count']:
+        text = (f'{info["count"]} item{"s" if info["count"] != 1 else ""} · about {info["minutes"]} min '
+                'left in today\u2019s selection')
+    elif info['ready']:
+        text = 'Today\u2019s selection is done or empty.'
+    else:
+        text = f'Pick what to read in your {info["budget"]}-minute budget.'
+    return (f'<section class="reading-home"><a class="btn sm" href="/reading">Reading selection</a> '
+            f'<span class="meta">{_esc(text)}</span></section>')

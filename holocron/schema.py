@@ -181,7 +181,8 @@ CREATE TABLE IF NOT EXISTS runtime_settings (
     last_discovery_status TEXT,
     last_discovery_error TEXT,
     mcp_enabled INTEGER NOT NULL DEFAULT 0,
-    mcp_token_hash TEXT NOT NULL DEFAULT ''
+    mcp_token_hash TEXT NOT NULL DEFAULT '',
+    reading_budget_minutes INTEGER NOT NULL DEFAULT 15
 )
 """
 
@@ -413,6 +414,8 @@ def initialize_runtime(connection):
         connection.execute("ALTER TABLE runtime_settings ADD COLUMN mcp_enabled INTEGER NOT NULL DEFAULT 0")
     if "mcp_token_hash" not in columns:
         connection.execute("ALTER TABLE runtime_settings ADD COLUMN mcp_token_hash TEXT NOT NULL DEFAULT ''")
+    if "reading_budget_minutes" not in columns:
+        connection.execute("ALTER TABLE runtime_settings ADD COLUMN reading_budget_minutes INTEGER NOT NULL DEFAULT 15")
     connection.execute("INSERT OR IGNORE INTO runtime_settings (id) VALUES (1)")
     initialize_scheduling(connection)
 
@@ -502,10 +505,42 @@ CREATE TABLE IF NOT EXISTS rating_corrections (
 );
 """
 
+# Reading selections (#71): one unsuperseded selection per period (local day) at a time; items keep the
+# rank, estimate, ranking components and explanation shown to the owner, and when they were opened.
+READING_SCHEMA = """
+CREATE TABLE IF NOT EXISTS reading_selections (
+ id INTEGER PRIMARY KEY,
+ period TEXT NOT NULL,
+ budget_minutes INTEGER NOT NULL CHECK(budget_minutes BETWEEN 1 AND 1440),
+ total_minutes INTEGER NOT NULL CHECK(total_minutes >= 0),
+ candidate_count INTEGER NOT NULL CHECK(candidate_count >= 0),
+ notes_json TEXT NOT NULL DEFAULT '[]',
+ created_at TEXT NOT NULL,
+ superseded_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_reading_selections_state ON reading_selections(superseded_at, id);
+CREATE TABLE IF NOT EXISTS reading_selection_items (
+ selection_id INTEGER NOT NULL REFERENCES reading_selections(id),
+ item_id INTEGER NOT NULL REFERENCES source_items(id),
+ rank INTEGER NOT NULL CHECK(rank >= 1),
+ minutes INTEGER NOT NULL CHECK(minutes >= 1),
+ words INTEGER NOT NULL CHECK(words >= 0),
+ partial INTEGER NOT NULL CHECK(partial IN (0,1)),
+ over_budget INTEGER NOT NULL DEFAULT 0 CHECK(over_budget IN (0,1)),
+ score REAL NOT NULL,
+ components_json TEXT NOT NULL,
+ explanation_json TEXT NOT NULL,
+ opened_at TEXT,
+ PRIMARY KEY(selection_id, item_id),
+ UNIQUE(selection_id, rank)
+);
+CREATE INDEX IF NOT EXISTS idx_reading_selection_items_item ON reading_selection_items(item_id, opened_at);
+"""
+
 
 def initialize_connection(connection):
     connection.execute("PRAGMA journal_mode = WAL")
-    connection.executescript(CORE_SCHEMA + REVIEW_SCHEMA + DISCOVERY_SCHEMA + HN_SCHEMA + KEV_SCHEMA + PRIORITIES_SCHEMA + RATINGS_SCHEMA)
+    connection.executescript(CORE_SCHEMA + REVIEW_SCHEMA + DISCOVERY_SCHEMA + HN_SCHEMA + KEV_SCHEMA + PRIORITIES_SCHEMA + RATINGS_SCHEMA + READING_SCHEMA)
     initialize_runtime(connection)
     initialize_activity(connection)
     initialize_social(connection)
