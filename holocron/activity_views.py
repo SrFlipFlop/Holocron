@@ -346,7 +346,8 @@ def render(connection, path, *, now=None):
         "j.retry_at, j.last_error, j.priority, j.lease_until, j.claim_token, i.status, "
         "COALESCE((SELECT title FROM source_versions WHERE item_id = j.item_id ORDER BY id DESC LIMIT 1), "
         "(SELECT title FROM discoveries WHERE item_id = j.item_id ORDER BY id LIMIT 1), i.original_url), "
-        f"EXISTS(SELECT 1 FROM source_associations WHERE origin_item_id=i.id AND relation IN {source_links.RELATIONS_SQL}) "
+        f"EXISTS(SELECT 1 FROM source_associations WHERE origin_item_id=i.id AND relation IN {source_links.RELATIONS_SQL}), "
+        "j.consultation_id "
         "FROM jobs j LEFT JOIN source_items i ON i.id = j.item_id ORDER BY j.priority DESC, "
         f"EXISTS(SELECT 1 FROM captures c WHERE c.item_id = j.item_id AND c.provenance IN {scheduling.MANUAL_PROVENANCES_SQL}) DESC, j.id LIMIT ? OFFSET ?",
         (PAGE_SIZE + 1, (current_page - 1) * PAGE_SIZE),
@@ -611,7 +612,7 @@ def render(connection, path, *, now=None):
                 where=f"a.id IN (SELECT MAX(id) FROM processing_attempts WHERE job_id IN ({placeholders}) GROUP BY job_id)", values=ids):
             attempts_by_job[attempt['job_id']] = [attempt]
 
-    for jid, iid, url, status, created, attempts_count, retry, error, priority, lease, _, item_status, title, linked in jobs_rows:
+    for jid, iid, url, status, created, attempts_count, retry, error, priority, lease, _, item_status, title, linked, cid in jobs_rows:
         resolved = status == "resolved" or linked
         decision = scheduling.eligibility(
             connection,
@@ -634,8 +635,15 @@ def render(connection, path, *, now=None):
         if job_attempts:
             latest = job_attempts[0]
             latest_link = f' · <a href="/processing/attempts/{latest["id"]}">Latest attempt #{latest["id"]}</a>'
-        href = f"/items/{iid}" if iid is not None else "/topics?" + urlencode(dict(name=url))
-        label = (url or title) if iid is not None else f"Topic compilation · {url}"
+        if iid is not None:
+            href = f"/items/{iid}"
+            label = url or title
+        elif cid is not None:
+            href = f"/consult/{cid}"
+            label = f"Consultation · #{cid}"
+        else:
+            href = "/topics?" + urlencode(dict(name=url))
+            label = f"Topic compilation · {url}"
         body += (
             f'<article class="pu-job"><h3><a href="{_esc(href)}">{_esc(label)}</a></h3>'
             f'<p>State: {_esc(status)} · Queued since: {_esc(created)} (age {_esc(age)}){latest_link}</p>'

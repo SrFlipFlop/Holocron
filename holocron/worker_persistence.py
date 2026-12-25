@@ -1,5 +1,6 @@
 """Fenced worker state transitions inside explicit caller-owned transactions."""
 
+import json
 from dataclasses import dataclass
 
 from . import activity_usage as activity, compilation
@@ -16,6 +17,7 @@ class Attempt:
     provider: str | None
     model: str
     billing_mode: str
+    consultation_id: int | None = None
 
 
 def owns_lease(connection, attempt, now):
@@ -44,6 +46,52 @@ def commit_draft(database, attempt, claimed, claims, observation, clock):
             connection, attempt.attempt_id, status=status, ended_at=clock(), observation=observation,
             outcome="Generated unpublished topic draft." if committed else "Stale or duplicate draft discarded.")
         return status
+
+
+def commit_consultation(database, attempt, validated, observation, clock):
+    """Commit a validated consultation answer only while this attempt owns its lease."""
+    with connect(database) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        if not owns_lease(connection, attempt, clock()):
+            activity.finish_attempt(
+                connection, attempt.attempt_id, status="superseded", ended_at=clock(),
+                task_type="consultation", observation=observation,
+                outcome="Worker lease expired before commit; stale consultation discarded.",
+            )
+            return "superseded"
+        now_iso = clock().isoformat()
+        connection.execute(
+            "UPDATE consultations SET status=?, answer=?, uncertainty=?, citations_json=?, "
+            "disagreement=?, weak_evidence=?, model=?, answered_at=? WHERE id=?",
+            (
+                validated["status"],
+                validated["answer"],
+                validated["uncertainty"],
+                json.dumps(validated["citations"], ensure_ascii=False),
+                int(validated["disagreement"]),
+                int(validated["weak_evidence"]),
+                attempt.model,
+                now_iso,
+                attempt.consultation_id,
+            ),
+        )
+        connection.execute(
+            "UPDATE jobs SET status='proposed', lease_until=NULL, claim_token=NULL, last_error=NULL, retry_at=NULL "
+            "WHERE id=?",
+            (attempt.job_id,),
+        )
+        connection.execute("DELETE FROM automatic_failures WHERE job_id=?", (attempt.job_id,))
+        activity.finish_attempt(
+            connection, attempt.attempt_id, status="proposed", ended_at=clock(),
+            task_type="consultation", provider=attempt.provider, model=attempt.model,
+            billing_mode=attempt.billing_mode, observation=observation,
+            outcome=(
+                "Consultation answered with verifiable citations."
+                if validated["status"] == "answered"
+                else "Consultation abstained due to insufficient evidence."
+            ),
+        )
+    return "proposed"
 
 
 def commit_analysis(database, attempt, *, version_id, result, passage_count,
@@ -101,7 +149,13 @@ def record_failure(database, attempt, decision, *, error, stage, version_id,
     source_retry_at = decision.source_retry_at
     provider_error, pause_reason = decision.provider_error, decision.pause_reason
     observed_backoff, err_code = decision.observed_backoff, decision.error_code
-    final_task = "topic_compilation" if item_id is None else decision.task_type
+    is_consultation = attempt.consultation_id is not None
+    is_topic = item_id is None and not is_consultation
+    final_task = (
+        "consultation" if is_consultation
+        else "topic_compilation" if is_topic
+        else decision.task_type
+    )
     final_provider = decision.provider
     final_model, final_billing, final_obs = decision.model, decision.billing_mode, decision.observation
     with connect(database) as connection:
@@ -118,7 +172,7 @@ def record_failure(database, attempt, decision, *, error, stage, version_id,
             )
             return "superseded"
         provider_reset = observed_backoff or retry_at
-        if item_id is None:
+        if is_topic:
             topic, inputs = connection.execute("SELECT topic, inputs FROM jobs WHERE id=?", (job_id,)).fetchone()
             if compilation.inputs(connection, topic) != inputs:
                 state, retry_at = "superseded", None
@@ -205,16 +259,23 @@ def admit_inference(database, attempt, *, version_id, payload, app_managed, cloc
     admission_id = None
     with connect(database) as connection:
         connection.execute("BEGIN IMMEDIATE")
+        is_consultation = attempt.consultation_id is not None
+        is_topic = item_id is None and not is_consultation
         if not owns_lease(connection, attempt, clock()):
+            task_type = (
+                "consultation" if is_consultation
+                else "topic_compilation" if is_topic
+                else "source_acquisition"
+            )
             activity.finish_attempt(
                 connection, attempt_id, status="superseded",
                 outcome="Worker lease expired before inference; work discarded.",
-                ended_at=clock(), task_type="source_acquisition" if item_id is not None else "topic_compilation",
+                ended_at=clock(), task_type=task_type,
                 stage="prepare", source_version_id=version_id, provider=None, model=None, billing_mode="local_no_inference",
                 observation={"usage_origin": "not_applicable", "usage_note": "Superseded before inference."},
             )
             return "superseded", None
-        if item_id is None and compilation.inputs(connection, payload["topic"]) != inputs:
+        if is_topic and compilation.inputs(connection, payload["topic"]) != inputs:
             connection.execute("UPDATE jobs SET status='superseded', claim_token=NULL, lease_until=NULL "
                                "WHERE id=?", (job_id,))
             connection.execute("DELETE FROM process_now WHERE job_id=?", (job_id,))

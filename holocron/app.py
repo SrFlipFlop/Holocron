@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import compilation, draft_review, acquisition_policy, processing_actions, topics, review, discovery, kev, source_links, activity, workspace, reader_ui, runtime, recovery_http, recovery_ui
+from . import compilation, consultation, draft_review, acquisition_policy, processing_actions, topics, review, discovery, kev, source_links, activity, workspace, reader_ui, runtime, recovery_http, recovery_ui
 from .workspace import page
 from .supervisor import Supervisor
 from .db import connect, initialize
@@ -299,6 +299,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
             shell = workspace.shell_context(connection, self.path, credentials=self.server.credentials)
             rendered = (
                 workspace.render(connection, self.path, credentials=self.server.credentials, shell=shell)
+                or consultation.render(connection, self.path)
                 or reader_ui.render(connection, self.path)
             )
         if rendered is not None:
@@ -313,7 +314,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
             route = urlsplit(self.path).path
             active = ('/' if route == '/' else
                       '/review' if route.startswith(('/proposals/', '/review')) else
-                      '/library' if route.startswith(('/pages/', '/library', '/search')) else
+                      '/library' if route.startswith(('/pages/', '/library', '/search', '/consult')) else
                       '/inbox' if route.startswith(('/inbox', '/items/', '/analyses/')) else
                       '/sources' if route.startswith('/sources/') else
                       '/topics' if route.startswith('/topics') else '')
@@ -349,7 +350,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
         select_source_post = re.fullmatch(r"/items/(\d+)/select-source", self.path)
         capture_text_post = self.path == "/capture/text"
         if (
-            self.path not in ("/capture", "/topics/change", "/topics/compile", "/topics/review")
+            self.path not in ("/capture", "/consult", "/topics/change", "/topics/compile", "/topics/review")
             and not review_post
             and not refresh_post
             and not control
@@ -437,6 +438,14 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 or not hmac.compare_digest(csrf_values[0].encode("utf-8"), expected_csrf.encode("utf-8"))
             ):
                 self.respond(403, page("Forbidden", "<p>Cross-site or missing CSRF token rejected.</p>"))
+                return
+            if self.path == "/consult":
+                if set(fields) != {"question"} or len(fields["question"]) != 1:
+                    raise ValueError("Enter one question of 1–500 characters.")
+                with connect(self.server.database) as connection:
+                    connection.execute("BEGIN IMMEDIATE")
+                    location = consultation.ask(connection, fields["question"][0])
+                self.respond(303, "", {"Location": location})
                 return
             if self.path in ("/topics/change", "/topics/compile", "/topics/review"):
                 if any(len(values) != 1 for values in fields.values()):
@@ -699,6 +708,16 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     json.dumps({"error": str(error)}),
                     content_type="application/json; charset=utf-8",
                     csp="default-src 'none'",
+                )
+                return
+            if self.path == "/consult":
+                with connect(self.server.database) as connection:
+                    shell = workspace.shell_context(connection, self.path, credentials=self.server.credentials)
+                    title, consult_body = consultation.render(connection, "/consult")
+                self.respond(
+                    400,
+                    page(title, f'<p class="warning" role="alert">{html.escape(str(error))}</p>' + consult_body,
+                         active="/library", shell=shell),
                 )
                 return
             if self.path in ("/topics/change", "/topics/compile", "/topics/review"):
