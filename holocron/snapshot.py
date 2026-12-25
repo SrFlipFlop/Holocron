@@ -22,6 +22,7 @@ def snapshot(source, destination):
                     raise ValueError("Database integrity check failed")
                 if writer.execute("PRAGMA foreign_key_check").fetchone():
                     raise ValueError("Broken database references")
+            copy.chmod(0o600)
             (destination / copy.name).hardlink_to(copy)
 
 
