@@ -97,6 +97,12 @@ Each source item page shows a **Ratings** panel (also at `/items/<id>/ratings`) 
 
 Choose **Your rating** on any dimension to correct it, with an optional private note. The panel shows whether your correction or the generated value is in effect. Recalculation updates generated values but never your corrections; **Clear correction** returns to the generated value.
 
+### Choose what to read now
+
+Open **Read now** from the sidebar, or **Reading selection** on Home (also on mobile), to get a short selection at `/reading`. It fills your time budget (15 minutes by default; change it from 5 to 240 minutes on the same screen, kept across restarts) with unread retained items, best rated first, and never exceeds it. Only when nothing fits is a single longer item offered, marked **Longer than your budget**. Each item explains its estimated reading time (retained words at 230 words per minute; times marked * come from partial coverage, so the original is probably longer), why it is relevant (its rating average, the strong dimensions and matching priorities, and any missing dimensions), and what opening the original adds (the rest of a truncated or excerpted text, figures, code, or little when the retained text is complete). **How it ranked** lists the score components.
+
+The selection is computed on this device and stays the same when you reload during the day, even if new material arrives; **Rebuild with current material** picks up changes. Each day in your scheduling timezone brings a fresh, equally short selection: skipped days never pile up, and items suggested earlier but not opened rank a little lower. **Open** (in the Holocron reader) or **Mark read** records an item as opened, and it is never suggested again. The external **Open original** link is not tracked. If there is not enough unread material, the selection says so instead of padding.
+
 ## Discover an approved publisher feed
 
 Open **Sources**. Register an actual publisher RSS 2.0 or Atom feed URL, its terms URL, a polling interval (15 minutes to seven days), and optional comma-separated relevance keywords. Check the approval box after reviewing the publisher's terms and polling rules. The source retains its owner, public/no-auth access method, validators, last success, cursor and next eligible poll. Only metadata is retained during discovery; feed content is never sent to inference automatically.

@@ -251,10 +251,6 @@ def explain(candidate, rating):
 
 # ---- Persisted selections ------------------------------------------------------------------------
 
-def _active_priorities(connection):
-    return len(priorities.active(connection))
-
-
 def build(connection, now=None):
     """Compute (not store) a selection for the current period and budget."""
     now = now or _now()
@@ -282,7 +278,7 @@ def build(connection, now=None):
         if len(picked) == len(ranked) and total < minutes_budget:
             notes.append(f'Only {total} minute{"s" if total != 1 else ""} of unread material is available, so this '
                          f'selection is shorter than your {minutes_budget}-minute budget rather than padded.')
-    if pool and not _active_priorities(connection):
+    if pool and not priorities.active(connection):
         notes.append('No active priorities yet, so relevance relies on quality, novelty and usefulness. '
                      'Add priorities to steer selections.')
     items = []
@@ -391,6 +387,12 @@ def current(connection, now=None, *, rebuild=False):
         return selection
 
 
+def supersede(connection, now=None):
+    """Retire the current selection so the next view builds a fresh one from current material."""
+    connection.execute('UPDATE reading_selections SET superseded_at=? WHERE superseded_at IS NULL',
+                       (_stamp(now or _now()),))
+
+
 def mark_opened(connection, item_id, now=None):
     """Record that the owner opened an item from the current selection (first time only)."""
     selection = stored_current(connection)
@@ -436,13 +438,12 @@ def handle_post(connection, route, fields):
         raw = values.get('minutes', '').strip()
         if set(values) != {'minutes'} or not re.fullmatch(r'\d{1,3}', raw):
             raise ValueError(f'Choose a reading time from {MIN_BUDGET} to {MAX_BUDGET} minutes.')
-        set_budget(connection, int(raw))
-        current(connection)
+        set_budget(connection, int(raw))   # the next view rebuilds because the budget changed
         return '/reading'
     if values:
         raise ValueError('Submit the form without extra fields.')
     if action == 'refresh':
-        current(connection, rebuild=True)
+        supersede(connection)              # keep the write lock short; the next view rebuilds
         return '/reading'
     mark_opened(connection, item_id)
     return f'/items/{item_id}' if action == 'open' else f'/reading#reading-item-{item_id}'
