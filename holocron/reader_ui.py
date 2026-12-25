@@ -597,8 +597,8 @@ def reader_payload(connection, item_id):
             })
 
         proposal = connection.execute(
-            'SELECT p.id,COALESCE((SELECT topic FROM review_decisions WHERE proposal_id=p.id ORDER BY id DESC LIMIT 1),p.topic) '
-            'FROM proposals p WHERE p.analysis_id=? ORDER BY p.id DESC LIMIT 1',
+            'SELECT p.id,p.topic '
+            'FROM grouped_proposals p WHERE p.analysis_id=? ORDER BY p.id DESC LIMIT 1',
             (aid,),
         ).fetchone()
         if proposal:
@@ -607,7 +607,7 @@ def reader_payload(connection, item_id):
 
     if not topic and version_id is not None:
         kp_row = connection.execute(
-            'SELECT kp.topic FROM knowledge_pages kp '
+            'SELECT kp.topic FROM grouped_pages kp '
             'JOIN page_versions pv ON pv.id=(SELECT id FROM page_versions WHERE page_id=kp.id ORDER BY id DESC LIMIT 1) '
             "JOIN json_each(pv.citations) c WHERE json_extract(c.value,'$.version')=? "
             'ORDER BY pv.id DESC LIMIT 1',

@@ -63,21 +63,6 @@ _STATUS_SQL = {
     'ready': _READY_SQL,
     'working': _WORKING_SQL,
 }
-_EFFECTIVE_TOPIC_SQL = (
-    "COALESCE((SELECT topic FROM review_decisions WHERE proposal_id = p.id ORDER BY id DESC LIMIT 1), p.topic)"
-)
-_TOPIC_ITEMS_SQL = (
-    f"SELECT {_EFFECTIVE_TOPIC_SQL} AS topic, v.item_id "
-    "FROM proposals p JOIN analyses a ON a.id = p.analysis_id "
-    "JOIN source_versions v ON v.id = a.version_id "
-    "UNION "
-    "SELECT kp.topic AS topic, sv.item_id "
-    "FROM knowledge_pages kp "
-    "JOIN page_versions pv ON pv.id = (SELECT id FROM page_versions WHERE page_id = kp.id ORDER BY id DESC LIMIT 1) "
-    "JOIN json_each(pv.citations) c "
-    "JOIN source_versions sv ON sv.id = json_extract(c.value, '$.version')"
-)
-
 
 def _usage_rollup(connection, now_iso):
     """Combine provider aggregate buckets while keeping measured, estimated, and unavailable separate."""
@@ -150,8 +135,7 @@ def shell_summary(connection, *, now=None):
     ).fetchone()
     sources_count = connection.execute("SELECT COUNT(*) FROM discovery_sources").fetchone()[0]
     topic_rows = connection.execute(
-        f"WITH topic_items(topic, item_id) AS ({_TOPIC_ITEMS_SQL}) "
-        "SELECT topic, COUNT(DISTINCT item_id) FROM topic_items "
+        "SELECT topic, COUNT(DISTINCT item_id) FROM topic_memberships "
         "WHERE TRIM(topic) <> '' "
         "GROUP BY topic ORDER BY LOWER(topic), topic LIMIT 20"
     ).fetchall()
@@ -207,7 +191,7 @@ def matching_source_ids(connection, query, *, limit=None, offset=0):
         'FROM source_versions v LEFT JOIN analyses a ON a.version_id=v.id WHERE v.item_id=i.id)',
         '(SELECT group_concat(t.text,char(10)) FROM takeaways t JOIN analyses a ON a.id=t.analysis_id JOIN source_versions v ON v.id=a.version_id WHERE v.item_id=i.id)',
         '(SELECT group_concat(c.text,char(10)) FROM claims c JOIN analyses a ON a.id=c.analysis_id JOIN source_versions v ON v.id=a.version_id WHERE v.item_id=i.id)',
-        '(SELECT group_concat(COALESCE((SELECT topic FROM review_decisions WHERE proposal_id=p.id ORDER BY id DESC LIMIT 1),p.topic),char(10)) FROM proposals p JOIN analyses a ON a.id=p.analysis_id JOIN source_versions v ON v.id=a.version_id WHERE v.item_id=i.id)',
+        '(SELECT group_concat(topic,char(10)) FROM grouped_proposals WHERE item_id=i.id)',
         '(SELECT group_concat(note,char(10)) FROM captures WHERE item_id=i.id OR item_id IN (SELECT origin FROM ancestors WHERE target=i.id))',
         '(SELECT group_concat(commentary,char(10)) FROM social_post_contexts WHERE item_id IN (SELECT origin FROM ancestors WHERE target=i.id))',
     ]
@@ -359,7 +343,7 @@ def source_items(
         clauses.append(_STATUS_SQL[status_filter])
     if topic_filter:
         clauses.append(
-            f'EXISTS(SELECT 1 FROM ({_TOPIC_ITEMS_SQL}) ti WHERE ti.item_id = i.id AND ti.topic = ?)'
+            'EXISTS(SELECT 1 FROM topic_memberships ti WHERE ti.item_id = i.id AND ti.topic = ?)'
         )
         params.append(topic_filter)
     where = (' WHERE ' + ' AND '.join(clauses)) if clauses else ''
@@ -474,15 +458,11 @@ def source_items(
             }
             if analysis_id is not None:
                 analysis_ids.append(analysis_id)
-        # Batch 2: latest effective topic per item (review_decisions override proposals.topic),
+        # Batch 2: latest effective topic per item (owner grouping takes precedence),
         # falling back to published knowledge_pages.topic for cited items without a proposal topic.
         for t_item_id, t_name in connection.execute(
-            f'SELECT v.item_id, {_EFFECTIVE_TOPIC_SQL} AS topic '
-            'FROM proposals p '
-            'JOIN analyses a ON a.id = p.analysis_id '
-            'JOIN source_versions v ON v.id = a.version_id '
-            f'WHERE v.item_id IN ({id_placeholders}) '
-            'ORDER BY p.id DESC',
+            f'SELECT item_id, topic FROM grouped_proposals WHERE item_id IN ({id_placeholders}) '
+            'ORDER BY id DESC',
             id_tuple,
         ):
             cleaned = (t_name or '').strip()
@@ -493,7 +473,7 @@ def source_items(
             mt_placeholders = ','.join('?' for _ in missing_topic_ids)
             for t_item_id, t_name in connection.execute(
                 'SELECT sv.item_id, kp.topic '
-                'FROM knowledge_pages kp '
+                'FROM grouped_pages kp '
                 'JOIN page_versions pv ON pv.id = (SELECT id FROM page_versions WHERE page_id = kp.id ORDER BY id DESC LIMIT 1) '
                 'JOIN json_each(pv.citations) c '
                 "JOIN source_versions sv ON sv.id = json_extract(c.value, '$.version') "
@@ -570,12 +550,12 @@ def matching_page_ids(connection, query, *, limit, offset):
     """Search current pages with historical contribution titles and personal notes."""
     connection.create_function('casefold', 1, lambda value: (value or '').casefold(), deterministic=True)
     terms = [
-        'p.topic', 'pv.body',
+        'p.topic', 'p.title', 'pv.body',
         '(SELECT group_concat(v.title,char(10)) FROM page_sources ps JOIN source_versions v ON v.id=ps.version_id WHERE ps.page_id=p.id)',
         '(SELECT group_concat(c.note,char(10)) FROM page_sources ps JOIN source_versions v ON v.id=ps.version_id JOIN captures c ON c.item_id=v.item_id WHERE ps.page_id=p.id)',
     ]
     return [row[0] for row in connection.execute(
-        'WITH current_pages AS (SELECT p.id,p.topic,pv.body,pv.citations FROM knowledge_pages p '
+        'WITH current_pages AS (SELECT p.id,p.topic,p.title,pv.body,pv.citations FROM grouped_pages p '
         'JOIN page_versions pv ON pv.id=(SELECT id FROM page_versions WHERE page_id=p.id ORDER BY id DESC LIMIT 1)), '
         'page_sources(page_id,version_id) AS ('
         'SELECT pv.page_id,a.version_id FROM page_versions pv JOIN proposals p ON p.id=pv.proposal_id JOIN analyses a ON a.id=p.analysis_id '

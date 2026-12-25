@@ -1778,3 +1778,7 @@ body.resizing-sheet .sheet-resizer::after {
   .sheet-resizer, .reader-resize-hint { display: none; }
   .reader-original-link { margin-left: 0; }
 }
+
+.topic-controls form { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin-top: 16px; }
+.topic-controls label { display: grid; gap: 6px; flex: 1 1 220px; min-width: 0; }
+.topic-controls :is(input, select) { width: 100%; min-width: 0; }

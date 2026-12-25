@@ -232,6 +232,30 @@ CREATE TABLE IF NOT EXISTS review_decisions (
  decision TEXT NOT NULL, topic TEXT NOT NULL, body TEXT NOT NULL,
  findings TEXT NOT NULL, citations TEXT NOT NULL, created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS topic_choices (
+ item_id INTEGER PRIMARY KEY REFERENCES source_items(id), topic TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS topic_aliases (
+ original TEXT PRIMARY KEY, topic TEXT NOT NULL
+);
+CREATE VIEW IF NOT EXISTS grouped_pages AS
+ SELECT p.id, p.topic AS title, COALESCE(alias.topic,p.topic) AS topic
+ FROM knowledge_pages p LEFT JOIN topic_aliases alias ON alias.original=p.topic;
+CREATE VIEW IF NOT EXISTS grouped_proposals AS
+ SELECT p.id, p.analysis_id, p.status, COALESCE(d.citations,p.claims) AS citations, v.item_id, v.title,
+        COALESCE(t.topic, alias.topic, d.topic, p.topic) AS topic
+ FROM proposals p JOIN analyses a ON a.id=p.analysis_id JOIN source_versions v ON v.id=a.version_id
+ LEFT JOIN review_decisions d ON d.id=(SELECT id FROM review_decisions WHERE proposal_id=p.id ORDER BY id DESC LIMIT 1)
+ LEFT JOIN topic_aliases alias ON alias.original=COALESCE(d.topic,p.topic)
+ LEFT JOIN topic_choices t ON t.item_id=v.item_id;
+CREATE VIEW IF NOT EXISTS topic_memberships AS
+ SELECT topic, item_id FROM grouped_proposals
+ UNION
+ SELECT COALESCE(t.topic,kp.topic), sv.item_id FROM grouped_pages kp
+ JOIN page_versions pv ON pv.id=(SELECT id FROM page_versions WHERE page_id=kp.id ORDER BY id DESC LIMIT 1)
+ JOIN json_each(pv.citations) c
+ JOIN source_versions sv ON sv.id=json_extract(c.value, '$.version')
+ LEFT JOIN topic_choices t ON t.item_id=sv.item_id;
 CREATE INDEX IF NOT EXISTS idx_page_versions_page_id ON page_versions(page_id, id);
 CREATE INDEX IF NOT EXISTS idx_review_decisions_proposal_id ON review_decisions(proposal_id, id);
 """
