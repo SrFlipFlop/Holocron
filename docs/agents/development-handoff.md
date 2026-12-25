@@ -1,5 +1,7 @@
 # Development handoff
 
+> **Historical handoff.** The status, next steps and permissions below describe that checkpoint only. See the [issue tracker](issue-tracker.md) for current work and [setup guide](../../README.md#run-holocron) for current defaults.
+
 ## Latest checkpoint — issue #26 completed, 2026-12-15
 
 Issue [#26](https://github.com/SrFlipFlop/Holocron/issues/26) is implemented and

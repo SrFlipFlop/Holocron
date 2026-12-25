@@ -1,5 +1,7 @@
 # Issue #21 deterministic readiness
 
+> **Historical handoff.** The status, next steps and permissions below describe that checkpoint only. See the [issue tracker](issue-tracker.md) for current work and [setup guide](../../README.md#run-holocron) for current defaults.
+
 Latest checkpoint: the owner requested advancing PR #22 for their review and merge after the six-source trial and three-depth comparison. Fuller remains the default; samples support the owner’s final preference/quality review. Lifetime live usage is6/10, all trial workers stopped. See [depth comparison evidence](../verification/spec15-reading-depth-2026-12-14.md). Earlier draft-hold/preparation chronology below is historical.
 
 Status: ingestion, scheduling and social deterministic browser preparation passed, 2026-12-14. This is bounded deterministic evidence for [#21](https://github.com/SrFlipFlop/Holocron/issues/21), not completion of its human acceptance gate. Initial base integration: `0b00b9a`; scheduling preparation merged approved integration `8fce218` through issue-branch merge `3927166`. The owner database and serving checkout are outside this work.

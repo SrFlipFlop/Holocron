@@ -1,5 +1,7 @@
 # Issue #18 Verification & Handoff — Safe Social Post Resolution
 
+> **Historical handoff.** The status, next steps and permissions below describe that checkpoint only. See the [issue tracker](../agents/issue-tracker.md) for current work and [setup guide](../../README.md#run-holocron) for current defaults.
+
 Date: 2026-12-13
 Branch: `issue-18-social-resolution`
 Worktree: `/tmp/holocron-spec15-issue18`
