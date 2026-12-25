@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import compilation, consultation, priorities, draft_review, learning, acquisition_policy, mcp, processing_actions, topics, review, discovery, kev, source_links, activity, workspace, reader_ui, runtime, recovery_http, recovery_ui
+from . import compilation, consultation, exercises, priorities, draft_review, learning, acquisition_policy, mcp, processing_actions, topics, review, discovery, kev, source_links, activity, workspace, reader_ui, runtime, recovery_http, recovery_ui
 from .workspace import page
 from .supervisor import Supervisor
 from .db import connect, initialize
@@ -324,6 +324,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 workspace.render(connection, self.path, credentials=self.server.credentials, shell=shell)
                 or consultation.render(connection, self.path)
                 or learning.render(connection, self.path)
+                or exercises.render(connection, self.path)
                 or priorities.render(connection, self.path)
                 or reader_ui.render(connection, self.path)
             )
@@ -378,6 +379,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
         select_source_post = re.fullmatch(r"/items/(\d+)/select-source", self.path)
         capture_text_post = self.path == "/capture/text"
         priority_route = priorities.match_post(self.path)
+        exercise_route = exercises.match_post(self.path)
         if (
             self.path not in ("/capture", "/consult", "/learn/progress", "/topics/change", "/topics/compile", "/topics/review")
             and not review_post
@@ -399,6 +401,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
             and not select_source_post
             and not capture_text_post
             and priority_route is None
+            and exercise_route is None
         ):
             self.respond(404, page("Not found", "<p>Page not found.</p>"))
             return
@@ -485,6 +488,12 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 with connect(self.server.database) as connection:
                     connection.execute("BEGIN IMMEDIATE")
                     location = learning.submit(connection, {k: v[0] for k, v in fields.items()})
+                self.respond(303, "", {"Location": location})
+                return
+            if exercise_route is not None:
+                with connect(self.server.database) as connection:
+                    connection.execute("BEGIN IMMEDIATE")
+                    location = exercises.handle_post(connection, exercise_route, fields)
                 self.respond(303, "", {"Location": location})
                 return
             if priority_route is not None:
@@ -794,6 +803,13 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     shell = workspace.shell_context(connection, self.path, credentials=self.server.credentials)
                 self.respond(400, page("Learning progress", f'<p class="warning" role="alert">{html.escape(str(error))}</p>'
                                        '<a href="/learn">Back to learning</a>', active="/library", shell=shell))
+                return
+            if exercise_route is not None:
+                back = f"/learn/exercises/{exercise_route[0]}" if exercise_route[0] else "/learn"
+                with connect(self.server.database) as connection:
+                    shell = workspace.shell_context(connection, self.path, credentials=self.server.credentials)
+                self.respond(400, page("Practical exercise", f'<p class="warning" role="alert">{html.escape(str(error))}</p>'
+                                       f'<a href="{back}">Back</a>', active="/library", shell=shell))
                 return
             if priority_route is not None:
                 with connect(self.server.database) as connection:

@@ -32,10 +32,12 @@ CREATE TABLE IF NOT EXISTS jobs (
     task_type TEXT NOT NULL DEFAULT 'source_analysis',
     topic TEXT, inputs TEXT,
     consultation_id INTEGER UNIQUE REFERENCES consultations(id),
+    exercise_id INTEGER UNIQUE REFERENCES exercises(id),
     UNIQUE(topic, inputs),
-    CHECK ((task_type='source_analysis' AND item_id IS NOT NULL AND topic IS NULL AND consultation_id IS NULL)
-        OR (task_type='topic_compilation' AND item_id IS NULL AND topic IS NOT NULL AND inputs IS NOT NULL AND consultation_id IS NULL)
-        OR (task_type='consultation' AND item_id IS NULL AND topic IS NULL AND inputs IS NULL AND consultation_id IS NOT NULL))
+    CHECK ((task_type='source_analysis' AND item_id IS NOT NULL AND topic IS NULL AND consultation_id IS NULL AND exercise_id IS NULL)
+        OR (task_type='topic_compilation' AND item_id IS NULL AND topic IS NOT NULL AND inputs IS NOT NULL AND consultation_id IS NULL AND exercise_id IS NULL)
+        OR (task_type='consultation' AND item_id IS NULL AND topic IS NULL AND inputs IS NULL AND consultation_id IS NOT NULL AND exercise_id IS NULL)
+        OR (task_type='exercise' AND item_id IS NULL AND topic IS NULL AND inputs IS NULL AND consultation_id IS NULL AND exercise_id IS NOT NULL))
 );
 """
 
@@ -504,6 +506,38 @@ CREATE TABLE IF NOT EXISTS hn_stories (
 );
 '''
 
+EXERCISES_SCHEMA = """
+-- Suggested practical exercises for a learning subject and an owner goal (#76).
+-- The goal and evidence are snapshotted when requested; result_json holds the
+-- validated suggestion. Reflections are private and never leave this database.
+CREATE TABLE IF NOT EXISTS exercises (
+ id INTEGER PRIMARY KEY,
+ subject_kind TEXT NOT NULL,
+ item_id INTEGER REFERENCES source_items(id),
+ topic TEXT,
+ goal_id INTEGER NOT NULL REFERENCES priorities(id),
+ goal_title TEXT NOT NULL,
+ goal_description TEXT NOT NULL DEFAULT '',
+ evidence_json TEXT NOT NULL DEFAULT '[]',
+ status TEXT NOT NULL DEFAULT 'waiting' CHECK(status IN ('waiting','suggested','insufficient')),
+ result_json TEXT,
+ explanation TEXT,
+ model TEXT,
+ created_at TEXT NOT NULL,
+ answered_at TEXT,
+ completed_at TEXT,
+ CHECK ((subject_kind='source' AND item_id IS NOT NULL AND topic IS NULL)
+     OR (subject_kind='topic' AND item_id IS NULL AND topic IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_exercises_item ON exercises(item_id, id);
+CREATE INDEX IF NOT EXISTS idx_exercises_topic ON exercises(topic, id);
+CREATE TABLE IF NOT EXISTS exercise_reflections (
+ exercise_id INTEGER PRIMARY KEY REFERENCES exercises(id),
+ body TEXT NOT NULL CHECK(length(body) BETWEEN 1 AND 4000),
+ updated_at TEXT NOT NULL
+);
+"""
+
 PRIORITIES_SCHEMA = """
 CREATE TABLE IF NOT EXISTS priorities (
  id INTEGER PRIMARY KEY,
@@ -520,7 +554,7 @@ CREATE INDEX IF NOT EXISTS idx_priorities_state ON priorities(archived_at, kind,
 
 def initialize_connection(connection):
     connection.execute("PRAGMA journal_mode = WAL")
-    connection.executescript(CORE_SCHEMA + REVIEW_SCHEMA + DISCOVERY_SCHEMA + HN_SCHEMA + KEV_SCHEMA + LEARNING_SCHEMA + PRIORITIES_SCHEMA)
+    connection.executescript(CORE_SCHEMA + REVIEW_SCHEMA + DISCOVERY_SCHEMA + HN_SCHEMA + KEV_SCHEMA + LEARNING_SCHEMA + PRIORITIES_SCHEMA + EXERCISES_SCHEMA)
     initialize_runtime(connection)
     initialize_activity(connection)
     initialize_social(connection)
@@ -564,8 +598,8 @@ def initialize_connection(connection):
             if name not in draft_columns:
                 connection.execute(f"ALTER TABLE recovery_drafts ADD COLUMN {name} {declaration}")
         columns = [row[1] for row in connection.execute("PRAGMA table_info(jobs)")]
-        if "task_type" not in columns or "consultation_id" not in columns:
-            # Rebuild to allow topic subjects and consultations. Keep primary keys referenced by history.
+        if "task_type" not in columns or "consultation_id" not in columns or "exercise_id" not in columns:
+            # Rebuild to allow topic subjects, consultations and exercises. Keep primary keys referenced by history.
             connection.execute(JOBS_SCHEMA.replace("EXISTS jobs", "EXISTS upgraded_jobs"))
             names = ", ".join(columns)
             connection.execute(f"INSERT INTO upgraded_jobs ({names}) SELECT {names} FROM jobs")

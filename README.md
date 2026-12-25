@@ -89,6 +89,10 @@ For a blocked item, open **Needs 5s fix** on Home or open the item directly. Che
 
 Search the **Library** and choose **Track learning** on a source card or knowledge page, or open **Learning progress** from a source item or topic index. Mark **Explored**, **Understood** and **Applied** independently, and clear any of them later. Only you change these marks: reading, searching and later practice never do. Progress for a source stays with the source item across revised versions; progress for a topic follows owner renames and merges (a merge keeps every mark either topic had). Each change is added to the subject's activity history. `/learn` lists the subjects you have marked.
 
+### Practise with a suggested exercise
+
+On a learning subject page, choose one of your active **goals** and select **Suggest an exercise**. A shared background job asks your configured model for an exercise grounded in the subject's retained evidence; it receives only those evidence excerpts and the goal's title and description, never reflections, recall answers or capture notes. The exercise lists prerequisites, limitations and a self-check. **Suggested steps** are labelled as generated and kept apart from **Cited evidence**, whose quotes must match the retained passage or page version they link to (otherwise the result is rejected and retried). With no retained evidence no job is queued and the page explains why. Write a private reflection, mark the exercise done, and mark the subject **Applied** yourself when you judge it so: neither reflecting nor finishing changes progress.
+
 Coverage is displayed beside content and explanations: full, truncated, abstract-only, excerpt or owner-supplied. HTML transport is bounded to 512,000 bytes (4 MiB for exact arXiv paper HTML routes), and readable extraction to 40,000 characters. Direct arXiv abstract pages retain only their abstract; a partial/abstract explanation is not a complete-paper analysis. Older versions whose full scope was not recorded are conservatively labeled excerpt. Unsupported or oversized material remains saved with recovery instructions.
 
 ### Set your priorities

@@ -235,6 +235,7 @@ def _history(connection, subject):
 
 def render_subject(connection, subject):
     """Subject page; later practice features add sections between progress and history."""
+    from . import exercises
     marks = progress(connection, subject)
     name = title(connection, subject)
     eyebrow = 'LEARNING · TOPIC' if subject.kind == 'topic' else 'LEARNING · SOURCE'
@@ -243,6 +244,7 @@ def render_subject(connection, subject):
             'only you mark or clear each state.</p>'
             f'<p class="learn-evidence">{_evidence(connection, subject)}</p>'
             + _controls(subject, marks)
+            + exercises.section(connection, subject)
             + '<h2>Activity history</h2>' + _history(connection, subject)
             + '<p><a href="/learn">All learning subjects</a> · <a href="/library">Search the library</a></p></div>')
     return f'Learning: {name}', body
