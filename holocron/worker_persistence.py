@@ -115,14 +115,20 @@ def record_failure(database, attempt, decision, *, error, stage, version_id,
                 observation=final_obs, retry_at=retry_at, observed_retry_at=source_retry_at,
             )
             return "superseded"
-        if app_managed and stage == "inference" and not provider_error and not getattr(error, "no_inference", False) and state == "retry_at":
+        provider_reset = observed_backoff or retry_at
+        if item_id is None:
+            topic, inputs = connection.execute("SELECT topic, inputs FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if compilation.inputs(connection, topic) != inputs:
+                state, retry_at = "superseded", None
+        if (app_managed and stage == "inference" and (not provider_error or item_id is None)
+                and not getattr(error, "no_inference", False) and state == "retry_at"):
             connection.execute("INSERT INTO automatic_failures(job_id,failures) VALUES (?,1) ON CONFLICT(job_id) DO UPDATE SET failures=failures+1", (job_id,))
             failures = connection.execute("SELECT failures FROM automatic_failures WHERE job_id=?", (job_id,)).fetchone()[0]
             if failures >= 3:
                 state, retry_at = "needs_owner_action", None
                 reason = "Automatic retry limit reached (3 failed analysis admissions); capacity unknown. Resolve the provider/source issue, then Retry job."
             else:
-                reason += f" Automatic retry {failures}/3; next attempt after " + ("observed reset." if observed_backoff else "15 minutes.")
+                reason += f" Automatic retry {failures}/3; next attempt after " + ("observed reset." if observed_backoff or provider_error else "15 minutes.")
         if provider_error and (
             getattr(error, "code", None) in (401, 403)
             or getattr(error, "authentication_refused", False)
@@ -131,7 +137,7 @@ def record_failure(database, attempt, decision, *, error, stage, version_id,
             connection.execute("INSERT OR REPLACE INTO provider_auth_pause(id,reason) VALUES (1,?)", (pause_reason or reason,))
         if provider_error or observed_backoff:
             connection.execute("INSERT OR REPLACE INTO provider_pause (id, reason, retry_at) VALUES (1, ?, ?)",
-                               (pause_reason or reason, observed_backoff or retry_at))
+                               (pause_reason or reason, provider_reset))
         connection.execute("UPDATE jobs SET status = ?, lease_until = NULL, claim_token = NULL, "
                            "last_error = ?, retry_at = ?, "
                            "blocked_host = ?, blocked_host_reason = ?, blocked_host_approvable = ? "
