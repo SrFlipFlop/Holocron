@@ -342,6 +342,44 @@ CREATE TABLE IF NOT EXISTS kev_revisions (
 );
 '''
 
+LEARNING_SCHEMA = """
+-- Owner judgments: one row per subject and marked state; absence means unmarked.
+-- Sources are keyed by source item (stable across source versions). Topics are
+-- keyed by name and resolved through topic_aliases on read, like draft reviews.
+CREATE TABLE IF NOT EXISTS learning_progress (
+ id INTEGER PRIMARY KEY,
+ subject_kind TEXT NOT NULL,
+ item_id INTEGER REFERENCES source_items(id),
+ topic TEXT,
+ state TEXT NOT NULL CHECK(state IN ('explored','understood','applied')),
+ marked_at TEXT NOT NULL,
+ CHECK ((subject_kind='source' AND item_id IS NOT NULL AND topic IS NULL)
+     OR (subject_kind='topic' AND item_id IS NULL AND topic IS NOT NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_learning_progress_source
+ ON learning_progress(item_id, state) WHERE subject_kind='source';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_learning_progress_topic
+ ON learning_progress(topic, state) WHERE subject_kind='topic';
+-- Append-only activity history, separate from the owner's current judgments.
+CREATE TABLE IF NOT EXISTS learning_activity (
+ id INTEGER PRIMARY KEY,
+ subject_kind TEXT NOT NULL,
+ item_id INTEGER REFERENCES source_items(id),
+ topic TEXT,
+ event TEXT NOT NULL,
+ state TEXT,
+ created_at TEXT NOT NULL,
+ CHECK ((subject_kind='source' AND item_id IS NOT NULL AND topic IS NULL)
+     OR (subject_kind='topic' AND item_id IS NULL AND topic IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_learning_activity_item ON learning_activity(item_id, id);
+CREATE INDEX IF NOT EXISTS idx_learning_activity_topic ON learning_activity(topic, id);
+CREATE TRIGGER IF NOT EXISTS learning_activity_no_update BEFORE UPDATE ON learning_activity
+BEGIN SELECT RAISE(ABORT, 'learning activity is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS learning_activity_no_delete BEFORE DELETE ON learning_activity
+BEGIN SELECT RAISE(ABORT, 'learning activity is append-only'); END;
+"""
+
 SCHEDULE_COLUMNS = {'timezone': "TEXT NOT NULL DEFAULT 'UTC'", 'hours_start': "TEXT NOT NULL DEFAULT '00:00'",
            'hours_end': "TEXT NOT NULL DEFAULT '00:00'", 'workload_cap': 'INTEGER'}
 
@@ -468,7 +506,7 @@ CREATE TABLE IF NOT EXISTS hn_stories (
 
 def initialize_connection(connection):
     connection.execute("PRAGMA journal_mode = WAL")
-    connection.executescript(CORE_SCHEMA + REVIEW_SCHEMA + DISCOVERY_SCHEMA + HN_SCHEMA + KEV_SCHEMA)
+    connection.executescript(CORE_SCHEMA + REVIEW_SCHEMA + DISCOVERY_SCHEMA + HN_SCHEMA + KEV_SCHEMA + LEARNING_SCHEMA)
     initialize_runtime(connection)
     initialize_activity(connection)
     initialize_social(connection)

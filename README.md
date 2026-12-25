@@ -85,6 +85,10 @@ For a blocked item, open **Needs 5s fix** on Home or open the item directly. Che
 **Settings → Explanation depth** controls new summaries and takeaways: **Modest** aims for 200–300 detailed-summary words and two-sentence takeaways; **Fuller** (default) aims for 300–500 words and takeaways of 2–4 sentences; **Deep** aims for 700–1000 words and expanded takeaways. The source determines how many distinct takeaways are worth keeping. Depth controls how fully each is explained. Brief summaries aim for 60–100 words. These are soft, source-proportionate targets: excerpts, abstracts and thin sources can be shorter, with their scope explicit. Unsupported claims are never added to reach a length. The preference survives restart, applies when a worker claims a job, and does not regenerate existing explanations. Readers show the depth requested for each new analysis; legacy analyses have unknown depth.
 
 
+### Track learning progress
+
+Search the **Library** and choose **Track learning** on a source card or knowledge page, or open **Learning progress** from a source item or topic index. Mark **Explored**, **Understood** and **Applied** independently, and clear any of them later. Only you change these marks: reading, searching and later practice never do. Progress for a source stays with the source item across revised versions; progress for a topic follows owner renames and merges (a merge keeps every mark either topic had). Each change is added to the subject's activity history. `/learn` lists the subjects you have marked.
+
 Coverage is displayed beside content and explanations: full, truncated, abstract-only, excerpt or owner-supplied. HTML transport is bounded to 512,000 bytes (4 MiB for exact arXiv paper HTML routes), and readable extraction to 40,000 characters. Direct arXiv abstract pages retain only their abstract; a partial/abstract explanation is not a complete-paper analysis. Older versions whose full scope was not recorded are conservatively labeled excerpt. Unsupported or oversized material remains saved with recovery instructions.
 
 ## Discover an approved publisher feed

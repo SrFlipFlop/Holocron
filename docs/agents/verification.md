@@ -88,6 +88,10 @@ After correcting another proposal for the same topic, restart the app with the s
 
 `python3 -m unittest discover -s tests -p test_retrieval.py` exercises these HTTP actions and restart read-back with deterministic worker results. For a mobile check, open the same path at a 390px viewport: search controls, page text, source links, and retained passages should wrap within the screen. Long page text uses wrapping rather than a horizontally scrolling preformatted block. Automated HTTP tests do not establish browser layout or knowledge quality.
 
+## Learning progress (#73)
+
+Capture and analyze a source, search for it in **Library**, choose **Track learning**, then mark **Understood** only. Explored and Applied stay unmarked. Clear it, mark **Applied**, restart with the same database and check the marks and activity history. Opening the reader, retained versions, pages and the learning page itself must leave `learning_progress` and `learning_activity` empty. Refresh the source and publish a new page version; progress stays attached. Rename a topic; its progress follows. `python3 -m unittest discover -s tests -p test_learning.py` covers these with deterministic workers. At a 390px viewport the three progress cards stack in one column; real-browser checks are separate from the HTTP tests.
+
 ## Discover an arXiv paper and review its abstract evidence
 
 Use an isolated database and start the private app as above. Open **Sources**, select `cs.AI`, check the arXiv terms approval, and enable the subject. Restart the app: Sources must retain `https://rss.arxiv.org/atom/cs.AI`, the terms URL and 86400-second interval. A second different subject is rejected; repeated selection of the same subject is harmless.
