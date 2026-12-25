@@ -7,7 +7,7 @@ Integration worktrees are /tmp/holo-int-N for spec-N-integration. Issue branches
 | Branch | Work |
 | --- | --- |
 | spec-50-integration | #55, #56 and #57 integrated at c8d0244. #58 awaits owner |
-| spec-51-integration | #59 integrated at acb03ca. #60 active on issue-60-codex from acb03ca, then #62 and #61, then #63 |
+| spec-51-integration | #60 integrated at 702ee03. #62 and #61 active from that commit, then #63 |
 | spec-52-integration | Bring in #62 for #66 and #61 for #65. Release verified #66 to Agy for #73. Then #67 and #68 once prerequisites land |
 
 Agy owns #69–76 and specs #53 and #54. No verified #66 commit yet. Keep GitHub and remote main unchanged.
@@ -60,3 +60,8 @@ Read spec-53-integration handoff at 27f8fa8. A separate detached merge rehearsal
 
 1. Create an interest, archive it, create another with the same title and restore the first. The client disconnects. The exception handler in app.py repeats the mutation after ValueError. Return a controlled 400 and preserve archived state.
 2. Submit keywords consisting of 249 a characters, a comma and 250 b characters. The 500-character input becomes 501 characters during normalization and readback rejects it. Make validation consistent across writes and reads.
+
+## Topic compilation
+
+- #60 404e573 integrated at 702ee03. Reviewed shared jobs, validated provider schema, citation IDs and lease checks. Coordinator verified 65 worker and topic tests, 11 after baseline merge, plus upgrade, compile and diff checks. Full suite passed 428 tests. Agent verified Chromium at 1366 and 390 px. The UI discloses a comparison limit of the first 30 analyzed items by ID. Provider responses are fixtures.
+- #62 and #61 dispatched from 702ee03 after GitHub dependency checks. Prioritize #66 as soon as review lands.

@@ -4,6 +4,7 @@ import json
 import re
 import sqlite3
 import unittest
+from urllib.error import HTTPError
 from unittest.mock import patch
 
 import test_capture
@@ -277,3 +278,32 @@ class TopicTest(unittest.TestCase):
         self.configure(hours_start='00:00', hours_end='00:00', workload_cap='2')
         self.assertEqual(self.managed(60, source), 'proposed')
         self.assertEqual(self.managed(61, self.draft), 'idle')
+
+    def test_topic_rate_limits_stop_after_three_admissions_and_keep_provider_reset(self):
+        self.queue_pair()
+        self.configure(hours_start='00:00', hours_end='00:00')
+
+        def limited(payload):
+            raise HTTPError('https://example.com', 429, 'limit', {'Retry-After': '3600'}, None)
+
+        for minute in (0, 61, 122):
+            with self.assertRaises(HTTPError):
+                self.managed(minute, limited)
+        self.assertIn('Automatic retry limit', self.request('/processing')[1])
+        self.assertEqual(self.request('/jobs/3/retry', data={})[0], 200)
+        self.assertEqual(self.managed(123, self.draft), 'idle')
+        self.assertEqual(self.managed(183, self.draft), 'proposed')
+
+    def test_failed_outdated_draft_does_not_offer_retry(self):
+        self.queue_pair()
+        self.configure(hours_start='00:00', hours_end='00:00')
+
+        def obsolete(payload):
+            self.request('/proposals/1/review', data=dict(decision='accept'))
+            self.request('/topics/compile', data=dict(topic='Security'))
+            raise HTTPError('https://example.com', 429, 'limit', {'Retry-After': '3600'}, None)
+
+        self.assertEqual(self.managed(0, obsolete), 'superseded')
+        self.assertNotIn('/jobs/3/retry', self.request('/processing')[1])
+        self.assertEqual(self.managed(1, self.draft), 'idle')
+        self.assertEqual(self.managed(61, self.draft), 'proposed')
