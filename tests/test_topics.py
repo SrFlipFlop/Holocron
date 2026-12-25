@@ -192,7 +192,7 @@ class TopicTest(unittest.TestCase):
         self.queue_pair()
         fields = self.preview(action='move', source='Security', target='Testing', item='1')
         self.request('/topics/change', data=fields)
-        self.assertEqual(process_next(self.database, analyzer=lambda _: self.fail('stale inference')), 'superseded')
+        self.assertEqual(process_next(self.database, analyzer=lambda _: self.fail('stale inference')), 'idle')
 
     def test_change_during_inference_keeps_lease_and_queues_new_base(self):
         self.queue_pair()

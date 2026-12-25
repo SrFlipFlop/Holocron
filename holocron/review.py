@@ -6,6 +6,8 @@ import json
 from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlsplit
 
+from . import compilation
+
 
 def current(connection, topic):
     return connection.execute('SELECT v.id, v.body, v.citations, v.human_edited, p.id FROM knowledge_pages p '
@@ -83,6 +85,10 @@ def decide(connection, proposal_id, fields):
             raise ValueError('Missing passage: reject or defer this proposal; unsupported claims cannot be published.')
         if len(observed) > 1 and fields.get('acknowledge') != 'yes':
             raise ValueError('Read the verifier findings and acknowledge the evidence concerns before publishing.')
+        original, = connection.execute(
+            "SELECT topic FROM grouped_proposals WHERE id=?", (proposal_id,)).fetchone()
+        alias = connection.execute("SELECT topic FROM topic_aliases WHERE original=?", (topic,)).fetchone()
+        prior_inputs = compilation.snapshot(connection, {original, alias[0] if alias else topic})
         connection.execute('INSERT OR IGNORE INTO knowledge_pages (topic) VALUES (?)', (topic,))
         page_id = connection.execute('SELECT id FROM knowledge_pages WHERE topic=?', (topic,)).fetchone()[0]
         all_citations = (json.loads(before[2]) if before else []) + corrected_citations
@@ -92,6 +98,8 @@ def decide(connection, proposal_id, fields):
     connection.execute('INSERT INTO review_decisions (proposal_id,decision,topic,body,findings,citations,created_at) VALUES (?,?,?,?,?,?,?)',
                        (proposal_id, decision, topic, body, json.dumps(observed), json.dumps(corrected_citations), datetime.now(timezone.utc).isoformat()))
     connection.execute('UPDATE proposals SET status=? WHERE id=?', (decision, proposal_id))
+    if decision in ('accept', 'correct'):
+        compilation.refresh_changed(connection, prior_inputs)
     return '/proposals/' + str(proposal_id)
 
 

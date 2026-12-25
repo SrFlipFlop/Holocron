@@ -78,6 +78,8 @@ def commit_analysis(database, attempt, *, version_id, result, passage_count,
                 connection.execute("INSERT INTO claims (analysis_id, text, passage_ordinal, supported) VALUES (?, ?, ?, ?)",
                                    (analysis_id, claim["text"], passage_id, 1 <= passage_id <= passage_count))
         propose(connection, analysis_id, version_id, result)
+        if inserted:
+            compilation.refresh_analysis(connection, item_id, version_id)
         connection.execute("DELETE FROM automatic_failures WHERE job_id=?", (job_id,))
         connection.execute("UPDATE jobs SET status = 'proposed', refresh_requested = 0, lease_until = NULL, claim_token = NULL, last_error = NULL, retry_at = NULL, blocked_host = NULL, blocked_host_reason = NULL, blocked_host_approvable = 0 WHERE id = ?", (job_id,))
         connection.execute("UPDATE source_items SET status = 'proposed' WHERE id = ?", (item_id,))
