@@ -184,6 +184,7 @@ class TopicTest(unittest.TestCase):
             clock.now.return_value = datetime(2026, 12, 12, 12, tzinfo=timezone.utc)
             self.assertEqual(process_next(self.database, analyzer=delayed, app_managed=True), 'superseded')
         body = self.request('/topics?name=Security')[1]
+        body = body.split('Generated draft · unpublished', 1)[1].split('</section>', 1)[0]
         self.assertEqual(body.count('Fresh Alpha'), 1)
         self.assertNotIn('Expired', body)
 
@@ -252,6 +253,7 @@ class TopicTest(unittest.TestCase):
         self.assertIn('first 30 analyzed items', body)
         self.assertEqual(process_next(self.database, analyzer=self.draft), 'proposed')
         body = self.request('/topics?name=Security')[1]
+        body = body.split('Generated draft · unpublished', 1)[1].split('</section>', 1)[0]
         self.assertEqual(body.count('Fresh Article'), 30)
         self.assertNotIn('Fresh Article30 ', body)
 
