@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from html import escape
 import json
 from urllib.parse import urlencode
+from . import comparison
 
 
 def inputs(connection, topic):
@@ -85,9 +86,7 @@ def panel(connection, topic):
         body += '<p>Comparison covers the first 30 analyzed items by item ID.</p>'
     if draft:
         body += '<h2>Generated draft · unpublished</h2>'
-        for text, version, pid in json.loads(draft[0]):
-            body += (f'<p>{escape(text)} <a href="/sources/{version}#passage-{pid}">'
-                     f'Source version {version} · passage {pid}</a></p>')
+        body += comparison.render(connection, json.loads(draft[0]))
     else:
         job = connection.execute("SELECT status FROM jobs WHERE topic=? AND inputs=?", (topic, key)).fetchone()
         if job and job[0] != 'superseded':
