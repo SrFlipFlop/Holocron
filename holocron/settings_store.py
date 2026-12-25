@@ -25,9 +25,15 @@ _ALL_SETTINGS_COLUMNS = _SETTINGS_COLUMNS + (
     "hours_start",
     "hours_end",
     "workload_cap",
+    "mcp_enabled",
 )
 
 _SELECT_SETTINGS_SQL = f"SELECT {', '.join(_ALL_SETTINGS_COLUMNS)} FROM runtime_settings WHERE id = 1"
+
+def mcp_token_hash(connection):
+    """Return the stored SHA-256 hex digest for the local MCP bearer token, or ''."""
+    row = connection.execute("SELECT mcp_token_hash FROM runtime_settings WHERE id = 1").fetchone()
+    return row[0] if row and isinstance(row[0], str) else ""
 
 def settings(connection):
     """Return durable runtime configuration and observed status as a dictionary."""
@@ -37,6 +43,8 @@ def settings(connection):
     record["discovery_enabled"] = bool(record["discovery_enabled"])
     record["auto_approve_personal_links"] = bool(record["auto_approve_personal_links"])
     record["respect_personal_robots"] = bool(record["respect_personal_robots"])
+    record["mcp_enabled"] = bool(record["mcp_enabled"])
+    record["mcp_token_configured"] = bool(mcp_token_hash(connection))
     try:
         host_rows = connection.execute(
             "SELECT host, approved_at, reason FROM personal_approved_hosts ORDER BY host"
