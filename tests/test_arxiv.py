@@ -45,6 +45,8 @@ class ArxivFlowTest(CaptureFlowTest):
         self.assertEqual(self.register()[0], 200)
         now = REGISTERED_AT
         self.assertEqual(poll_next(self.database, lambda *_: (200, {'ETag': '"v1"'}, self.feed()), now=now), 'polled')
+        self.assertEqual(poll_next(self.database, lambda *_: self.fail('Clock stepped back after a poll'),
+                                   now=now - timedelta(hours=1)), 'idle')
         def unchanged(url, headers):
             self.assertEqual(url, 'https://rss.arxiv.org/atom/cs.AI')
             self.assertEqual(headers['If-None-Match'], '"v1"')
