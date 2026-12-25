@@ -7,8 +7,8 @@ Integration worktrees are /tmp/holo-int-N for spec-N-integration. Issue branches
 | Branch | Work |
 | --- | --- |
 | spec-50-integration | #55, #56 and #57 integrated at c8d0244. #58 awaits owner |
-| spec-51-integration | #60 integrated at 702ee03. #62 and #61 active from that commit, then #63 |
-| spec-52-integration | Bring in #62 for #66 and #61 for #65. Release verified #66 to Agy for #73. Then #67 and #68 once prerequisites land |
+| spec-51-integration | #59–#63 integrated at 5546a12. #64 awaits owner |
+| spec-52-integration | #65 and #66 integrated on spec-52-integration. Release verified #66 to Agy for #73. Then #67 and #68 |
 
 Agy owns #69–76 and specs #53 and #54. No verified #66 commit yet. Keep GitHub and remote main unchanged.
 
@@ -73,5 +73,5 @@ Read spec-53-integration handoff at 27f8fa8. A separate detached merge rehearsal
 
 - #62 cbf6918 integrated at f2d8a99. Fixed two assertions counting editable copies alongside rendered claims. Reviewed stale forms, page migration, review history and publication deduplication. Chromium 1280 and 375 px, legacy upgrade, compile, diff, 20 combined checks and full 437 tests passed.
 - #65 cfc95e8 integrated on spec-52-integration at a2ae8f4. Resolved shared workspace imports. Reviewed one-hop suggestions, membership and evidence links. Chromium 1440 and 390 px, 22 combined tests, compile and diff passed.
-- #63 and #66 active from f2d8a99. #66 is the release point for Agy.
+- #63 f04fb25 + 61825a9 integrated at 5546a12. Incremental draft refresh batches pending source/revision/membership changes, shows escaped evidence change links across aliases, eagerly supersedes ineligible paused jobs, hides invalid Retry buttons on running/proposed jobs, and resolves topic aliases for already-published and unpublished drafts so pure renames schedule zero redundant work. Independent read-only review findings resolved. Chromium desktop (1280×800) and mobile (390×844) passed for pending and updated states with zero errors/overflow. Legacy 0da683c database upgrade, compileall, diff check, and full 446-test suite passed. Spec #51 implementation complete; #64 awaits owner assessment.
 - At b69a64d Agy fixed the duplicate restore disconnect (retested HTTP 400). Keyword length issue remains. Static review of #70 flagged stale source versions in stored ratings, fractional overrides lost by integer dropdowns, ignored two-letter interests and potentially duplicate novelty peers. Await Agy review and correction before combining.
