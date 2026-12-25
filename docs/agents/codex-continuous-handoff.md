@@ -65,3 +65,6 @@ Read spec-53-integration handoff at 27f8fa8. A separate detached merge rehearsal
 
 - #60 404e573 integrated at 702ee03. Reviewed shared jobs, validated provider schema, citation IDs and lease checks. Coordinator verified 65 worker and topic tests, 11 after baseline merge, plus upgrade, compile and diff checks. Full suite passed 428 tests. Agent verified Chromium at 1366 and 390 px. The UI discloses a comparison limit of the first 30 analyzed items by ID. Provider responses are fixtures.
 - #62 and #61 dispatched from 702ee03 after GitHub dependency checks. Prioritize #66 as soon as review lands.
+- Independent review found repeated 429 admissions and stale failures. Reproduced both. Follow-up 41adbb5 stops topic retries at three, keeps provider resets and marks outdated failures superseded. Source throttling unchanged.
+- #61 c41f519 integrated at 714a464. Exact wording groups and explicit stance plus matching conditions support conservative comparison. Unstructured findings stay separate unless identical. Six browser destinations checked across mobile and desktop. 15 coordinator checks and full 432 tests passed, including retry fixes. #65 dispatched from this baseline on spec-52-integration.
+- Agy handoff b69a64d adds ratings to source analysis persistence and reader. #69 findings still pending.
