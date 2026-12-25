@@ -40,3 +40,9 @@ Ask the owner to select a topic with overlapping evidence, disagreement and a re
 | Faithful claims / checked, missing nuance and unresolved conflicts | Pending | Pending |
 | Correction count, effort and usefulness for the intended task | Pending | Pending |
 | Owner decision to proceed or revise, concerns and follow-ups | Pending | Pending |
+
+## Integrated stabilization
+
+- #55 a7e75b3 integrated at 0357818. Reviewed registration clock, backward step, first poll, cursor, validator and restart checks. All 13 coordinator checks passed including a repeated rate-limit case. Production polling unchanged.
+- #57 53750dc integrated at 8982736. Reviewed fresh-directory creation, read-only backup and validation before publication. Three snapshot tests passed including WAL, restore, restart, overwrite, corruption, access and separate credentials. See [restore instructions](../restore.md).
+- Compilation and diff checks passed for both. The baseline ran 414 tests by module with one failure. The Engine fixture expects a December 20 reset to still be in the future on December 25. Assigned to #56.
