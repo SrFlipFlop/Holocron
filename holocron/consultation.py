@@ -115,27 +115,28 @@ def _search_pages_and_passages(connection, query):
     return pages + passages
 
 
+def _normalize_text(value):
+    return " ".join(value.casefold().split())
+
+
 def _retrieve_evidence(connection, question):
     """Retrieve bounded matching pages and passages strictly through retrieval.search."""
-    hits = _search_pages_and_passages(connection, question)
-    if hits:
-        deduped = {}
-        for item in hits:
-            if item["id"] not in deduped:
-                deduped[item["id"]] = _normalize_evidence(item)
-            if len(deduped) >= MAX_EVIDENCE:
-                break
-        return list(deduped.values())
+    deduped = {}
+    for item in _search_pages_and_passages(connection, question):
+        if item["id"] not in deduped:
+            deduped[item["id"]] = _normalize_evidence(item)
+        if len(deduped) >= MAX_EVIDENCE:
+            return list(deduped.values())
 
     terms = _extract_terms(question)
     if not terms:
-        return []
+        return list(deduped.values())
     scored = {}
     for term in terms:
         seen_for_term = set()
         for item in _search_pages_and_passages(connection, term):
             eid = item["id"]
-            if eid in seen_for_term:
+            if eid in deduped or eid in seen_for_term:
                 continue
             seen_for_term.add(eid)
             if eid in scored:
@@ -146,7 +147,12 @@ def _retrieve_evidence(connection, question):
         scored.values(),
         key=lambda pair: (-pair[0], 0 if pair[1]["kind"] == "page" else 1, -pair[1]["version_id"], pair[1]["id"]),
     )
-    return [entry for _, entry in ranked[:MAX_EVIDENCE]]
+    results = list(deduped.values())
+    for _, entry in ranked:
+        if len(results) >= MAX_EVIDENCE:
+            break
+        results.append(entry)
+    return results
 
 
 def ask(connection, raw_question):
@@ -233,21 +239,37 @@ def validate(result, request_payload):
             raise ValueError(f"Citation #{index} references unknown or unretrieved evidence.")
         if not isinstance(quote, str) or not quote.strip() or len(quote) > MAX_QUOTE:
             raise ValueError(f"Citation #{index} requires a bounded non-empty quote.")
+        norm_quote = _normalize_text(quote)
+        norm_source = _normalize_text(evidence_by_id[eid].get("text", ""))
+        if not norm_quote or norm_quote not in norm_source:
+            raise ValueError(f"Citation #{index} quote does not appear in the retrieved evidence text.")
         citations.append({"evidence_id": eid, "quote": quote.strip()})
 
     if status == "answered" and not citations:
         raise ValueError("An answered consultation requires at least one verifiable citation.")
+    if status == "abstained" and citations:
+        raise ValueError("An abstained consultation must not include citations.")
 
     answer = answer.strip()
     uncertainty = uncertainty.strip()
     if status == "answered" and citations:
         cited_items = [evidence_by_id[c["evidence_id"]] for c in citations]
-        if all(item["kind"] == "passage" and item.get("coverage") != "full" for item in cited_items):
+        all_non_full = all(
+            item["kind"] == "passage" and item.get("coverage") != "full"
+            for item in cited_items
+        )
+        all_truncated = all(bool(item.get("truncated", False)) for item in cited_items)
+        if all_non_full or all_truncated:
             weak_evidence = True
             lower_u = uncertainty.casefold()
             if not any(hint in lower_u for hint in _PARTIAL_HINTS):
-                labels = ", ".join(sorted({item.get("coverage") or "unknown" for item in cited_items}))
-                caveat = f" Partial coverage caveat: all cited evidence is non-full ({labels}); conclusions may be incomplete."
+                reasons = []
+                if all_non_full:
+                    labels = ", ".join(sorted({item.get("coverage") or "unknown" for item in cited_items}))
+                    reasons.append(f"non-full coverage ({labels})")
+                if all_truncated:
+                    reasons.append("truncated excerpt")
+                caveat = f" Partial coverage caveat: all cited evidence is {' and '.join(reasons)}; conclusions may be incomplete."
                 if len(uncertainty) + len(caveat) > MAX_UNCERTAINTY:
                     uncertainty = uncertainty[: MAX_UNCERTAINTY - len(caveat)].rstrip() + caveat
                 else:

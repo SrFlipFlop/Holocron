@@ -647,3 +647,137 @@ class ConsultationTest(unittest.TestCase):
         xss_body = self.request(xss_path)[1]
         self.assertNotIn("<script>alert('xss')</script>", xss_body)
         self.assertIn("&lt;script&gt;alert", xss_body)
+
+    def test_fabricated_quote_and_abstained_citations_rejected(self):
+        item = self.capture_and_analyze(
+            "Thermal Spec",
+            "The inverter accepts 48 volt DC input.",
+            topic="Energy",
+        )
+        consult_path = self.ask_question("inverter accepts 48 volt DC input")
+        eid = f"passage:{item['passage_id']}"
+
+        # Fabricated quote paired with a valid retrieved evidence_id is rejected and not committed.
+        def bad_quote(_):
+            return dict(
+                status="answered",
+                answer="It runs at 96V.",
+                uncertainty="Single source.",
+                disagreement=False,
+                weak_evidence=False,
+                citations=[dict(evidence_id=eid, quote="accepts 96 volt DC input")],
+            )
+
+        with self.assertRaisesRegex(ValueError, "quote"):
+            process_next(self.database, analyzer=bad_quote)
+        self.assertNotIn("It runs at 96V.", self.request(consult_path)[1])
+
+        # Abstained response with non-empty citations is rejected.
+        with db.connect(self.database) as connection:
+            job_id = connection.execute(
+                "SELECT id FROM jobs WHERE task_type='consultation'"
+            ).fetchone()[0]
+        self.assertEqual(self.request(f"/jobs/{job_id}/retry", data={})[0], 200)
+
+        def abstained_with_citation(_):
+            return dict(
+                status="abstained",
+                answer="Insufficient evidence.",
+                uncertainty="No thermal limit reported.",
+                disagreement=False,
+                weak_evidence=True,
+                citations=[dict(evidence_id=eid, quote="48 volt DC input")],
+            )
+
+        with self.assertRaisesRegex(ValueError, "abstained"):
+            process_next(self.database, analyzer=abstained_with_citation)
+
+    def test_full_phrase_merges_term_fallback_and_truncated_marks_weak(self):
+        from holocron import consultation
+
+        first = self.capture_and_analyze(
+            "Cache Benchmark A",
+            "Cache warming improves tail latency significantly.",
+            topic="Perf",
+        )
+        second = self.capture_and_analyze(
+            "Cache Benchmark B",
+            "Tail latency rises after cache eviction spikes.",
+            topic="Perf",
+        )
+        # Exact phrase matches `first`; term fallback must still pull in `second` behind it.
+        consult_path = self.ask_question("cache warming improves tail latency")
+        cid = int(consult_path.rsplit("/", 1)[1])
+        with db.connect(self.database) as connection:
+            evidence = consultation.payload(connection, cid)["evidence"]
+        ids = [entry["id"] for entry in evidence]
+        self.assertEqual(ids[0], f"passage:{first['passage_id']}")
+        self.assertIn(f"passage:{second['passage_id']}", ids)
+
+        # Truncated excerpt marks weak_evidence even when coverage is 'full'.
+        truncated_payload = {
+            "task_type": "consultation",
+            "question": "test",
+            "evidence": [
+                {
+                    "id": "passage:1",
+                    "kind": "passage",
+                    "coverage": "full",
+                    "truncated": True,
+                    "text": "Partial window of a longer passage.",
+                }
+            ],
+        }
+        validated = consultation.validate(
+            {
+                "status": "answered",
+                "answer": "Partial window reported.",
+                "uncertainty": "One source.",
+                "disagreement": False,
+                "weak_evidence": False,
+                "citations": [{"evidence_id": "passage:1", "quote": "longer passage"}],
+            },
+            truncated_payload,
+        )
+        self.assertTrue(validated["weak_evidence"])
+        self.assertIn("excerpt", validated["uncertainty"].lower())
+
+    def test_commit_consultation_lease_fencing_discards_stale_result(self):
+        item = self.capture_and_analyze(
+            "Lease Study",
+            "Durable leases prevent stale worker commits.",
+            topic="Systems",
+        )
+        consult_path = self.ask_question("durable leases")
+        cid = int(consult_path.rsplit("/", 1)[1])
+
+        def answer_for(text):
+            return lambda _: dict(
+                status="answered",
+                answer=text,
+                uncertainty="Single source.",
+                disagreement=False,
+                weak_evidence=False,
+                citations=[dict(evidence_id=f"passage:{item['passage_id']}", quote="prevent stale worker commits")],
+            )
+
+        def stale_worker(payload):
+            # Advance clock past the 5-minute lease so a competing worker reclaims and finishes.
+            with patch("holocron.worker.datetime") as inner_clock:
+                inner_clock.now.return_value = datetime(2026, 12, 12, 12, 6, tzinfo=timezone.utc)
+                self.assertEqual(
+                    process_next(self.database, analyzer=answer_for("Fresh winning answer.")),
+                    "proposed",
+                )
+            return answer_for("Stale expired answer.")(payload)
+
+        with patch("holocron.worker.datetime") as outer_clock:
+            outer_clock.now.return_value = datetime(2026, 12, 12, 12, 0, tzinfo=timezone.utc)
+            self.assertEqual(process_next(self.database, analyzer=stale_worker), "superseded")
+
+        with db.connect(self.database) as connection:
+            status, answer = connection.execute(
+                "SELECT status, answer FROM consultations WHERE id=?", (cid,)
+            ).fetchone()
+        self.assertEqual(status, "answered")
+        self.assertEqual(answer, "Fresh winning answer.")
