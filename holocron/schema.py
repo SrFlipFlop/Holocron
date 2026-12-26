@@ -183,7 +183,8 @@ CREATE TABLE IF NOT EXISTS runtime_settings (
     last_discovery_status TEXT,
     last_discovery_error TEXT,
     mcp_enabled INTEGER NOT NULL DEFAULT 0,
-    mcp_token_hash TEXT NOT NULL DEFAULT ''
+    mcp_token_hash TEXT NOT NULL DEFAULT '',
+    reading_budget_minutes INTEGER NOT NULL DEFAULT 15
 )
 """
 
@@ -488,6 +489,8 @@ def initialize_runtime(connection):
         connection.execute("ALTER TABLE runtime_settings ADD COLUMN mcp_enabled INTEGER NOT NULL DEFAULT 0")
     if "mcp_token_hash" not in columns:
         connection.execute("ALTER TABLE runtime_settings ADD COLUMN mcp_token_hash TEXT NOT NULL DEFAULT ''")
+    if "reading_budget_minutes" not in columns:
+        connection.execute("ALTER TABLE runtime_settings ADD COLUMN reading_budget_minutes INTEGER NOT NULL DEFAULT 15")
     connection.execute("INSERT OR IGNORE INTO runtime_settings (id) VALUES (1)")
     initialize_scheduling(connection)
 
@@ -605,10 +608,89 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_learning_revisits_topic ON learning_revisi
 CREATE INDEX IF NOT EXISTS idx_learning_revisits_due ON learning_revisits(due_at);
 """
 
+# Generated ratings and owner corrections are stored independently: recalculation rewrites only
+# rating_assessments, while rating_corrections changes only through explicit owner action.
+RATINGS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS rating_assessments (
+ item_id INTEGER NOT NULL REFERENCES source_items(id),
+ dimension TEXT NOT NULL CHECK(dimension IN ('quality','novelty','alignment','usefulness')),
+ score INTEGER CHECK(score IS NULL OR score BETWEEN 1 AND 5),
+ reason TEXT NOT NULL,
+ evidence_json TEXT NOT NULL DEFAULT '[]',
+ fingerprint TEXT NOT NULL,
+ computed_at TEXT NOT NULL,
+ PRIMARY KEY(item_id, dimension)
+);
+CREATE TABLE IF NOT EXISTS rating_corrections (
+ item_id INTEGER NOT NULL REFERENCES source_items(id),
+ dimension TEXT NOT NULL CHECK(dimension IN ('quality','novelty','alignment','usefulness')),
+ score INTEGER NOT NULL CHECK(score BETWEEN 1 AND 5),
+ note TEXT NOT NULL DEFAULT '' CHECK(length(note) <= 500),
+ corrected_at TEXT NOT NULL,
+ PRIMARY KEY(item_id, dimension)
+);
+"""
+
+# Reading selections (#71): one unsuperseded selection per period (local day) at a time; items keep the
+# rank, estimate, ranking components and explanation shown to the owner, and when they were opened.
+READING_SCHEMA = """
+CREATE TABLE IF NOT EXISTS reading_selections (
+ id INTEGER PRIMARY KEY,
+ period TEXT NOT NULL,
+ budget_minutes INTEGER NOT NULL CHECK(budget_minutes BETWEEN 1 AND 1440),
+ total_minutes INTEGER NOT NULL CHECK(total_minutes >= 0),
+ candidate_count INTEGER NOT NULL CHECK(candidate_count >= 0),
+ notes_json TEXT NOT NULL DEFAULT '[]',
+ created_at TEXT NOT NULL,
+ superseded_at TEXT,
+ refill_pending INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_reading_selections_state ON reading_selections(superseded_at, id);
+CREATE TABLE IF NOT EXISTS reading_selection_items (
+ selection_id INTEGER NOT NULL REFERENCES reading_selections(id),
+ item_id INTEGER NOT NULL REFERENCES source_items(id),
+ rank INTEGER NOT NULL CHECK(rank >= 1),
+ minutes INTEGER NOT NULL CHECK(minutes >= 1),
+ words INTEGER NOT NULL CHECK(words >= 0),
+ partial INTEGER NOT NULL CHECK(partial IN (0,1)),
+ over_budget INTEGER NOT NULL DEFAULT 0 CHECK(over_budget IN (0,1)),
+ score REAL NOT NULL,
+ components_json TEXT NOT NULL,
+ explanation_json TEXT NOT NULL,
+ opened_at TEXT,
+ PRIMARY KEY(selection_id, item_id),
+ UNIQUE(selection_id, rank)
+);
+CREATE INDEX IF NOT EXISTS idx_reading_selection_items_item ON reading_selection_items(item_id, opened_at);
+"""
+
+# Reading feedback (#72): current owner feedback per item (a "more/less like this" reaction and/or a
+# dismissal) kept apart from the append-only history of every explicit choice. Feedback never touches
+# source content, rating corrections or priorities.
+READING_FEEDBACK_SCHEMA = """
+CREATE TABLE IF NOT EXISTS reading_feedback (
+ item_id INTEGER PRIMARY KEY REFERENCES source_items(id),
+ reaction TEXT CHECK(reaction IS NULL OR reaction IN ('more','less')),
+ reacted_at TEXT,
+ dismissed_at TEXT,
+ CHECK(reaction IS NOT NULL OR dismissed_at IS NOT NULL),
+ CHECK((reaction IS NULL) = (reacted_at IS NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_reading_feedback_reacted ON reading_feedback(reacted_at) WHERE reaction IS NOT NULL;
+CREATE TABLE IF NOT EXISTS reading_feedback_events (
+ id INTEGER PRIMARY KEY,
+ item_id INTEGER NOT NULL REFERENCES source_items(id),
+ action TEXT NOT NULL CHECK(action IN ('more','less','clear','dismiss','restore')),
+ selection_id INTEGER REFERENCES reading_selections(id),
+ created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_reading_feedback_events_item ON reading_feedback_events(item_id, id);
+"""
+
 
 def initialize_connection(connection):
     connection.execute("PRAGMA journal_mode = WAL")
-    connection.executescript(CORE_SCHEMA + REVIEW_SCHEMA + DISCOVERY_SCHEMA + HN_SCHEMA + KEV_SCHEMA + LEARNING_SCHEMA + PRIORITIES_SCHEMA + EXERCISES_SCHEMA + REVISITS_SCHEMA)
+    connection.executescript(CORE_SCHEMA + REVIEW_SCHEMA + DISCOVERY_SCHEMA + HN_SCHEMA + KEV_SCHEMA + LEARNING_SCHEMA + PRIORITIES_SCHEMA + EXERCISES_SCHEMA + REVISITS_SCHEMA + RATINGS_SCHEMA + READING_SCHEMA + READING_FEEDBACK_SCHEMA)
     initialize_runtime(connection)
     initialize_activity(connection)
     initialize_social(connection)
@@ -635,6 +717,10 @@ def initialize_connection(connection):
             connection.execute("UPDATE source_versions SET content_fingerprint=fingerprint")
         if "provenance" not in version_columns:
             connection.execute("ALTER TABLE source_versions ADD COLUMN provenance TEXT NOT NULL DEFAULT 'fetched'")
+        selection_columns = {row[1] for row in connection.execute("PRAGMA table_info(reading_selections)")}
+        if "refill_pending" not in selection_columns:
+            # Set when a dismissal frees time in today's selection; the next view fills it (#72).
+            connection.execute("ALTER TABLE reading_selections ADD COLUMN refill_pending INTEGER NOT NULL DEFAULT 0")
         analysis_columns = {row[1] for row in connection.execute("PRAGMA table_info(analyses)")}
         if "explanation_depth" not in analysis_columns:
             connection.execute("ALTER TABLE analyses ADD COLUMN explanation_depth TEXT")

@@ -290,6 +290,8 @@ def _render_index(connection, draft=None):
         _CSS + '<div class="prio-wrap">'
         '<section class="prio-card"><p class="eyebrow">PRIVATE</p><h1>Priorities</h1>'
         '<p class="meta">Your current interests, projects, goals and ongoing questions. Only you can see them.</p>'
+        '<p class="meta">Item ratings compare active priorities with your library on this device; '
+        'priorities are not sent to a provider.</p>'
         '</section>'
         + (''.join(sections) or _EMPTY)
         + '<section class="prio-card" aria-labelledby="add-title"><h2 id="add-title">Add a priority</h2>'

@@ -4,7 +4,7 @@ import html
 import json
 from urllib.parse import urlencode, urlsplit
 
-from . import relationships
+from . import ratings, relationships
 from . import activity, acquisition_policy, explanation_depth, discovery, kev, recovery, recovery_ui, review, social, source_links, scheduling, workspace_queries
 from .redaction import redact_text
 
@@ -313,6 +313,7 @@ def _reader(
                 )
     proposals = connection.execute('SELECT p.id,p.status FROM proposals p JOIN analyses a ON a.id=p.analysis_id JOIN source_versions v ON v.id=a.version_id WHERE v.item_id=? ' + ('AND a.id=? ' if analysis_id else '') + 'ORDER BY p.id DESC', (item_id, aid) if analysis_id else (item_id,)).fetchall()
     if analysis_id is None:
+        body += ratings.render_section(connection, item_id)
         body += relationships.render(connection, item_id=item_id)
     side += f'<p><a class="btn sm learn-link" href="/learn/sources/{item_id}">Learning progress</a></p>'
     side += '<h3>Page proposals</h3>' + (''.join(f'<p><a href="/proposals/{pid}">Review proposal #{pid}</a> · {esc(state)}</p>' for pid, state in proposals) or '<p>No proposal is ready for review.</p>')

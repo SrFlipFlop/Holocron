@@ -1786,6 +1786,62 @@ body.resizing-sheet .sheet-resizer::after {
 .topic-controls label { display: grid; gap: 6px; flex: 1 1 220px; min-width: 0; }
 .topic-controls :is(input, select) { width: 100%; min-width: 0; }
 
+/* Item ratings (#70): two columns on desktop, one on the mobile shell. */
+.rating-card{border:1px solid var(--border,rgba(255,255,255,.08));border-radius:.75rem;padding:1rem 1.15rem;margin:1.25rem 0;overflow-wrap:anywhere}
+.rating-card h2{margin-top:0}
+.rating-average{font-size:1.05rem;margin:.3rem 0}
+.rating-incomplete{color:var(--warning,#f5c26b)}
+.rating-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.9rem;margin-top:.8rem}
+.rating-dim{border:1px solid var(--border,rgba(255,255,255,.08));border-radius:.6rem;padding:.8rem .9rem}
+.rating-dim h3{margin:0 0 .3rem;display:flex;justify-content:space-between;gap:.5rem;flex-wrap:wrap}
+.rating-value{font-variant-numeric:tabular-nums}
+.rating-missing .rating-value{color:var(--ink-2,#a5b0c4);font-style:italic}
+.rating-evidence{margin:.4rem 0;padding-left:1.1rem}
+.rating-form{display:grid;gap:.45rem;margin-top:.5rem}
+.rating-form select,.rating-form input{width:100%;box-sizing:border-box}
+.rating-actions{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}
+.rating-actions form{margin:0}
+@media (max-width:860px){.rating-grid{grid-template-columns:1fr}.rating-card{padding:.85rem .9rem}.rating-actions .btn{flex:1 1 auto}}
+
+/* Reading selection (#71): cards with a three-part explanation; stacked on the mobile shell. */
+.reading-wrap{max-width:60rem;display:grid;gap:1rem}
+.reading-card{border:1px solid var(--border,rgba(255,255,255,.08));border-radius:.75rem;padding:1rem 1.15rem;overflow-wrap:anywhere}
+.reading-card h1,.reading-card h2{margin-top:0}
+.reading-budget{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin:.6rem 0}
+.reading-budget input{width:6rem}
+.reading-note{color:var(--warning,#f5c26b);margin:.5rem 0}
+.reading-list{list-style:none;margin:0;padding:0;display:grid;gap:.9rem}
+.reading-item{border:1px solid var(--border,rgba(255,255,255,.08));border-radius:.75rem;padding:.9rem 1.1rem;overflow-wrap:anywhere}
+.reading-done{opacity:.7}
+.reading-head{display:flex;flex-wrap:wrap;gap:.6rem;align-items:baseline}
+.reading-head h2{margin:0;font-size:1.1rem;flex:1 1 16rem}
+.reading-rank{font-variant-numeric:tabular-nums;color:var(--ink-2,#a5b0c4)}
+.reading-minutes{font-variant-numeric:tabular-nums;font-weight:600}
+.reading-opened{color:var(--kyber,#7dd3fc);font-size:.85rem}
+.reading-over{color:var(--warning,#f5c26b)}
+.reading-why{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.8rem;margin:.5rem 0}
+.reading-why h3{margin:0 0 .25rem;font-size:.9rem}
+.reading-why ul{margin:0;padding-left:1.1rem}
+.reading-actions{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}
+.reading-actions form{margin:0}
+.reading-home{margin:.8rem 0;display:flex;flex-wrap:wrap;gap:.6rem;align-items:center}
+@media (max-width:860px){.reading-why{grid-template-columns:1fr}.reading-item,.reading-card{padding:.85rem .9rem}.reading-actions .btn{flex:1 1 auto}}
+
+/* Reading feedback (#72): mark/dismiss controls per item; dismissed and marked lists side by side on desktop. */
+.reading-feedback{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin-top:.5rem}
+.reading-feedback form{margin:0}
+.reading-feedback .btn[aria-pressed="true"]{border-color:var(--kyber,#7dd3fc);color:var(--kyber,#7dd3fc)}
+.reading-feedback-effect{margin:.5rem 0}
+.reading-feedback-effect h3{margin:0 0 .25rem;font-size:.9rem}
+.reading-feedback-effect ul{margin:0;padding-left:1.1rem}
+.reading-mark{margin:.4rem 0;color:var(--kyber,#7dd3fc)}
+.reading-feedback-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.9rem}
+.reading-feedback-grid h3{margin:0 0 .35rem;font-size:.95rem}
+.reading-feedback-list{list-style:none;margin:0;padding:0;display:grid;gap:.45rem}
+.reading-feedback-list li{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}
+.reading-feedback-list form{margin:0}
+@media (max-width:860px){.reading-feedback-grid{grid-template-columns:1fr}.reading-feedback .btn{flex:1 1 auto}}
+
 .exercise-wrap { max-width: 960px; display: grid; gap: 14px; }
 .exercise-card { border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; background: var(--surface); display: grid; gap: 8px; overflow-wrap: anywhere; }
 .exercise-card :is(h1, h2, h3, p) { margin: 0; }
