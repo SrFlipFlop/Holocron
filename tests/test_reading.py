@@ -387,6 +387,9 @@ class ReadingSelectionTest(unittest.TestCase):
             self.assertEqual(self.ids()[0], old)   # an old unread item can be suggested, and wins on its rating
             # Never-suggested older items take the rotating slot before ones already suggested.
             with db.connect(self.database) as connection:
+                # Storing today's selection does not move today's window (refills see the same candidates).
+                self.assertEqual([c["item_id"] for c in reading.candidates(connection, reading.period(connection, day))],
+                                 pools[rotated.index(old)])
                 later = [[c["item_id"] for c in reading.candidates(
                     connection, reading.period(connection, day + timedelta(days=n)))] for n in range(1, 4)]
             self.assertNotIn(old, {item for pool in later for item in pool})

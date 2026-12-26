@@ -130,8 +130,9 @@ def _bounded(rows, limit, current_period):
     ``limit - limit // 4`` slots go to the most recently retained items; the remaining quarter rotates
     through older unread items, one window per day (the period's day number picks the window), so every
     older item is considered within ``ceil(older / slots)`` days. Older items never suggested before fill
-    those slots first; previously suggested ones only fill what is left. Each element of ``rows`` ends
-    with a ``suggested`` flag.
+    those slots first; ones suggested on an earlier day only fill what is left. Each element of ``rows``
+    ends with that flag; it ignores today's selections, so the window stays the same all day (refills
+    and rebuilds see the same candidates).
     """
     if len(rows) <= limit:
         return rows
@@ -155,7 +156,8 @@ def candidates(connection, current_period, *, limit=None):
     limit = CANDIDATE_LIMIT if limit is None else limit
     rows = connection.execute(
         'SELECT i.id, i.original_url, v.id, v.title, v.publisher, v.coverage, v.content_fingerprint, '
-        'EXISTS (SELECT 1 FROM reading_selection_items r WHERE r.item_id=i.id) '
+        'EXISTS (SELECT 1 FROM reading_selection_items r JOIN reading_selections s ON s.id=r.selection_id '
+        'WHERE r.item_id=i.id AND s.period<?) '
         'FROM source_items i JOIN source_versions v '
         'ON v.id=(SELECT MAX(id) FROM source_versions WHERE item_id=i.id) '
         "WHERE i.status<>'resolved' "
@@ -164,7 +166,7 @@ def candidates(connection, current_period, *, limit=None):
         'AND NOT EXISTS (SELECT 1 FROM reading_selection_items r WHERE r.item_id=i.id AND r.opened_at IS NOT NULL) '
         'AND NOT EXISTS (SELECT 1 FROM reading_feedback f WHERE f.item_id=i.id AND f.dismissed_at IS NOT NULL) '
         'AND EXISTS (SELECT 1 FROM passages p WHERE p.version_id=v.id AND trim(p.text)<>\'\') '
-        'ORDER BY v.id DESC').fetchall()
+        'ORDER BY v.id DESC', (current_period,)).fetchall()
     # A copy of something already opened or dismissed (same retained content under another item) is not new.
     done = {row[0] for row in connection.execute(
         'SELECT DISTINCT content_fingerprint FROM source_versions WHERE content_fingerprint IS NOT NULL AND item_id IN '
