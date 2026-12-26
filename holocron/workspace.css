@@ -1826,3 +1826,18 @@ body.resizing-sheet .sheet-resizer::after {
 .reading-actions form{margin:0}
 .reading-home{margin:.8rem 0;display:flex;flex-wrap:wrap;gap:.6rem;align-items:center}
 @media (max-width:860px){.reading-why{grid-template-columns:1fr}.reading-item,.reading-card{padding:.85rem .9rem}.reading-actions .btn{flex:1 1 auto}}
+
+/* Reading feedback (#72): mark/dismiss controls per item; dismissed and marked lists side by side on desktop. */
+.reading-feedback{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin-top:.5rem}
+.reading-feedback form{margin:0}
+.reading-feedback .btn[aria-pressed="true"]{border-color:var(--kyber,#7dd3fc);color:var(--kyber,#7dd3fc)}
+.reading-feedback-effect{margin:.5rem 0}
+.reading-feedback-effect h3{margin:0 0 .25rem;font-size:.9rem}
+.reading-feedback-effect ul{margin:0;padding-left:1.1rem}
+.reading-mark{margin:.4rem 0;color:var(--kyber,#7dd3fc)}
+.reading-feedback-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.9rem}
+.reading-feedback-grid h3{margin:0 0 .35rem;font-size:.95rem}
+.reading-feedback-list{list-style:none;margin:0;padding:0;display:grid;gap:.45rem}
+.reading-feedback-list li{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}
+.reading-feedback-list form{margin:0}
+@media (max-width:860px){.reading-feedback-grid{grid-template-columns:1fr}.reading-feedback .btn{flex:1 1 auto}}

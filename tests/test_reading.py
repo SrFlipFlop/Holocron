@@ -33,7 +33,8 @@ class ReadingSelectionTest(unittest.TestCase):
         self.stop_server()
         self.start_server()
 
-    def seed(self, slug, title, minutes=None, *, text=None, coverage="full", analysis=None, status="proposed"):
+    def seed(self, slug, title, minutes=None, *, text=None, coverage="full", analysis=None, status="proposed",
+             publisher="Example"):
         """Retain one item whose text takes exactly ``minutes`` at the documented reading speed."""
         text = text if text is not None else words(slug, minutes * reading.WORDS_PER_MINUTE)
         content = hashlib.sha256(text.encode()).hexdigest()
@@ -44,7 +45,7 @@ class ReadingSelectionTest(unittest.TestCase):
             version = connection.execute(
                 "INSERT INTO source_versions(item_id, title, publisher, observed_at, fingerprint, extraction_version, "
                 "content_fingerprint, coverage) VALUES (?,?,?,?,?,?,?,?)",
-                (item, title, "Example", CLOCK, f"{content}:{item}", "test", content, coverage)).lastrowid
+                (item, title, publisher, CLOCK, f"{content}:{item}", "test", content, coverage)).lastrowid
             for ordinal, passage in enumerate([p for p in text.split("\n") if p], 1):
                 connection.execute("INSERT INTO passages(version_id, ordinal, text) VALUES (?,?,?)",
                                    (version, ordinal, passage))
@@ -229,7 +230,7 @@ class ReadingSelectionTest(unittest.TestCase):
         self.assertTrue(set(self.ids()).isdisjoint(day1))
         self.assertTrue(set(self.ids()) <= set(items))
         for phrase in ("missed", "overdue", "catch up", "behind"):
-            self.assertNotIn(phrase, body.lower())
+            self.assertNotRegex(body.lower(), rf"\b{phrase}\b")   # "dismissed" is fine
         # With the fresh items opened, earlier leftovers can come back, explained by the repeat component.
         for item_id in self.ids():
             self.assertEqual(self.post(f"/reading/items/{item_id}/read", now=later)[0], 200)
