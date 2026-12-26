@@ -26,7 +26,10 @@ MAX_TOPIC = 160
 HISTORY_LIMIT = 20
 EVENT_LABELS = dict(progress_marked='Marked', progress_cleared='Cleared',
                     recall_answered='Answered a recall prompt', recall_skipped='Skipped a recall prompt',
-                    recall_flagged='Flagged a recall prompt as poor')
+                    recall_flagged='Flagged a recall prompt as poor', recall_unflagged='Unflagged a recall prompt',
+                    revisit_requested='Revisit requested', revisit_postponed='Revisit postponed',
+                    revisit_dismissed='Revisit dismissed', exercise_requested='Exercise requested',
+                    exercise_reflected='Exercise reflection saved', exercise_completed='Exercise marked done')
 
 
 class Subject(NamedTuple):
