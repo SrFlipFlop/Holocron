@@ -24,7 +24,7 @@ The longer-term ambition is a second brain that helps me keep up with fast-movin
 
 ## Run Holocron
 
-Use Python 3.12 or newer:
+Use Python 3.12 or newer (older interpreters stop with a message naming the required version):
 
 ```bash
 python3 -m venv .venv
@@ -72,7 +72,7 @@ export HOLOCRON_ALLOWED_HOSTS='example.org'
 
 The app listens on loopback. For phone access, use a private HTTPS reverse proxy or private network tunnel; Basic authentication needs HTTPS outside the local machine. Do not expose the HTTP listener directly to the internet.
 
-Run deterministic checks with `python3 -m unittest discover -s tests -v`. The [verification guide](docs/agents/verification.md) covers browser checks and isolated live trials.
+Run deterministic checks with `python3 -m unittest discover -s tests -v`, or `python3 scripts/run_tests_parallel.py` to run each test module in its own process. GitHub Actions runs the parallel suite on Python 3.12 and 3.13 for every push and pull request. The [verification guide](docs/agents/verification.md) covers browser checks and isolated live trials.
 
 ### Read and search captured sources
 
