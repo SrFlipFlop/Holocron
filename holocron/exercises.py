@@ -106,9 +106,9 @@ def _goal(connection, goal_ref):
 def request(connection, subject, goal_ref, *, now=None):
     """Create an exercise for a subject and goal; queue a job only when evidence exists."""
     goal = _goal(connection, goal_ref)
-    where, params = learning._match(subject, table='e')
+    where, params = learning.subject_filter(subject, table='e')
     pending = connection.execute(
-        'SELECT e.id FROM exercises e' + learning._join('e') + 'WHERE ' + where
+        'SELECT e.id FROM exercises e' + learning.alias_join('e') + 'WHERE ' + where
         + " AND e.goal_id=? AND e.status='waiting' ORDER BY e.id DESC LIMIT 1", params + (goal['id'],)).fetchone()
     if pending:
         return pending[0]
@@ -289,20 +289,18 @@ def _goal_form(connection, subject):
     if not goals:
         return ('<p class="meta">Add an active goal in <a href="/priorities">Priorities</a> to ask for an '
                 'exercise grounded in this subject.</p>')
-    ref = str(subject.item_id) if subject.kind == 'source' else subject.topic
     options = ''.join(f'<option value="{goal["id"]}">{_esc(goal["title"])}</option>' for goal in goals)
     return ('<form method="post" action="/learn/exercises" class="exercise-form">'
-            f'<input type="hidden" name="kind" value="{subject.kind}">'
-            f'<input type="hidden" name="ref" value="{_esc(ref)}">'
-            f'<label for="exercise-goal">Goal</label><select id="exercise-goal" name="goal" required>{options}</select>'
+            + learning.subject_inputs(subject)
+            + f'<label for="exercise-goal">Goal</label><select id="exercise-goal" name="goal" required>{options}</select>'
             '<div><button class="btn primary">Suggest an exercise</button></div></form>')
 
 
 def section(connection, subject):
     """Subject-page section: request an exercise for a goal and list recent ones."""
-    where, params = learning._match(subject, table='e')
+    where, params = learning.subject_filter(subject, table='e')
     rows = connection.execute(
-        'SELECT e.id, e.goal_title, e.status, e.created_at, j.status FROM exercises e' + learning._join('e')
+        'SELECT e.id, e.goal_title, e.status, e.created_at, j.status FROM exercises e' + learning.alias_join('e')
         + 'LEFT JOIN jobs j ON j.exercise_id=e.id WHERE ' + where + ' ORDER BY e.id DESC LIMIT ?',
         params + (RECENT,)).fetchall()
     recent = ''.join(
@@ -342,10 +340,9 @@ def _progress_controls(connection, subject):
     applied = learning.progress(connection, subject)['applied']
     if applied:
         return f'<p class="meta">You marked this subject applied on {_esc(applied[:10])}.</p>'
-    ref = str(subject.item_id) if subject.kind == 'source' else subject.topic
     return ('<form method="post" action="/learn/progress" class="exercise-form">'
-            f'<input type="hidden" name="kind" value="{subject.kind}"><input type="hidden" name="ref" value="{_esc(ref)}">'
-            '<input type="hidden" name="state" value="applied">'
+            + learning.subject_inputs(subject)
+            + '<input type="hidden" name="state" value="applied">'
             '<div><button class="btn" name="value" value="mark">Mark subject applied</button></div></form>')
 
 

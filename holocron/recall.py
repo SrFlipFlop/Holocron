@@ -30,12 +30,8 @@ EVENTS = dict(answer='recall_answered', skip='recall_skipped', flag='recall_flag
 _ID = r'[1-9][0-9]{0,18}'
 
 
-def _ref(subject):
-    return str(subject.item_id) if subject.kind == 'source' else subject.topic
-
-
 def practice_url(subject):
-    return '/learn/recall?' + urlencode(dict(kind=subject.kind, ref=_ref(subject)))
+    return '/learn/recall?' + urlencode(dict(kind=subject.kind, ref=subject.ref))
 
 
 def _cue(claim):
@@ -92,9 +88,9 @@ def _prompt_row(connection, candidate):
 
 
 def _last_attempts(connection, subject):
-    where, params = learning._match(subject, table='r')
+    where, params = learning.subject_filter(subject, table='r')
     return dict(connection.execute(
-        'SELECT r.prompt_id, MAX(r.id) FROM recall_attempts r' + learning._join('r')
+        'SELECT r.prompt_id, MAX(r.id) FROM recall_attempts r' + learning.alias_join('r')
         + 'WHERE ' + where + ' GROUP BY r.prompt_id', params))
 
 
@@ -132,9 +128,9 @@ def _store_prompt(connection, candidate, now):
 
 def _attempted_candidate(connection, subject, page_version, claim_key):
     """The evidence behind an earlier attempt of this subject, for flagging after revision."""
-    where, params = learning._match(subject, table='r')
+    where, params = learning.subject_filter(subject, table='r')
     row = connection.execute(
-        'SELECT r.prompt_id FROM recall_attempts r' + learning._join('r') + 'WHERE ' + where
+        'SELECT r.prompt_id FROM recall_attempts r' + learning.alias_join('r') + 'WHERE ' + where
         + ' AND r.page_version_id=? AND r.claim_key=? ORDER BY r.id DESC LIMIT 1',
         params + (page_version, claim_key)).fetchone()
     return row[0] if row else None
@@ -192,9 +188,9 @@ def last_practiced(connection, subject):
 
     Later features (optional revisits after practice) build on this.
     """
-    where, params = learning._match(subject, table='r')
+    where, params = learning.subject_filter(subject, table='r')
     return connection.execute(
-        "SELECT MAX(r.created_at) FROM recall_attempts r" + learning._join('r')
+        "SELECT MAX(r.created_at) FROM recall_attempts r" + learning.alias_join('r')
         + "WHERE " + where + " AND r.outcome='answered'", params).fetchone()[0]
 
 
@@ -203,7 +199,7 @@ def _attempt(connection, attempt_id):
         "SELECT r.id, r.subject_kind, r.item_id, COALESCE(a.topic,r.topic), r.page_version_id, r.claim_key, "
         "r.answer, r.created_at, q.prompt, q.page_id, q.version_id, q.passage_id, q.claim, q.flagged_at "
         "FROM recall_attempts r JOIN recall_prompts q ON q.id=r.prompt_id"
-        + learning._join('r') + "WHERE r.id=? AND r.outcome='answered'", (attempt_id,)).fetchone()
+        + learning.alias_join('r') + "WHERE r.id=? AND r.outcome='answered'", (attempt_id,)).fetchone()
     if not row:
         return None
     keys = ('id', 'kind', 'item_id', 'topic', 'page_version_id', 'claim_key', 'answer', 'at', 'prompt',
@@ -246,9 +242,8 @@ def _notes_html(notes):
 
 
 def _hidden(subject, candidate):
-    return (f'<input type="hidden" name="kind" value="{subject.kind}">'
-            f'<input type="hidden" name="ref" value="{escape(_ref(subject))}">'
-            f'<input type="hidden" name="page_version" value="{candidate["page_version_id"]}">'
+    return (learning.subject_inputs(subject)
+            + f'<input type="hidden" name="page_version" value="{candidate["page_version_id"]}">'
             f'<input type="hidden" name="claim" value="{candidate["claim_key"]}">')
 
 
@@ -269,9 +264,9 @@ def panel(connection, subject):
     else:
         offer = ('<p class="meta">No supported prompts: recall needs reviewed knowledge-page claims '
                  'whose cited passage is retained.</p>')
-    where, params = learning._match(subject, table='r')
+    where, params = learning.subject_filter(subject, table='r')
     recent = connection.execute(
-        "SELECT r.id, r.created_at FROM recall_attempts r" + learning._join('r') + "WHERE " + where
+        "SELECT r.id, r.created_at FROM recall_attempts r" + learning.alias_join('r') + "WHERE " + where
         + " AND r.outcome='answered' ORDER BY r.id DESC LIMIT ?", params + (RECENT_ATTEMPTS,)).fetchall()
     answers = ''
     if recent:

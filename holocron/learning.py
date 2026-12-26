@@ -39,6 +39,11 @@ class Subject(NamedTuple):
         return f'source:{self.item_id}' if self.kind == 'source' else f'topic:{self.topic}'
 
     @property
+    def ref(self):
+        """The form value that ``parse_subject`` resolves back to this subject."""
+        return str(self.item_id) if self.kind == 'source' else self.topic
+
+    @property
     def href(self):
         if self.kind == 'source':
             return f'/learn/sources/{self.item_id}'
@@ -92,23 +97,26 @@ def parse_subject(connection, kind, ref):
     return subject
 
 
-def _match(subject, alias='a', table='p'):
-    """SQL predicate and parameters selecting rows that belong to a subject."""
+def subject_filter(subject, alias='a', table='p'):
+    """SQL predicate and parameters selecting rows of ``table`` that belong to a subject.
+
+    Pair with ``alias_join(table, alias)`` so topic rows follow renames and merges.
+    """
     if subject.kind == 'source':
         return f"{table}.subject_kind='source' AND {table}.item_id=?", (subject.item_id,)
     return (f"{table}.subject_kind='topic' AND COALESCE({alias}.topic,{table}.topic)=?", (subject.topic,))
 
 
-def _join(table='p', alias='a'):
+def alias_join(table='p', alias='a'):
     return f' LEFT JOIN topic_aliases {alias} ON {alias}.original={table}.topic '
 
 
 def progress(connection, subject):
     """Return {state: marked_at or None} for the owner's current judgments."""
-    where, params = _match(subject)
+    where, params = subject_filter(subject)
     marks = dict.fromkeys(STATES)
     for state, at in connection.execute(
-            'SELECT p.state, MIN(p.marked_at) FROM learning_progress p' + _join() + 'WHERE ' + where
+            'SELECT p.state, MIN(p.marked_at) FROM learning_progress p' + alias_join() + 'WHERE ' + where
             + ' GROUP BY p.state', params):
         marks[state] = at
     return marks
@@ -136,9 +144,9 @@ def set_progress(connection, subject, state, marked, *, now=None):
             'INSERT INTO learning_progress (subject_kind,item_id,topic,state,marked_at) VALUES (?,?,?,?,?)',
             (subject.kind, subject.item_id, subject.topic, state, at))
     else:
-        where, params = _match(subject)
+        where, params = subject_filter(subject)
         connection.execute(
-            'DELETE FROM learning_progress WHERE id IN (SELECT p.id FROM learning_progress p' + _join()
+            'DELETE FROM learning_progress WHERE id IN (SELECT p.id FROM learning_progress p' + alias_join()
             + 'WHERE ' + where + ' AND p.state=?)', params + (state,))
     record_activity(connection, subject, 'progress_marked' if marked else 'progress_cleared', state=state, now=at)
     return True
@@ -148,9 +156,9 @@ def history(connection, subject, *, limit=HISTORY_LIMIT):
     """Return the newest activity events for a subject."""
     if type(limit) is not int or not 1 <= limit <= 200:
         raise ValueError('Choose a limit from 1 to 200.')
-    where, params = _match(subject, table='l')
+    where, params = subject_filter(subject, table='l')
     rows = connection.execute(
-        'SELECT l.id, l.event, l.state, l.created_at FROM learning_activity l' + _join('l')
+        'SELECT l.id, l.event, l.state, l.created_at FROM learning_activity l' + alias_join('l')
         + 'WHERE ' + where + ' ORDER BY l.id DESC LIMIT ?', params + (limit,))
     return [dict(id=i, event=event, state=state, at=at) for i, event, state, at in rows]
 
@@ -171,9 +179,15 @@ def subjects(connection, *, limit=PAGE_SIZE, offset=0):
         "SELECT 'source', p.item_id, NULL, MAX(p.marked_at) FROM learning_progress p "
         "WHERE p.subject_kind='source' GROUP BY p.item_id "
         "UNION ALL SELECT 'topic', NULL, COALESCE(a.topic,p.topic), MAX(p.marked_at) FROM learning_progress p"
-        + _join() + "WHERE p.subject_kind='topic' GROUP BY COALESCE(a.topic,p.topic) "
+        + alias_join() + "WHERE p.subject_kind='topic' GROUP BY COALESCE(a.topic,p.topic) "
         'ORDER BY 4 DESC, 1, 2, 3 LIMIT ? OFFSET ?', (limit, offset))
     return [Subject(kind, item, topic) for kind, item, topic, _ in rows]
+
+
+def subject_inputs(subject):
+    """Hidden form inputs identifying a subject for any /learn POST handler."""
+    return (f'<input type="hidden" name="kind" value="{subject.kind}">'
+            f'<input type="hidden" name="ref" value="{escape(subject.ref)}">')
 
 
 def link(subject, label='Learning progress'):
@@ -188,7 +202,6 @@ def _badges(marks):
 
 
 def _controls(subject, marks):
-    ref = str(subject.item_id) if subject.kind == 'source' else subject.topic
     cards = []
     for state in STATES:
         marked = marks[state] is not None
@@ -199,9 +212,8 @@ def _controls(subject, marks):
             f'<h3>{LABELS[state]}</h3><p class="meta">{HINTS[state]}</p>'
             f'<p class="learn-status" aria-live="polite">{status}</p>'
             '<form method="post" action="/learn/progress">'
-            f'<input type="hidden" name="kind" value="{subject.kind}">'
-            f'<input type="hidden" name="ref" value="{escape(ref)}">'
-            f'<input type="hidden" name="state" value="{state}">'
+            + subject_inputs(subject)
+            + f'<input type="hidden" name="state" value="{state}">'
             f'<button class="btn sm{"" if marked else " primary"}" name="value" value="{action}">{label}</button>'
             '</form></article>')
     return '<section class="learn-states" aria-label="Learning progress">' + ''.join(cards) + '</section>'

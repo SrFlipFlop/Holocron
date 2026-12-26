@@ -71,9 +71,9 @@ def ready(connection, *, now=None, limit=READY_LIMIT):
 
 
 def _clear(connection, subject):
-    where, params = learning._match(subject, table='v')
+    where, params = learning.subject_filter(subject, table='v')
     connection.execute('DELETE FROM learning_revisits WHERE id IN (SELECT v.id FROM learning_revisits v'
-                       + learning._join('v') + 'WHERE ' + where + ')', params)
+                       + learning.alias_join('v') + 'WHERE ' + where + ')', params)
 
 
 def request(connection, subject, after, *, now=None):
@@ -101,10 +101,10 @@ def postpone(connection, subject, after, *, now=None):
     if current is None:
         raise ValueError('There is no open revisit to postpone for this subject.')
     base = max(now, datetime.fromisoformat(current['due_at']))
-    where, params = learning._match(subject, table='v')
+    where, params = learning.subject_filter(subject, table='v')
     connection.execute(
         'UPDATE learning_revisits SET due_at=?, updated_at=? WHERE id IN (SELECT v.id FROM learning_revisits v'
-        + learning._join('v') + 'WHERE ' + where + ')',
+        + learning.alias_join('v') + 'WHERE ' + where + ')',
         (_stamp(base + timedelta(days=PRESETS[after][0])), _stamp(now)) + params)
     learning.record_activity(connection, subject, 'revisit_postponed', now=_stamp(now))
 
@@ -138,9 +138,7 @@ def submit(connection, fields):
 
 
 def _hidden(subject, back=None):
-    ref = str(subject.item_id) if subject.kind == 'source' else subject.topic
-    return (f'<input type="hidden" name="kind" value="{subject.kind}">'
-            f'<input type="hidden" name="ref" value="{escape(ref)}">'
+    return (learning.subject_inputs(subject)
             + (f'<input type="hidden" name="back" value="{back}">' if back else ''))
 
 
