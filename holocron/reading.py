@@ -396,7 +396,7 @@ def _store(connection, selection, now):
     return selection_id
 
 
-def current(connection, now=None, *, rebuild=False):
+def current(connection, now=None):
     """Return the stable selection for this period, building and storing one when needed.
 
     A stored selection is reused while its period and budget match, so reloading never
@@ -405,7 +405,7 @@ def current(connection, now=None, *, rebuild=False):
     """
     now = now or _now()
     existing = stored_current(connection)
-    fresh = (not rebuild and existing and existing['period'] == period(connection, now)
+    fresh = (existing and existing['period'] == period(connection, now)
              and existing['budget'] == budget(connection))
     if fresh and existing['refill_pending']:
         return _refill(connection, existing, now)
@@ -414,44 +414,32 @@ def current(connection, now=None, *, rebuild=False):
     selection = build(connection, now)
     if fresh and not selection['items']:
         return existing   # still nothing to suggest: keep the stored empty selection instead of adding rows
-    nested = connection.in_transaction
-    try:
-        connection.execute('SAVEPOINT reading_selection' if nested else 'BEGIN IMMEDIATE')
-    except sqlite3.OperationalError:
-        return selection
-    try:
+
+    def work():
         latest = stored_current(connection)
-        if (not rebuild and latest and latest['id'] != (existing or {}).get('id')
+        if (latest and latest['id'] != (existing or {}).get('id')
                 and latest['period'] == selection['period'] and latest['budget'] == selection['budget']):
-            stored = latest   # another request stored this period's selection first
-        else:
-            stored = get(connection, _store(connection, selection, now))
-        connection.execute('RELEASE SAVEPOINT reading_selection' if nested else 'COMMIT')
-        return stored
-    except sqlite3.OperationalError:
-        if nested:
-            connection.execute('ROLLBACK TO SAVEPOINT reading_selection')
-            connection.execute('RELEASE SAVEPOINT reading_selection')
-        elif connection.in_transaction:
-            connection.rollback()
-        return selection
+            return latest   # another request stored this period's selection first
+        return get(connection, _store(connection, selection, now))
+
+    return _locked(connection, work, selection)
 
 
 def _locked(connection, work, fallback):
     """Run ``work()`` in a short write transaction; a busy database returns ``fallback``."""
     nested = connection.in_transaction
     try:
-        connection.execute('SAVEPOINT reading_refill' if nested else 'BEGIN IMMEDIATE')
+        connection.execute('SAVEPOINT reading_write' if nested else 'BEGIN IMMEDIATE')
     except sqlite3.OperationalError:
         return fallback
     try:
         result = work()
-        connection.execute('RELEASE SAVEPOINT reading_refill' if nested else 'COMMIT')
+        connection.execute('RELEASE SAVEPOINT reading_write' if nested else 'COMMIT')
         return result
     except sqlite3.OperationalError:
         if nested:
-            connection.execute('ROLLBACK TO SAVEPOINT reading_refill')
-            connection.execute('RELEASE SAVEPOINT reading_refill')
+            connection.execute('ROLLBACK TO SAVEPOINT reading_write')
+            connection.execute('RELEASE SAVEPOINT reading_write')
         elif connection.in_transaction:
             connection.rollback()
         return fallback
