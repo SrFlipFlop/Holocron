@@ -173,7 +173,8 @@ def submit(connection, fields):
         raise ValueError('You flagged this prompt as poor; take the next prompt.')
     answer = None
     if action == 'answer':
-        answer = fields.get('answer', '').strip()
+        # Browsers submit textarea line breaks as CRLF; count and store them once, like reflections.
+        answer = fields.get('answer', '').replace('\r\n', '\n').strip()
         if not answer or len(answer) > MAX_ANSWER or not (answer.replace('\n', '').replace('\r', '')
                                                          .replace('\t', '').isprintable()):
             raise ValueError(f'Write an answer of 1–{MAX_ANSWER} characters before revealing guidance.')

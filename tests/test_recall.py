@@ -238,6 +238,16 @@ class RecallPracticeTest(unittest.TestCase):
         self.assertEqual(self.request('/learn/recall', data=duplicate)[0], 400)
         self.assertEqual(self.recall_counts(), (0, 0, 0))
 
+    def test_browser_line_breaks_count_once_toward_the_answer_limit(self):
+        # Browsers submit textarea line breaks as CRLF while maxlength counts them once.
+        self.published('Alpha')
+        typed = 'a' * (recall.MAX_ANSWER - 3) + '\n\nb'
+        status, body, url = self.answer('source', 1, 1, 0, answer=typed.replace('\n', '\r\n'))
+        self.assertEqual(status, 200, body)
+        self.assertTrue(url.endswith('/learn/recall/1'))
+        with sqlite3.connect(self.database) as connection:
+            self.assertEqual(connection.execute('SELECT answer FROM recall_attempts').fetchone()[0], typed)
+
     def test_recall_attempts_are_append_only(self):
         self.published('Alpha')
         self.answer('source', 1, 1, 0)
