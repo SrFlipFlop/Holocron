@@ -158,12 +158,20 @@ class ExerciseTest(unittest.TestCase):
         # The model may also decline when evidence does not support the goal.
         path, _ = self.ask(goal)
         declined = dict(status='insufficient', summary='The source does not address build hardening.',
-                        prerequisites=[], steps=[], limitations=['Only one short excerpt.'], self_check=[], citations=[])
+                        prerequisites=[], steps=[], limitations=['Only one <b>short</b> excerpt.'], self_check=[],
+                        citations=[])
         self.assertEqual(process_next(self.database, analyzer=lambda _: declined), 'proposed')
+        self.stop_server()
+        self.start_server()
         body = self.request(path)[1]
         self.assertIn('No exercise suggested', body)
         self.assertIn('does not address build hardening', body)
+        insufficient = body.split('exercise-insufficient')[1].split('</section>')[0]
+        self.assertIn('<h3>Limitations</h3>', insufficient)
+        self.assertIn('<li>Only one &lt;b&gt;short&lt;/b&gt; excerpt.</li>', insufficient)
         self.assertNotIn('Suggested steps', body)
+        self.assertNotIn('Private reflection', body)
+        self.assertEqual(self.request(f'{path}/reflection', data=dict(reflection='x'))[0], 400)
         self.assertEqual(self.progress_rows(), 0)
 
     def test_model_output_must_cite_supplied_evidence_verbatim(self):
@@ -173,7 +181,15 @@ class ExerciseTest(unittest.TestCase):
         passage_id, _ = self.passage()
         with db.connect(self.database) as connection:
             request = exercises.payload(connection, 1)
+        insufficient = dict(status='insufficient', summary=' Not enough. ', prerequisites=[], steps=[],
+                            limitations=[' Only an excerpt. '], self_check=[], citations=[])
+        self.assertEqual(exercises.validate(insufficient, request),
+                         dict(insufficient, summary='Not enough.', limitations=['Only an excerpt.']))
         bad = [
+            dict(insufficient, steps=['Do it.']),
+            dict(insufficient, prerequisites=['Know it.']),
+            dict(insufficient, self_check=['Check it?']),
+            dict(insufficient, limitations=['x' * 601]),
             suggestion(passage_id + 50),
             suggestion(passage_id, quote='an invented sentence'),
             suggestion(passage_id, citations=[]),
@@ -268,8 +284,20 @@ class ExerciseTest(unittest.TestCase):
         form = dict(kind='source', ref='1', state='applied', value='mark')
         self.assertEqual(self.request('/learn/progress', data=form)[0], 200)
         self.assertIn('You marked this subject applied on', self.request(path)[1])
-        # Blank input clears the reflection; oversized input is rejected.
-        self.assertEqual(self.request(f'{path}/reflection', data=dict(reflection='x' * 4001))[0], 400)
+        # Blank input clears the reflection; oversized input is rejected but shown again, never stored.
+        typed = '<i>typed</i> ' + 'x' * 4000
+        status, body, _ = self.request(f'{path}/reflection', data=dict(reflection=typed))
+        self.assertEqual(status, 400)
+        self.assertIn('role="alert"', body)
+        self.assertIn('Keep the reflection under 4000', body)
+        self.assertIn('Suggested steps', body)
+        self.assertIn(f'>&lt;i&gt;typed&lt;/i&gt; {"x" * 4000}</textarea>', body)
+        self.assertNotIn('<i>typed</i>', body)
+        self.assertNotIn(PRIVATE, body)  # the typed text replaces the saved one on the form
+        status, body, _ = self.request(f'{path}/reflection', data=dict(reflection='bad\x00 text'))
+        self.assertEqual(status, 400)
+        self.assertIn('>bad text</textarea>', body)
+        self.assertEqual(self.scalar('SELECT body FROM exercise_reflections'), f'{PRIVATE} <i>went well</i>')
         self.assertIn(PRIVATE, self.request(path)[1])
         self.request(f'{path}/reflection', data=dict(reflection='  '))
         self.assertEqual(self.scalar('SELECT COUNT(*) FROM exercise_reflections'), 0)
