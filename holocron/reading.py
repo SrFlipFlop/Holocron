@@ -15,7 +15,10 @@ time fits the owner's time budget (default 15 minutes, stored in
 Selections are persisted and stable for one *period*: the owner's local calendar
 day in the scheduling timezone. Reloading shows the same selection; a new day,
 a budget change or an explicit refresh builds a fresh one. A new selection is
-bounded by the budget like any other: there is no backlog of missed days. Identical
+bounded by the budget like any other: there is no backlog of missed days. Each build
+ranks at most ``CANDIDATE_LIMIT`` candidates: mostly the most recently retained, plus a daily
+rotating share of older unread items (never-suggested first), so the bounded rating cost does
+not starve older material. Identical
 retained content under several items is suggested once, and not at all once a copy
 was opened or dismissed.
 
@@ -31,7 +34,7 @@ items. Dismissing an item removes it from today's selection at once and marks th
 reshuffling the rest. Reactions and restores apply from the next build (new day, budget change or
 Rebuild), so a reload never reshuffles because of them.
 """
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from html import escape
 import json
 import math
@@ -46,7 +49,7 @@ WORDS_PER_MINUTE = 230
 DEFAULT_BUDGET = 15
 MIN_BUDGET = 5
 MAX_BUDGET = 240
-CANDIDATE_LIMIT = 200   # most recently retained unread items considered per build
+CANDIDATE_LIMIT = 200   # unread items considered per build: mostly recent, a quarter rotating older ones
 MAX_ITEMS = 12          # a selection stays short even with a generous budget
 WORD_LIMIT = 200_000    # stop counting words in absurdly long retained texts
 
@@ -113,13 +116,46 @@ def estimate(words, coverage):
     return max(1, math.ceil(words / WORDS_PER_MINUTE)), coverage != 'full'
 
 
-def candidates(connection, current_period, *, limit=CANDIDATE_LIMIT):
-    """Unread, readable items: latest retained version with text, not resolved, never opened.
+def _rotate(rows, count, turn):
+    """Return ``count`` rows starting at a window that advances by ``count`` each turn, wrapping around."""
+    if len(rows) <= count:
+        return list(rows)
+    start = (turn * count) % len(rows)
+    return rows[start:start + count] + rows[:max(0, start + count - len(rows))]
 
-    Bounded to the ``limit`` most recently retained items before any rating work.
+
+def _bounded(rows, limit, current_period):
+    """Bound eligible rows (newest first) to ``limit`` before any rating work, fairly.
+
+    ``limit - limit // 4`` slots go to the most recently retained items; the remaining quarter rotates
+    through older unread items, one window per day (the period's day number picks the window), so every
+    older item is considered within ``ceil(older / slots)`` days. Older items never suggested before fill
+    those slots first; previously suggested ones only fill what is left. Each element of ``rows`` ends
+    with a ``suggested`` flag.
     """
+    if len(rows) <= limit:
+        return rows
+    older_slots = limit // 4
+    recent, rest = rows[:limit - older_slots], rows[limit - older_slots:]
+    turn = date.fromisoformat(current_period).toordinal()
+    fresh = sorted((row for row in rest if not row[-1]), key=lambda row: row[2])
+    seen = sorted((row for row in rest if row[-1]), key=lambda row: row[2])
+    picked = _rotate(fresh, older_slots, turn)
+    picked += _rotate(seen, older_slots - len(picked), turn)
+    return recent + sorted(picked, key=lambda row: -row[2])
+
+
+def candidates(connection, current_period, *, limit=None):
+    """Unread, readable items: latest retained version with text, not resolved, never opened or dismissed.
+
+    Bounded to ``limit`` (default ``CANDIDATE_LIMIT``) items before any rating work, because rating
+    refreshes are the expensive step: mostly the most recently retained, plus a daily rotating share of
+    older unread items so they are not starved (see ``_bounded``).
+    """
+    limit = CANDIDATE_LIMIT if limit is None else limit
     rows = connection.execute(
-        'SELECT i.id, i.original_url, v.id, v.title, v.publisher, v.coverage, v.content_fingerprint '
+        'SELECT i.id, i.original_url, v.id, v.title, v.publisher, v.coverage, v.content_fingerprint, '
+        'EXISTS (SELECT 1 FROM reading_selection_items r WHERE r.item_id=i.id) '
         'FROM source_items i JOIN source_versions v '
         'ON v.id=(SELECT MAX(id) FROM source_versions WHERE item_id=i.id) '
         "WHERE i.status<>'resolved' "
@@ -128,16 +164,15 @@ def candidates(connection, current_period, *, limit=CANDIDATE_LIMIT):
         'AND NOT EXISTS (SELECT 1 FROM reading_selection_items r WHERE r.item_id=i.id AND r.opened_at IS NOT NULL) '
         'AND NOT EXISTS (SELECT 1 FROM reading_feedback f WHERE f.item_id=i.id AND f.dismissed_at IS NOT NULL) '
         'AND EXISTS (SELECT 1 FROM passages p WHERE p.version_id=v.id AND trim(p.text)<>\'\') '
-        'ORDER BY v.id DESC LIMIT ?', (limit,)).fetchall()
+        'ORDER BY v.id DESC').fetchall()
     # A copy of something already opened or dismissed (same retained content under another item) is not new.
     done = {row[0] for row in connection.execute(
         'SELECT DISTINCT content_fingerprint FROM source_versions WHERE content_fingerprint IS NOT NULL AND item_id IN '
         '(SELECT item_id FROM reading_selection_items WHERE opened_at IS NOT NULL '
         'UNION SELECT item_id FROM reading_feedback WHERE dismissed_at IS NOT NULL)')}
+    rows = _bounded([row for row in rows if row[6] is None or row[6] not in done], limit, current_period)
     found = {}
-    for item_id, url, version_id, title, publisher, coverage, content in rows:
-        if content is not None and content in done:
-            continue
+    for item_id, url, version_id, title, publisher, coverage, content, _ in rows:
         found[item_id] = dict(item_id=item_id, url=url, version_id=version_id, title=title or f'Source item #{item_id}',
                               publisher=publisher or '', coverage=coverage or 'excerpt', content=content, words=0,
                               figures=False, code=False, discussion='', repeat=False)

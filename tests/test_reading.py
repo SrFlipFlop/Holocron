@@ -360,6 +360,38 @@ class ReadingSelectionTest(unittest.TestCase):
         self.assertIn("2 items · 20 of 20 minutes", body)
         self.assertIn('value="20"', body.split('id="reading-minutes"', 1)[1][:200])
 
+    def test_old_unread_items_rotate_into_the_bounded_candidate_set(self):
+        # Four slots: three for the most recently retained items, one rotating through older unread ones.
+        old = self.seed("old", "Old but excellent", 2)
+        self.rate(old, 5)
+        older = [self.seed(f"m{n}", f"Middle {n}", 2) for n in range(3)]
+        recent = [self.seed(f"n{n}", f"New {n}", 2) for n in range(3)]
+        for item in older + recent:
+            self.rate(item, 1)
+        days = [DAY1 + timedelta(days=n) for n in range(4)]
+        with patch.object(reading, "CANDIDATE_LIMIT", 4):
+            with db.connect(self.database) as connection:
+                pools = [[c["item_id"] for c in reading.candidates(connection, reading.period(connection, day))]
+                         for day in days]
+                # Deterministic: the same day always considers the same items.
+                self.assertEqual(pools[0], [c["item_id"] for c in reading.candidates(
+                    connection, reading.period(connection, days[0]))])
+            for pool in pools:
+                self.assertEqual(len(pool), 4)
+                self.assertTrue(set(recent) <= set(pool), pool)
+            # Over as many days as there are older items, each older item gets its turn exactly once.
+            rotated = [next(iter(set(pool) - set(recent))) for pool in pools]
+            self.assertEqual(sorted(rotated), sorted([old, *older]))
+            day = days[rotated.index(old)]
+            self.view(day)
+            self.assertEqual(self.ids()[0], old)   # an old unread item can be suggested, and wins on its rating
+            # Never-suggested older items take the rotating slot before ones already suggested.
+            with db.connect(self.database) as connection:
+                later = [[c["item_id"] for c in reading.candidates(
+                    connection, reading.period(connection, day + timedelta(days=n)))] for n in range(1, 4)]
+            self.assertNotIn(old, {item for pool in later for item in pool})
+            self.assertEqual(sorted(next(iter(set(pool) - set(recent))) for pool in later), sorted(older))
+
     def test_local_day_follows_the_scheduling_timezone(self):
         self.seed("tz", "TZ", 2)
         with db.connect(self.database) as connection:
