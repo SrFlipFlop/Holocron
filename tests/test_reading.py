@@ -320,6 +320,46 @@ class ReadingSelectionTest(unittest.TestCase):
         self.assertIn("2 items · 20 of 20 minutes", body)
         self.assertEqual(self.post("/reading/refresh", {"x": "1"})[0], 400)
 
+    def test_budget_can_be_set_from_settings_with_the_same_rules(self):
+        self.seed("s1", "S1", 10)
+        self.seed("s2", "S2", 10)
+        self.view()
+        first = self.selection()
+        self.assertEqual(len(first["items"]), 1)
+        status, body, _ = self.request("/settings")
+        self.assertEqual(status, 200)
+        self.assertIn('<input id="rt-reading-budget" name="reading_budget_minutes" type="number" inputmode="numeric" '
+                      'min="5" max="240" step="1" required value="15">', body)
+        form = body.split('<form class="rt-form" method="post" action="/settings">', 1)[1].split("</form>", 1)[0]
+        self.assertIn('name="reading_budget_minutes"', form)
+        self.assertIn('name="csrf_token"', form)
+        for bad in ("4", "241", "abc", "", "10.5", "<b>"):
+            status, body, _ = self.request("/settings", data={"reading_budget_minutes": bad})
+            self.assertEqual(status, 400, bad)
+            self.assertIn("Choose a reading time from 5 to 240 minutes.", body)
+            self.assertNotIn('value="<b>"', body)
+        self.assertEqual(self.request("/settings", data={"reading_budget_minutes": "20"}, password=None)[0], 401)
+        self.assertEqual(self.request("/settings", data={"reading_budget_minutes": "20"}, csrf=False)[0], 403)
+        with db.connect(self.database) as connection:
+            self.assertEqual(reading.budget(connection), 15)
+        # Other settings forms that omit the field keep the stored budget.
+        self.assertEqual(self.request("/settings", data={"timezone": "UTC"})[0], 200)
+        with db.connect(self.database) as connection:
+            self.assertEqual(reading.budget(connection), 15)
+        self.assertEqual(self.request("/settings", data={"reading_budget_minutes": " 20 "})[0], 200)
+        self.restart()
+        with db.connect(self.database) as connection:
+            self.assertEqual(reading.budget(connection), 20)
+        self.assertIn('name="reading_budget_minutes" type="number" inputmode="numeric" min="5" max="240" step="1" '
+                      'required value="20"', self.request("/settings")[1])
+        # The budget change builds a fresh selection, exactly as when it is saved on /reading.
+        body = self.view()
+        rebuilt = self.selection()
+        self.assertNotEqual(rebuilt["id"], first["id"])
+        self.assertEqual((rebuilt["budget"], len(rebuilt["items"])), (20, 2))
+        self.assertIn("2 items · 20 of 20 minutes", body)
+        self.assertIn('value="20"', body.split('id="reading-minutes"', 1)[1][:200])
+
     def test_local_day_follows_the_scheduling_timezone(self):
         self.seed("tz", "TZ", 2)
         with db.connect(self.database) as connection:

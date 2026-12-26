@@ -79,10 +79,21 @@ def budget(connection):
 
 
 def set_budget(connection, minutes):
-    """Store a new budget; the current selection is rebuilt the next time it is viewed."""
+    """Store a new budget; the current selection is rebuilt the next time it is viewed.
+
+    Both ``POST /reading/budget`` and the ``/settings`` form (``reading_budget_minutes``) land here.
+    """
     if type(minutes) is not int or not MIN_BUDGET <= minutes <= MAX_BUDGET:
         raise ValueError(f'Choose a reading time from {MIN_BUDGET} to {MAX_BUDGET} minutes.')
     connection.execute('UPDATE runtime_settings SET reading_budget_minutes=? WHERE id=1', (minutes,))
+
+
+def parse_budget(raw):
+    """Parse a submitted budget (whole minutes, ``MIN_BUDGET``–``MAX_BUDGET``) or raise ValueError."""
+    raw = raw.strip() if isinstance(raw, str) else ''
+    if not re.fullmatch(r'\d{1,3}', raw) or not MIN_BUDGET <= int(raw) <= MAX_BUDGET:
+        raise ValueError(f'Choose a reading time from {MIN_BUDGET} to {MAX_BUDGET} minutes.')
+    return int(raw)
 
 
 def period(connection, now=None):
@@ -576,10 +587,9 @@ def handle_post(connection, route, fields):
         raise ValueError('Submit each field once.')
     values = {key: value[0] for key, value in fields.items()}
     if action == 'budget':
-        raw = values.get('minutes', '').strip()
-        if set(values) != {'minutes'} or not re.fullmatch(r'\d{1,3}', raw):
+        if set(values) != {'minutes'}:
             raise ValueError(f'Choose a reading time from {MIN_BUDGET} to {MAX_BUDGET} minutes.')
-        set_budget(connection, int(raw))   # the next view rebuilds because the budget changed
+        set_budget(connection, parse_budget(values['minutes']))   # the next view rebuilds: the budget changed
         return '/reading'
     if action == 'rate':
         reaction = values.get('reaction', '')
