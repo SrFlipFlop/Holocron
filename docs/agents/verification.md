@@ -10,6 +10,10 @@ From the repository root, run:
 python3 -m unittest discover -s tests -v
 ```
 
+For a faster run, `python3 scripts/run_tests_parallel.py` starts each test module in its own process (`-j N` limits the processes; name modules to run a subset). It prints output only for failing modules and exits non-zero on any failure. Use the serial command above as the reference when a parallel failure needs a second look. On 2026-12-26 the full suite of 572 tests took about 76 s serially and 18 s with 15 processes on an Apple silicon Mac.
+
+[Continuous integration](../../.github/workflows/tests.yml) runs on every push and pull request with Python 3.12 and 3.13 on Ubuntu: it installs `requirements.txt`, byte-compiles `holocron`, `scripts` and `tests`, then runs the parallel suite. The checkout fetches full history because one migration test reads a legacy schema with `git show`. Browser scripts and live trials are not part of CI.
+
 The tests start a local HTTP server on an ephemeral port with a temporary SQLite database, submit the same form as the browser, process a fixed source and model result through the durable worker, restart the server, and read the item back. They check authentication, note and provenance retention, one item and job for repeated URLs, separate items for independent publishers, input rejection, summaries, cited passages, missing support, private-note exclusion, provider failure, and retry. The fixture source contains an embedded instruction; the worker treats it as source text rather than a command. The temporary database is removed after each test.
 
 ## Check capture defaults and recovery (#56)

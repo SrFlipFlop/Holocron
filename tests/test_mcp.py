@@ -45,7 +45,7 @@ class LocalMcpTest(unittest.TestCase):
             credentials=self.credentials,
         )
         import threading
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         self.thread.start()
         self.base = f"http://127.0.0.1:{self.server.server_port}"
 

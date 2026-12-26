@@ -27,7 +27,7 @@ class SnapshotTest(unittest.TestCase):
         self.server = create_server("127.0.0.1", 0, database, "test-secret",
                                     credentials=database.with_name("fixture-auth.json"))
         self.base = f"http://127.0.0.1:{self.server.server_port}"
-        self.thread = threading.Thread(target=self.server.serve_forever)
+        self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01})
         self.thread.start()
         try:
             yield

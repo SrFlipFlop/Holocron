@@ -769,7 +769,7 @@ class PersonalAcquisitionTest(unittest.TestCase):
 
             # Explicit owner retry upgrades manual capture to 'personal' and succeeds without pre-listing host.
             legacy_server = app.create_server("127.0.0.1", 0, legacy_db, "test-secret")
-            thread = threading.Thread(target=legacy_server.serve_forever, daemon=True)
+            thread = threading.Thread(target=legacy_server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
             thread.start()
             try:
                 conn = http.client.HTTPConnection("127.0.0.1", legacy_server.server_port, timeout=5)

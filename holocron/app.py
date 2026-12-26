@@ -622,25 +622,28 @@ class CaptureHandler(BaseHTTPRequestHandler):
             if self.path == "/settings/mcp-token":
                 if set(fields) != {"action"} or len(fields["action"]) != 1:
                     raise ValueError("Submit a single MCP token action (generate or revoke).")
+                # Respond only after the connection commits, so a client that
+                # acts on the response always sees the new token state.
                 with connect(self.server.database) as connection:
                     result = runtime.manage_mcp_token(connection, fields["action"][0])
-                    if wants_json:
-                        self.respond(
-                            200,
-                            json.dumps(result),
-                            content_type="application/json; charset=utf-8",
-                            csp="default-src 'none'",
+                    if not wants_json:
+                        body = runtime.render(
+                            connection,
+                            self.server.credentials,
+                            getattr(self.server, "supervisor", None),
+                            mcp_token=result.get("token"),
+                            mcp_notice="Local MCP bearer token revoked and endpoint disabled." if result.get("revoked") else None,
                         )
-                        return
-                    body = runtime.render(
-                        connection,
-                        self.server.credentials,
-                        getattr(self.server, "supervisor", None),
-                        mcp_token=result.get("token"),
-                        mcp_notice="Local MCP bearer token revoked and endpoint disabled." if result.get("revoked") else None,
+                        shell = workspace.shell_context(connection, "/settings", credentials=self.server.credentials)
+                if wants_json:
+                    self.respond(
+                        200,
+                        json.dumps(result),
+                        content_type="application/json; charset=utf-8",
+                        csp="default-src 'none'",
                     )
-                    shell = workspace.shell_context(connection, "/settings", credentials=self.server.credentials)
-                self.respond(200, page("Settings", body, active="/settings", shell=shell))
+                else:
+                    self.respond(200, page("Settings", body, active="/settings", shell=shell))
                 return
             if self.path == "/settings":
                 if any(len(values) != 1 for values in fields.values()):
