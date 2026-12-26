@@ -315,25 +315,35 @@ def build(connection, now=None):
     ranked, rated = rank(connection, current)
     ranked = distinct(ranked)
     picked, total, skipped_long, over = choose(ranked, minutes_budget)
+    notes = _notes(connection, budget_minutes=minutes_budget, available=len(ranked), chosen=len(picked),
+                   total=total, skipped_long=skipped_long, over=over)
+    items = [_entry(candidate, rated, number, over and number == 1) for number, candidate in enumerate(picked, 1)]
+    return dict(period=current, budget=minutes_budget, total=total, candidate_count=len(ranked), notes=notes,
+                items=items, created_at=_stamp(now))
+
+
+def _notes(connection, *, budget_minutes, available, chosen, total, skipped_long, over):
+    """Explain a selection: ``available`` candidates, ``chosen`` of them in it, ``total`` minutes.
+
+    Shared by new selections and refills so the stored notes always describe what is shown.
+    """
     notes = []
-    if not ranked:
+    if not available:
         notes.append(_empty_reason(connection))
     elif over:
-        notes.append(f'Nothing unread fits in {minutes_budget} minutes. The best match is offered anyway and is '
+        notes.append(f'Nothing unread fits in {budget_minutes} minutes. The best match is offered anyway and is '
                      'marked as longer than your budget; read part of it now or come back with more time.')
     else:
         if skipped_long:
             notes.append(f'{skipped_long} other unread item{"s were" if skipped_long != 1 else " was"} longer than '
                          'the time left and stayed out of this selection.')
-        if len(picked) == len(ranked) and total < minutes_budget:
+        if chosen == available and total < budget_minutes:
             notes.append(f'Only {total} minute{"s" if total != 1 else ""} of unread material is available, so this '
-                         f'selection is shorter than your {minutes_budget}-minute budget rather than padded.')
-    if ranked and not priorities.active(connection):
+                         f'selection is shorter than your {budget_minutes}-minute budget rather than padded.')
+    if available and not priorities.active(connection):
         notes.append('No active priorities yet, so relevance relies on quality, novelty and usefulness. '
                      'Add priorities to steer selections.')
-    items = [_entry(candidate, rated, number, over and number == 1) for number, candidate in enumerate(picked, 1)]
-    return dict(period=current, budget=minutes_budget, total=total, candidate_count=len(ranked), notes=notes,
-                items=items, created_at=_stamp(now))
+    return notes
 
 
 def _empty_reason(connection):
@@ -343,8 +353,8 @@ def _empty_reason(connection):
     if not retained:
         return ('Nothing is retained in your library yet. Capture links from Home; items appear here once their text '
                 'is retained.')
-    return ('Everything retained has already been opened from a selection. New captures will appear here once their '
-            'text is retained.')
+    return ('Everything retained has already been opened or dismissed from a selection. New captures will appear '
+            'here once their text is retained.')
 
 
 def _load(connection, row):
@@ -464,17 +474,22 @@ def _refill(connection, existing, now):
                         seen={c['content'] for c in ranked if c['item_id'] in kept and c['content'] is not None})
         used = sum(i['minutes'] for i in latest['items'])
         if latest['items']:
-            picked, added, _, over = choose(pool, latest['budget'] - used,
-                                            max_items=MAX_ITEMS - len(latest['items']))
+            picked, added, skipped_long, over = choose(pool, latest['budget'] - used,
+                                                       max_items=MAX_ITEMS - len(latest['items']))
             if over:
-                picked, added = [], 0
+                picked, added, skipped_long, over = [], 0, len(pool), False
         else:
-            picked, added, _, over = choose(pool, latest['budget'])
+            picked, added, skipped_long, over = choose(pool, latest['budget'])
         start = max((i['rank'] for i in latest['items']), default=0)
         _insert_items(connection, latest['id'], [_entry(c, rated, start + n, over and not latest['items'] and n == 1)
                                                 for n, c in enumerate(picked, 1)])
-        connection.execute('UPDATE reading_selections SET total_minutes=?, refill_pending=0 WHERE id=?',
-                           (used + added, latest['id']))
+        # Kept items (opened ones included) were candidates when the selection was built, so they count.
+        kept_count = len(latest['items'])
+        notes = _notes(connection, budget_minutes=latest['budget'], available=kept_count + len(pool),
+                       chosen=kept_count + len(picked), total=used + added, skipped_long=skipped_long, over=over)
+        connection.execute('UPDATE reading_selections SET total_minutes=?, candidate_count=?, notes_json=?, '
+                           'refill_pending=0 WHERE id=?',
+                           (used + added, kept_count + len(pool), json.dumps(notes), latest['id']))
         return get(connection, latest['id'])
 
     return _locked(connection, work, existing)
