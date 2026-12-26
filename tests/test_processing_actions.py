@@ -17,7 +17,7 @@ class ProcessingActionsHttpTest(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.database = Path(self.directory.name) / "inbox.sqlite3"
         self.server = app.create_server("127.0.0.1", 0, self.database, "test-secret")
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         self.thread.start()
         self.base = f"http://127.0.0.1:{self.server.server_port}"
 
