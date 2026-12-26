@@ -9,6 +9,7 @@ import json
 import os
 import re
 import ssl
+import time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -31,11 +32,19 @@ _CSRF_INPUT_RE = re.compile(r'<input\b[^>]*\bname=["\']csrf_token["\'][^>]*>', r
 _DEFAULT_CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'"
 _WORKSPACE_CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; form-action 'self'; base-uri 'none'"
 _INTERACTIVE_CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'"
-# An oversized form body is read and discarded (up to this many bytes) before
-# the rejection is sent. Closing a socket with unread input makes the kernel
-# reset the connection, so the client would see a broken pipe or reset instead
-# of the error page. Larger declared bodies are not drained at all.
+# A request body that is rejected unread is read and discarded (up to a cap)
+# before the response is sent. Closing a socket with unread input makes the
+# kernel reset the connection, so the client would see a broken pipe or reset
+# instead of the error page. Larger declared bodies are not drained at all: the
+# connection is simply closed. Before the owner is authenticated (and for every
+# /mcp refusal) the cap is smaller, so an anonymous client cannot make the
+# server read much. 256 KiB is the smallest round size above what loopback
+# socket buffers already absorb (about 128 KiB), so a lapsed sign-in that posts
+# a pasted text capture still sees the sign-in page. Draining also stops at the
+# request timeout overall, not per read, so a trickling client cannot hold a
+# thread open.
 _MAX_DISCARDED_BODY = 4 * 1024 * 1024
+_MAX_PRE_AUTH_DISCARDED_BODY = 256 * 1024
 
 
 def _inject_csrf_tokens(body, token):
@@ -153,20 +162,66 @@ class CaptureHandler(BaseHTTPRequestHandler):
         self.request.settimeout(self.server.request_timeout)
         super().setup()
 
-    def _discard_body(self, size):
-        """Drain a rejected request body, bounded by _MAX_DISCARDED_BODY."""
-        self.close_connection = True
-        if size <= 0 or size > _MAX_DISCARDED_BODY:
+    def parse_request(self):
+        self._body_pending = False
+        self._discard_limit = _MAX_PRE_AUTH_DISCARDED_BODY
+        if not super().parse_request():
+            return False
+        self._body_pending = (
+            self.headers.get("Transfer-Encoding") is not None
+            or self.headers.get("Content-Length", "").strip() not in ("", "0")
+        )
+        return True
+
+    def mark_body_consumed(self):
+        self._body_pending = False
+
+    def discard_unread_body(self):
+        """Drain a request body that will not be read, before responding.
+
+        The connection is always closed afterwards. Bodies sent with
+        Transfer-Encoding, with a missing, repeated or malformed
+        Content-Length, or declared above the current cap are not read.
+        """
+        if not getattr(self, "_body_pending", False):
             return
+        self._body_pending = False
+        self.close_connection = True
+        if self.headers.get("Transfer-Encoding") is not None:
+            return
+        lengths = self.headers.get_all("Content-Length") or []
+        if len(lengths) != 1:
+            return
+        raw = lengths[0].strip()
+        if not raw.isascii() or not raw.isdigit():
+            return
+        self._discard_body(int(raw))
+
+    def _discard_body(self, size):
+        """Drain a rejected request body, bounded by the current cap."""
+        self._body_pending = False
+        self.close_connection = True
+        limit = getattr(self, "_discard_limit", _MAX_PRE_AUTH_DISCARDED_BODY)
+        if size <= 0 or size > limit:
+            return
+        deadline = time.monotonic() + self.server.request_timeout
         remaining = size
         try:
             while remaining:
-                chunk = self.rfile.read(min(remaining, 65536))
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return
+                self.connection.settimeout(left)
+                chunk = self.rfile.read1(min(remaining, 65536))
                 if not chunk:
                     return
                 remaining -= len(chunk)
         except OSError:
             return
+
+    def send_error(self, code, message=None, explain=None):
+        self.discard_unread_body()
+        super().send_error(code, message, explain)
 
     def authenticated(self):
         header = self.headers.get("Authorization", "")
@@ -183,6 +238,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
             and username == "owner"
             and hmac.compare_digest(password.encode("utf-8"), self.server.password.encode("utf-8"))
         ):
+            self._discard_limit = _MAX_DISCARDED_BODY
             return True
         self.respond(
             401,
@@ -208,6 +264,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
             else:
                 csp = _DEFAULT_CSP
         content = body.encode("utf-8") if isinstance(body, str) else body
+        self.discard_unread_body()
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(content)))
@@ -491,6 +548,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
             if size < 0 or size > max_size:
                 self._discard_body(size)
                 raise ValueError("Form is too large.")
+            self.mark_body_consumed()
             raw_body = self.rfile.read(size).decode("utf-8")
             fields = parse_qs(raw_body, keep_blank_values=True, strict_parsing=True) if raw_body else {}
             expected_csrf = getattr(self.server, "csrf_token", None)
