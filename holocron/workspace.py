@@ -5,7 +5,7 @@ from pathlib import Path
 from functools import lru_cache
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from . import compilation, draft_review, explanation_depth, recovery_ui, relationships, retrieval, runtime, scheduling, social, topics
+from . import compilation, draft_review, explanation_depth, reading, recovery_ui, relationships, retrieval, runtime, scheduling, social, topics
 from .redaction import redact_text
 from .pagination import PAGE_SIZE, page_number, navigation
 from .workspace_queries import (
@@ -52,6 +52,16 @@ _ICONS = {
         '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
         'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
         '<path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1.5"/></svg>'
+    ),
+    'reading': (
+        '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+        'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+        '<path d="M3 5h6a3 3 0 0 1 3 3v12a2 2 0 0 0-2-2H3z"/><path d="M21 5h-6a3 3 0 0 0-3 3v12a2 2 0 0 1 2-2h7z"/></svg>'
+    ),
+    'priorities': (
+        '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+        'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+        '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5"/></svg>'
     ),
     'engine': (
         '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
@@ -113,6 +123,7 @@ def _empty_shell():
         'waiting_count': 0,
         'running_count': 0,
         'sources_count': 0,
+        'priorities_count': 0,
         'topics': [],
         'analysis_enabled': False,
         'discovery_enabled': False,
@@ -553,6 +564,8 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
         'Processing & usage': '/backlog',
         'Review proposals': '/review',
         'Settings': '/settings',
+        'Priorities': '/priorities',
+        'Reading selection': '/reading',
     }.get(title, '')
     ctx = {**_empty_shell(), **(shell or {})}
     status_filter = ctx['status_filter']
@@ -569,6 +582,8 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
     home_active = active == '/' and not status_filter and not topic_filter
     lib_active = active == '/library'
     src_active = active == '/sources'
+    prio_active = active == '/priorities'
+    read_active = active == '/reading'
     eng_active = active == '/backlog'
     blocked_count = ctx['blocked_count']
     blocked_badge = (
@@ -602,6 +617,11 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
         f'<a class="side-btn{" active" if src_active else ""}" href="/sources"{_current_attr(src_active)} title="Sources">'
         f'<span class="side-btn-left">{_ICONS["sources"]}<span class="side-label">Sources</span></span>'
         f'<span class="muted side-count">{ctx["sources_count"]}</span></a>'
+        f'<a class="side-btn{" active" if prio_active else ""}" href="/priorities"{_current_attr(prio_active)} title="Priorities">'
+        f'<span class="side-btn-left">{_ICONS["priorities"]}<span class="side-label">Priorities</span></span>'
+        f'<span class="muted side-count">{ctx["priorities_count"]}</span></a>'
+        f'<a class="side-btn{" active" if read_active else ""}" href="/reading"{_current_attr(read_active)} title="Read now">'
+        f'<span class="side-btn-left">{_ICONS["reading"]}<span class="side-label">Read now</span></span></a>'
         '<div class="side-group">Status</div>'
         f'<a class="side-btn{" active" if status_filter == "blocked" else ""}" '
         f'href="/?status=blocked"{_current_attr(status_filter == "blocked")} title="Needs 5s fix ({blocked_count})">'
@@ -667,6 +687,8 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
         f'{_ICONS["library"]}<span>Library</span></a>'
         f'<a class="{"active" if src_active else ""}" href="/sources"{_current_attr(src_active)}>'
         f'{_ICONS["sources"]}<span>Sources</span></a>'
+        f'<a class="{"active" if prio_active else ""}" href="/priorities"{_current_attr(prio_active)}>'
+        f'{_ICONS["priorities"]}<span>Priorities</span></a>'
         f'<a class="{"active" if eng_active else ""}" id="mob-engine-tab" href="/backlog"{_current_attr(eng_active)} '
         'data-open-engine aria-controls="engine-drawer" aria-expanded="false">'
         f'{_ICONS["engine"]}<span>Engine</span></a>'
@@ -1294,6 +1316,8 @@ def render(connection, path, *, credentials=None, shell=None):
         )
         if show_first_run:
             body += _render_first_run_setup(credentials_present, snapshot.policy['model'])
+        if not status_filter and not topic_filter:
+            body += reading.home_card(connection)
         show_strip = not topic_filter and status_filter in ('', 'blocked')
         body += recovery_ui.render_home_unblock_strip(
             connection,

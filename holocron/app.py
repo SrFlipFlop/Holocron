@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import compilation, consultation, draft_review, acquisition_policy, mcp, processing_actions, topics, review, discovery, kev, source_links, activity, workspace, reader_ui, runtime, recovery_http, recovery_ui
+from . import compilation, consultation, priorities, ratings, reading, draft_review, acquisition_policy, mcp, processing_actions, topics, review, discovery, kev, source_links, activity, workspace, reader_ui, runtime, recovery_http, recovery_ui
 from .workspace import page
 from .supervisor import Supervisor
 from .db import connect, initialize
@@ -31,6 +31,11 @@ _CSRF_INPUT_RE = re.compile(r'<input\b[^>]*\bname=["\']csrf_token["\'][^>]*>', r
 _DEFAULT_CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'"
 _WORKSPACE_CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; form-action 'self'; base-uri 'none'"
 _INTERACTIVE_CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'"
+# An oversized form body is read and discarded (up to this many bytes) before
+# the rejection is sent. Closing a socket with unread input makes the kernel
+# reset the connection, so the client would see a broken pipe or reset instead
+# of the error page. Larger declared bodies are not drained at all.
+_MAX_DISCARDED_BODY = 4 * 1024 * 1024
 
 
 def _inject_csrf_tokens(body, token):
@@ -147,6 +152,21 @@ class CaptureHandler(BaseHTTPRequestHandler):
     def setup(self):
         self.request.settimeout(self.server.request_timeout)
         super().setup()
+
+    def _discard_body(self, size):
+        """Drain a rejected request body, bounded by _MAX_DISCARDED_BODY."""
+        self.close_connection = True
+        if size <= 0 or size > _MAX_DISCARDED_BODY:
+            return
+        remaining = size
+        try:
+            while remaining:
+                chunk = self.rfile.read(min(remaining, 65536))
+                if not chunk:
+                    return
+                remaining -= len(chunk)
+        except OSError:
+            return
 
     def authenticated(self):
         header = self.headers.get("Authorization", "")
@@ -323,6 +343,9 @@ class CaptureHandler(BaseHTTPRequestHandler):
             rendered = (
                 workspace.render(connection, self.path, credentials=self.server.credentials, shell=shell)
                 or consultation.render(connection, self.path)
+                or priorities.render(connection, self.path)
+                or ratings.render(connection, self.path)
+                or reading.render(connection, self.path)
                 or reader_ui.render(connection, self.path)
             )
         if rendered is not None:
@@ -340,7 +363,9 @@ class CaptureHandler(BaseHTTPRequestHandler):
                       '/library' if route.startswith(('/pages/', '/library', '/search', '/consult')) else
                       '/inbox' if route.startswith(('/inbox', '/items/', '/analyses/')) else
                       '/sources' if route.startswith('/sources/') else
-                      '/topics' if route.startswith('/topics') else '')
+                      '/topics' if route.startswith('/topics') else
+                      '/priorities' if route.startswith('/priorities') else
+                      '/reading' if route == '/reading' else '')
             self.respond(200, page(*rendered, active=active, shell=shell, include_reader=route in ("/", "/library", "/search")), headers)
             return
         with connect(self.server.database) as connection:
@@ -374,6 +399,9 @@ class CaptureHandler(BaseHTTPRequestHandler):
         recovery_route = recovery_http.match_post_route(self.path)
         select_source_post = re.fullmatch(r"/items/(\d+)/select-source", self.path)
         capture_text_post = self.path == "/capture/text"
+        priority_route = priorities.match_post(self.path)
+        rating_route = ratings.match_post(self.path)
+        reading_route = reading.match_post(self.path)
         if (
             self.path not in ("/capture", "/consult", "/topics/change", "/topics/compile", "/topics/review")
             and not review_post
@@ -394,6 +422,9 @@ class CaptureHandler(BaseHTTPRequestHandler):
             and recovery_route is None
             and not select_source_post
             and not capture_text_post
+            and priority_route is None
+            and rating_route is None
+            and reading_route is None
         ):
             self.respond(404, page("Not found", "<p>Page not found.</p>"))
             return
@@ -435,6 +466,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
             self.respond(415, page("Unsupported form", "<p>Submit the capture form.</p>"))
             return
         wants_json = "application/json" in (self.headers.get("Accept") or "").lower()
+        fields = {}
         try:
             size = int(self.headers.get("Content-Length", "0"))
             # Each Unicode character can require four UTF-8 bytes, each escaped
@@ -452,6 +484,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
             if self.path == "/topics/review":
                 max_size = 12 * 30 * 4000 + 4096
             if size < 0 or size > max_size:
+                self._discard_body(size)
                 raise ValueError("Form is too large.")
             raw_body = self.rfile.read(size).decode("utf-8")
             fields = parse_qs(raw_body, keep_blank_values=True, strict_parsing=True) if raw_body else {}
@@ -471,6 +504,24 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 with connect(self.server.database) as connection:
                     connection.execute("BEGIN IMMEDIATE")
                     location = consultation.ask(connection, fields["question"][0])
+                self.respond(303, "", {"Location": location})
+                return
+            if priority_route is not None:
+                with connect(self.server.database) as connection:
+                    connection.execute("BEGIN IMMEDIATE")
+                    location = priorities.handle_post(connection, priority_route, fields)
+                self.respond(303, "", {"Location": location})
+                return
+            if rating_route is not None:
+                with connect(self.server.database) as connection:
+                    connection.execute("BEGIN IMMEDIATE")
+                    location = ratings.handle_post(connection, rating_route, fields)
+                self.respond(303, "", {"Location": location})
+                return
+            if reading_route is not None:
+                with connect(self.server.database) as connection:
+                    connection.execute("BEGIN IMMEDIATE")
+                    location = reading.handle_post(connection, reading_route, fields)
                 self.respond(303, "", {"Location": location})
                 return
             if self.path in ("/topics/change", "/topics/compile", "/topics/review"):
@@ -768,6 +819,24 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     page(title, f'<p class="warning" role="alert">{html.escape(str(error))}</p>' + consult_body,
                          active="/library", shell=shell),
                 )
+                return
+            if priority_route is not None:
+                with connect(self.server.database) as connection:
+                    shell = workspace.shell_context(connection, "/priorities", credentials=self.server.credentials)
+                    title, body = priorities.render_error(connection, priority_route, fields, error)
+                self.respond(400, page(title, body, active="/priorities", shell=shell))
+                return
+            if rating_route is not None:
+                with connect(self.server.database) as connection:
+                    shell = workspace.shell_context(connection, "/inbox", credentials=self.server.credentials)
+                    title, body = ratings.render_error(connection, rating_route, fields, error)
+                self.respond(400, page(title, body, active="/inbox", shell=shell))
+                return
+            if reading_route is not None:
+                with connect(self.server.database) as connection:
+                    shell = workspace.shell_context(connection, "/reading", credentials=self.server.credentials)
+                    title, body = reading.render_error(connection, reading_route, fields, error)
+                self.respond(400, page(title, body, active="/reading", shell=shell))
                 return
             if self.path in ("/topics/change", "/topics/compile", "/topics/review"):
                 self.respond(400, page("Topic change", f'<p role="alert">{html.escape(str(error))}</p>'
