@@ -85,6 +85,22 @@ For a blocked item, open **Needs 5s fix** on Home or open the item directly. Che
 **Settings → Explanation depth** controls new summaries and takeaways: **Modest** aims for 200–300 detailed-summary words and two-sentence takeaways; **Fuller** (default) aims for 300–500 words and takeaways of 2–4 sentences; **Deep** aims for 700–1000 words and expanded takeaways. The source determines how many distinct takeaways are worth keeping. Depth controls how fully each is explained. Brief summaries aim for 60–100 words. These are soft, source-proportionate targets: excerpts, abstracts and thin sources can be shorter, with their scope explicit. Unsupported claims are never added to reach a length. The preference survives restart, applies when a worker claims a job, and does not regenerate existing explanations. Readers show the depth requested for each new analysis; legacy analyses have unknown depth.
 
 
+### Track learning progress
+
+Search the **Library** and choose **Track learning** on a source card or knowledge page, or open **Learning progress** from a source item or topic index. Mark **Explored**, **Understood** and **Applied** independently, and clear any of them later. Only you change these marks: reading, searching and later practice never do. Progress for a source stays with the source item across revised versions; progress for a topic follows owner renames and merges (a merge keeps every mark either topic had). Each change is added to the subject's activity history. `/learn` lists the subjects you have marked.
+
+### Practise recall
+
+On a learning subject page choose **Practise recall**. Each prompt comes from a claim on a reviewed knowledge page whose cited passage is retained; claims without that support are never offered, and no model is called. Write your answer first: **Reveal guidance** then shows the reviewed claim and its cited passage, linked to the exact source version and page revision the prompt used, and says when that evidence has since been revised. You can **Skip** a prompt or **Flag as poor prompt** (flagged prompts are not offered again). Answers stay private to this page: they are not searched, sent to a provider, exposed through MCP or used for consultation. Practice never changes your progress marks.
+
+### Optional revisits
+
+After you answer a recall prompt for a subject, its learning page offers an **Optional revisit**: choose **in 3 days**, **1 week** or **1 month**, and later **Postpone** or **Dismiss** it. A subject has at most one revisit; requesting again replaces its time. When a revisit's time arrives, `/learn` and the home page show at most three, oldest request first, with a quiet note if more are waiting. Nothing becomes overdue: after any absence the same few are shown, and answering a recall prompt for the subject closes it. Revisits never change your progress marks; requests, postponements and dismissals appear in the activity history.
+
+### Practise with a suggested exercise
+
+On a learning subject page, choose one of your active **goals** and select **Suggest an exercise**. A shared background job asks your configured model for an exercise grounded in the subject's retained evidence; it receives only the subject's title, those evidence excerpts and the goal's title and description, never reflections, recall answers or capture notes. The exercise lists prerequisites, limitations and a self-check. **Suggested steps** are labelled as generated and kept apart from **Cited evidence**, whose quotes must match the retained passage or page version they link to (otherwise the result is rejected and retried). With no retained evidence no job is queued and the page explains why. Write a private reflection, mark the exercise done, and mark the subject **Applied** yourself when you judge it so: neither reflecting nor finishing changes progress.
+
 Coverage is displayed beside content and explanations: full, truncated, abstract-only, excerpt or owner-supplied. HTML transport is bounded to 512,000 bytes (4 MiB for exact arXiv paper HTML routes), and readable extraction to 40,000 characters. Direct arXiv abstract pages retain only their abstract; a partial/abstract explanation is not a complete-paper analysis. Older versions whose full scope was not recorded are conservatively labeled excerpt. Unsupported or oversized material remains saved with recovery instructions.
 
 ### Set your priorities

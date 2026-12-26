@@ -32,10 +32,12 @@ CREATE TABLE IF NOT EXISTS jobs (
     task_type TEXT NOT NULL DEFAULT 'source_analysis',
     topic TEXT, inputs TEXT,
     consultation_id INTEGER UNIQUE REFERENCES consultations(id),
+    exercise_id INTEGER UNIQUE REFERENCES exercises(id),
     UNIQUE(topic, inputs),
-    CHECK ((task_type='source_analysis' AND item_id IS NOT NULL AND topic IS NULL AND consultation_id IS NULL)
-        OR (task_type='topic_compilation' AND item_id IS NULL AND topic IS NOT NULL AND inputs IS NOT NULL AND consultation_id IS NULL)
-        OR (task_type='consultation' AND item_id IS NULL AND topic IS NULL AND inputs IS NULL AND consultation_id IS NOT NULL))
+    CHECK ((task_type='source_analysis' AND item_id IS NOT NULL AND topic IS NULL AND consultation_id IS NULL AND exercise_id IS NULL)
+        OR (task_type='topic_compilation' AND item_id IS NULL AND topic IS NOT NULL AND inputs IS NOT NULL AND consultation_id IS NULL AND exercise_id IS NULL)
+        OR (task_type='consultation' AND item_id IS NULL AND topic IS NULL AND inputs IS NULL AND consultation_id IS NOT NULL AND exercise_id IS NULL)
+        OR (task_type='exercise' AND item_id IS NULL AND topic IS NULL AND inputs IS NULL AND consultation_id IS NULL AND exercise_id IS NOT NULL))
 );
 """
 
@@ -343,6 +345,79 @@ CREATE TABLE IF NOT EXISTS kev_revisions (
 );
 '''
 
+LEARNING_SCHEMA = """
+-- Owner judgments: one row per subject and marked state; absence means unmarked.
+-- Sources are keyed by source item (stable across source versions). Topics are
+-- keyed by name and resolved through topic_aliases on read, like draft reviews.
+CREATE TABLE IF NOT EXISTS learning_progress (
+ id INTEGER PRIMARY KEY,
+ subject_kind TEXT NOT NULL,
+ item_id INTEGER REFERENCES source_items(id),
+ topic TEXT,
+ state TEXT NOT NULL CHECK(state IN ('explored','understood','applied')),
+ marked_at TEXT NOT NULL,
+ CHECK ((subject_kind='source' AND item_id IS NOT NULL AND topic IS NULL)
+     OR (subject_kind='topic' AND item_id IS NULL AND topic IS NOT NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_learning_progress_source
+ ON learning_progress(item_id, state) WHERE subject_kind='source';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_learning_progress_topic
+ ON learning_progress(topic, state) WHERE subject_kind='topic';
+-- Append-only activity history, separate from the owner's current judgments.
+CREATE TABLE IF NOT EXISTS learning_activity (
+ id INTEGER PRIMARY KEY,
+ subject_kind TEXT NOT NULL,
+ item_id INTEGER REFERENCES source_items(id),
+ topic TEXT,
+ event TEXT NOT NULL,
+ state TEXT,
+ created_at TEXT NOT NULL,
+ CHECK ((subject_kind='source' AND item_id IS NOT NULL AND topic IS NULL)
+     OR (subject_kind='topic' AND item_id IS NULL AND topic IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_learning_activity_item ON learning_activity(item_id, id);
+CREATE INDEX IF NOT EXISTS idx_learning_activity_topic ON learning_activity(topic, id);
+CREATE TRIGGER IF NOT EXISTS learning_activity_no_update BEFORE UPDATE ON learning_activity
+BEGIN SELECT RAISE(ABORT, 'learning activity is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS learning_activity_no_delete BEFORE DELETE ON learning_activity
+BEGIN SELECT RAISE(ABORT, 'learning activity is append-only'); END;
+-- Recall prompts are identified by their evidence (page, cited version, passage,
+-- claim text) so an unchanged citation keeps its prompt and flag across revisions.
+CREATE TABLE IF NOT EXISTS recall_prompts (
+ id INTEGER PRIMARY KEY,
+ page_id INTEGER NOT NULL REFERENCES knowledge_pages(id),
+ version_id INTEGER NOT NULL REFERENCES source_versions(id),
+ passage_id INTEGER NOT NULL REFERENCES passages(id),
+ claim TEXT NOT NULL,
+ prompt TEXT NOT NULL,
+ created_at TEXT NOT NULL,
+ flagged_at TEXT,
+ UNIQUE(page_id, version_id, passage_id, claim)
+);
+-- Private, append-only attempts pinned to the page revision they were taken from.
+CREATE TABLE IF NOT EXISTS recall_attempts (
+ id INTEGER PRIMARY KEY,
+ prompt_id INTEGER NOT NULL REFERENCES recall_prompts(id),
+ page_version_id INTEGER NOT NULL REFERENCES page_versions(id),
+ claim_key INTEGER NOT NULL,
+ subject_kind TEXT NOT NULL,
+ item_id INTEGER REFERENCES source_items(id),
+ topic TEXT,
+ outcome TEXT NOT NULL CHECK(outcome IN ('answered','skipped')),
+ answer TEXT,
+ created_at TEXT NOT NULL,
+ CHECK ((subject_kind='source' AND item_id IS NOT NULL AND topic IS NULL)
+     OR (subject_kind='topic' AND item_id IS NULL AND topic IS NOT NULL)),
+ CHECK ((outcome='answered') = (answer IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_recall_attempts_item ON recall_attempts(item_id, id);
+CREATE INDEX IF NOT EXISTS idx_recall_attempts_topic ON recall_attempts(topic, id);
+CREATE TRIGGER IF NOT EXISTS recall_attempts_no_update BEFORE UPDATE ON recall_attempts
+BEGIN SELECT RAISE(ABORT, 'recall attempts are append-only'); END;
+CREATE TRIGGER IF NOT EXISTS recall_attempts_no_delete BEFORE DELETE ON recall_attempts
+BEGIN SELECT RAISE(ABORT, 'recall attempts are append-only'); END;
+"""
+
 SCHEDULE_COLUMNS = {'timezone': "TEXT NOT NULL DEFAULT 'UTC'", 'hours_start': "TEXT NOT NULL DEFAULT '00:00'",
            'hours_end': "TEXT NOT NULL DEFAULT '00:00'", 'workload_cap': 'INTEGER'}
 
@@ -469,6 +544,38 @@ CREATE TABLE IF NOT EXISTS hn_stories (
 );
 '''
 
+EXERCISES_SCHEMA = """
+-- Suggested practical exercises for a learning subject and an owner goal (#76).
+-- The goal and evidence are snapshotted when requested; result_json holds the
+-- validated suggestion. Reflections are private and never leave this database.
+CREATE TABLE IF NOT EXISTS exercises (
+ id INTEGER PRIMARY KEY,
+ subject_kind TEXT NOT NULL,
+ item_id INTEGER REFERENCES source_items(id),
+ topic TEXT,
+ goal_id INTEGER NOT NULL REFERENCES priorities(id),
+ goal_title TEXT NOT NULL,
+ goal_description TEXT NOT NULL DEFAULT '',
+ evidence_json TEXT NOT NULL DEFAULT '[]',
+ status TEXT NOT NULL DEFAULT 'waiting' CHECK(status IN ('waiting','suggested','insufficient')),
+ result_json TEXT,
+ explanation TEXT,
+ model TEXT,
+ created_at TEXT NOT NULL,
+ answered_at TEXT,
+ completed_at TEXT,
+ CHECK ((subject_kind='source' AND item_id IS NOT NULL AND topic IS NULL)
+     OR (subject_kind='topic' AND item_id IS NULL AND topic IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_exercises_item ON exercises(item_id, id);
+CREATE INDEX IF NOT EXISTS idx_exercises_topic ON exercises(topic, id);
+CREATE TABLE IF NOT EXISTS exercise_reflections (
+ exercise_id INTEGER PRIMARY KEY REFERENCES exercises(id),
+ body TEXT NOT NULL CHECK(length(body) BETWEEN 1 AND 4000),
+ updated_at TEXT NOT NULL
+);
+"""
+
 PRIORITIES_SCHEMA = """
 CREATE TABLE IF NOT EXISTS priorities (
  id INTEGER PRIMARY KEY,
@@ -480,6 +587,25 @@ CREATE TABLE IF NOT EXISTS priorities (
  archived_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_priorities_state ON priorities(archived_at, kind, id);
+"""
+
+# Optional revisits (#75): at most one row per subject; dismissing deletes it.
+# Request/postpone/dismiss are recorded in learning_activity, never here.
+REVISITS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS learning_revisits (
+ id INTEGER PRIMARY KEY,
+ subject_kind TEXT NOT NULL,
+ item_id INTEGER REFERENCES source_items(id),
+ topic TEXT,
+ due_at TEXT NOT NULL,
+ requested_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL,
+ CHECK ((subject_kind='source' AND item_id IS NOT NULL AND topic IS NULL)
+     OR (subject_kind='topic' AND item_id IS NULL AND topic IS NOT NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_learning_revisits_source ON learning_revisits(item_id) WHERE subject_kind='source';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_learning_revisits_topic ON learning_revisits(topic) WHERE subject_kind='topic';
+CREATE INDEX IF NOT EXISTS idx_learning_revisits_due ON learning_revisits(due_at);
 """
 
 # Generated ratings and owner corrections are stored independently: recalculation rewrites only
@@ -564,7 +690,7 @@ CREATE INDEX IF NOT EXISTS idx_reading_feedback_events_item ON reading_feedback_
 
 def initialize_connection(connection):
     connection.execute("PRAGMA journal_mode = WAL")
-    connection.executescript(CORE_SCHEMA + REVIEW_SCHEMA + DISCOVERY_SCHEMA + HN_SCHEMA + KEV_SCHEMA + PRIORITIES_SCHEMA + RATINGS_SCHEMA + READING_SCHEMA + READING_FEEDBACK_SCHEMA)
+    connection.executescript(CORE_SCHEMA + REVIEW_SCHEMA + DISCOVERY_SCHEMA + HN_SCHEMA + KEV_SCHEMA + LEARNING_SCHEMA + PRIORITIES_SCHEMA + EXERCISES_SCHEMA + REVISITS_SCHEMA + RATINGS_SCHEMA + READING_SCHEMA + READING_FEEDBACK_SCHEMA)
     initialize_runtime(connection)
     initialize_activity(connection)
     initialize_social(connection)
@@ -612,8 +738,8 @@ def initialize_connection(connection):
             if name not in draft_columns:
                 connection.execute(f"ALTER TABLE recovery_drafts ADD COLUMN {name} {declaration}")
         columns = [row[1] for row in connection.execute("PRAGMA table_info(jobs)")]
-        if "task_type" not in columns or "consultation_id" not in columns:
-            # Rebuild to allow topic subjects and consultations. Keep primary keys referenced by history.
+        if "task_type" not in columns or "consultation_id" not in columns or "exercise_id" not in columns:
+            # Rebuild to allow topic subjects, consultations and exercises. Keep primary keys referenced by history.
             connection.execute(JOBS_SCHEMA.replace("EXISTS jobs", "EXISTS upgraded_jobs"))
             names = ", ".join(columns)
             connection.execute(f"INSERT INTO upgraded_jobs ({names}) SELECT {names} FROM jobs")

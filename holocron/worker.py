@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from functools import partial
 
-from . import activity_usage as activity, compilation, consultation, public_fetch, social, source_versions
+from . import activity_usage as activity, compilation, consultation, exercises, public_fetch, social, source_versions
 from .db import connect, initialize
 from .preparation import prepare_source
 from .worker_queue import claim_next
@@ -18,7 +18,7 @@ from .worker_policy import (
     MAX_SOURCE_RETRY_DELAY, MAX_PROVIDER_RETRY_DELAY,
 )
 from .worker_persistence import (
-    Attempt, owns_lease, commit_analysis, commit_consultation, commit_draft, record_failure, finish_acquisition, admit_inference,
+    Attempt, owns_lease, commit_analysis, commit_consultation, commit_draft, commit_exercise, record_failure, finish_acquisition, admit_inference,
 )
 from .source_extraction import extract_document
 from .worker_resolution import resolve_source
@@ -140,7 +140,8 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
     version_id = None
     observation = None
 
-    attempt = Attempt(job_id, item_id, attempt_id, token, inferred_provider, model, inferred_billing, claimed.consultation_id)
+    attempt = Attempt(job_id, item_id, attempt_id, token, inferred_provider, model, inferred_billing, claimed.consultation_id,
+                      claimed.exercise_id)
 
     def clock():
         return datetime.now(timezone.utc)
@@ -155,6 +156,9 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
         elif claimed.consultation_id is not None:
             with connect(database) as connection:
                 payload = consultation.payload(connection, claimed.consultation_id)
+        elif claimed.exercise_id is not None:
+            with connect(database) as connection:
+                payload = exercises.payload(connection, claimed.exercise_id)
         else:
             with connect(database) as connection:
                 source = prepare_source(connection, item_id, refresh_requested)
@@ -249,6 +253,8 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
         if claimed.consultation_id is not None:
             validated = consultation.validate(result, payload)
             return commit_consultation(database, attempt, validated, observation, clock)
+        if claimed.exercise_id is not None:
+            return commit_exercise(database, attempt, exercises.validate(result, payload), observation, clock)
         _validate(result, len(passages))
         return commit_analysis(
             database, attempt, version_id=version_id, result=result, passage_count=len(passages),

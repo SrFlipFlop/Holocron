@@ -315,6 +315,7 @@ def _reader(
     if analysis_id is None:
         body += ratings.render_section(connection, item_id)
         body += relationships.render(connection, item_id=item_id)
+    side += f'<p><a class="btn sm learn-link" href="/learn/sources/{item_id}">Learning progress</a></p>'
     side += '<h3>Page proposals</h3>' + (''.join(f'<p><a href="/proposals/{pid}">Review proposal #{pid}</a> · {esc(state)}</p>' for pid, state in proposals) or '<p>No proposal is ready for review.</p>')
     side += '<details><summary>Source and analysis history</summary>'
     for vid, label, old_aid in connection.execute('SELECT v.id,v.title,a.id FROM source_versions v LEFT JOIN analyses a ON a.version_id=v.id WHERE v.item_id=? AND (? IS NULL OR v.id=?) ORDER BY v.id DESC', (item_id, version[0] if analysis_id else None, version[0] if analysis_id else None)):

@@ -1841,3 +1841,61 @@ body.resizing-sheet .sheet-resizer::after {
 .reading-feedback-list li{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}
 .reading-feedback-list form{margin:0}
 @media (max-width:860px){.reading-feedback-grid{grid-template-columns:1fr}.reading-feedback .btn{flex:1 1 auto}}
+
+.exercise-wrap { max-width: 960px; display: grid; gap: 14px; }
+.exercise-card { border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; background: var(--surface); display: grid; gap: 8px; overflow-wrap: anywhere; }
+.exercise-card :is(h1, h2, h3, p) { margin: 0; }
+.exercise-card :is(ul, ol) { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
+.exercise-steps { border-style: dashed; border-color: var(--gold-ring); }
+.exercise-evidence { border-color: var(--kyber-ring); }
+.exercise-quote { margin: 4px 0 0; padding: 6px 12px; border-left: 3px solid var(--kyber-ring); color: var(--ink-2); }
+.exercise-label { display: inline-block; width: max-content; max-width: 100%; padding: 2px 8px; border-radius: 999px; font-size: .78rem; font-weight: 600; border: 1px solid var(--border-strong); }
+.exercise-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.exercise-form { display: grid; gap: 8px; }
+.exercise-form textarea { width: 100%; box-sizing: border-box; min-height: 7rem; }
+.exercise-list { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
+@media (max-width: 860px) {
+  .exercise-grid { grid-template-columns: minmax(0, 1fr); }
+  .exercise-card { padding: 12px 14px; }
+  .exercise-form :is(.btn, select) { width: 100%; }
+}
+
+.learn-wrap { max-width: 960px; display: grid; gap: 14px; }
+.learn-wrap h1, .learn-wrap h2 { margin-bottom: 0; }
+.learn-evidence { overflow-wrap: anywhere; }
+.learn-states { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.learn-state { border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; background: var(--surface); display: grid; gap: 6px; align-content: start; }
+.learn-state.marked { border-color: var(--kyber-ring); }
+.learn-state h3, .learn-state p { margin: 0; }
+.learn-history { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
+.learn-badges { display: flex; flex-wrap: wrap; gap: 6px; }
+.bento-learn { margin: 0; }
+.recall-panel { border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; background: var(--surface); display: grid; gap: 8px; }
+.recall-panel h2, .recall-panel h3, .recall-panel p { margin: 0; }
+.recall-recent { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
+.recall-card { border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; background: var(--surface); display: grid; gap: 8px; align-content: start; min-width: 0; }
+.recall-card h2, .recall-card h3, .recall-card p { margin: 0; }
+.recall-prompt { font-size: 1.05rem; font-weight: 600; }
+.recall-form { display: grid; gap: 8px; }
+.recall-form textarea { width: 100%; min-width: 0; box-sizing: border-box; }
+.recall-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.recall-actions form { margin: 0; }
+.recall-compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.recall-answer { white-space: pre-wrap; overflow-wrap: anywhere; }
+.recall-guidance blockquote { margin: 0; padding-left: 12px; border-left: 3px solid var(--kyber-ring); overflow-wrap: anywhere; }
+.recall-revised { border: 1px solid var(--border); border-radius: 12px; padding: 10px 14px; }
+.recall-revised p { margin: 4px 0 0; }
+.revisit-panel, .revisit-card { border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; background: var(--surface); display: grid; gap: 8px; align-content: start; min-width: 0; }
+.revisit-panel h2, .revisit-panel p, .revisit-card h3, .revisit-card p, .revisit-ready h2, .revisit-ready p { margin: 0; }
+.revisit-ready { display: grid; gap: 8px; margin-bottom: 16px; }
+.revisit-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.revisit-actions, .revisit-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0; }
+@media (max-width: 860px) {
+  .learn-states { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .learn-state { padding: 12px 14px; }
+  .learn-state .btn { width: 100%; }
+  .recall-compare { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .recall-actions .btn { flex: 1 1 100%; }
+  .revisit-grid { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .revisit-actions .btn { flex: 1 1 100%; }
+}

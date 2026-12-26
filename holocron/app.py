@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import compilation, consultation, priorities, ratings, reading, draft_review, acquisition_policy, mcp, processing_actions, topics, review, discovery, kev, source_links, activity, workspace, reader_ui, runtime, recovery_http, recovery_ui
+from . import compilation, consultation, exercises, priorities, ratings, reading, draft_review, learning, recall, revisits, acquisition_policy, mcp, processing_actions, topics, review, discovery, kev, source_links, activity, workspace, reader_ui, runtime, recovery_http, recovery_ui
 from .workspace import page
 from .supervisor import Supervisor
 from .db import connect, initialize
@@ -343,7 +343,10 @@ class CaptureHandler(BaseHTTPRequestHandler):
             rendered = (
                 workspace.render(connection, self.path, credentials=self.server.credentials, shell=shell)
                 or consultation.render(connection, self.path)
+                or learning.render(connection, self.path)
+                or exercises.render(connection, self.path)
                 or priorities.render(connection, self.path)
+                or recall.render(connection, self.path)
                 or ratings.render(connection, self.path)
                 or reading.render(connection, self.path)
                 or reader_ui.render(connection, self.path)
@@ -360,7 +363,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
             route = urlsplit(self.path).path
             active = ('/' if route == '/' else
                       '/review' if route.startswith(('/proposals/', '/review')) else
-                      '/library' if route.startswith(('/pages/', '/library', '/search', '/consult')) else
+                      '/library' if route.startswith(('/pages/', '/library', '/search', '/consult', '/learn')) else
                       '/inbox' if route.startswith(('/inbox', '/items/', '/analyses/')) else
                       '/sources' if route.startswith('/sources/') else
                       '/topics' if route.startswith('/topics') else
@@ -400,10 +403,11 @@ class CaptureHandler(BaseHTTPRequestHandler):
         select_source_post = re.fullmatch(r"/items/(\d+)/select-source", self.path)
         capture_text_post = self.path == "/capture/text"
         priority_route = priorities.match_post(self.path)
+        exercise_route = exercises.match_post(self.path)
         rating_route = ratings.match_post(self.path)
         reading_route = reading.match_post(self.path)
         if (
-            self.path not in ("/capture", "/consult", "/topics/change", "/topics/compile", "/topics/review")
+            self.path not in ("/capture", "/consult", "/learn/progress", "/learn/recall", "/learn/revisits", "/topics/change", "/topics/compile", "/topics/review")
             and not review_post
             and not refresh_post
             and not control
@@ -423,6 +427,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
             and not select_source_post
             and not capture_text_post
             and priority_route is None
+            and exercise_route is None
             and rating_route is None
             and reading_route is None
         ):
@@ -504,6 +509,22 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 with connect(self.server.database) as connection:
                     connection.execute("BEGIN IMMEDIATE")
                     location = consultation.ask(connection, fields["question"][0])
+                self.respond(303, "", {"Location": location})
+                return
+            if self.path in ("/learn/progress", "/learn/recall", "/learn/revisits"):
+                if any(len(values) != 1 for values in fields.values()):
+                    raise ValueError("Submit each field once.")
+                handler = {"/learn/progress": learning.submit, "/learn/recall": recall.submit,
+                           "/learn/revisits": revisits.submit}[self.path]
+                with connect(self.server.database) as connection:
+                    connection.execute("BEGIN IMMEDIATE")
+                    location = handler(connection, {k: v[0] for k, v in fields.items()})
+                self.respond(303, "", {"Location": location})
+                return
+            if exercise_route is not None:
+                with connect(self.server.database) as connection:
+                    connection.execute("BEGIN IMMEDIATE")
+                    location = exercises.handle_post(connection, exercise_route, fields)
                 self.respond(303, "", {"Location": location})
                 return
             if priority_route is not None:
@@ -819,6 +840,20 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     page(title, f'<p class="warning" role="alert">{html.escape(str(error))}</p>' + consult_body,
                          active="/library", shell=shell),
                 )
+                return
+            if self.path in ("/learn/progress", "/learn/recall", "/learn/revisits"):
+                with connect(self.server.database) as connection:
+                    shell = workspace.shell_context(connection, self.path, credentials=self.server.credentials)
+                self.respond(400, page({"/learn/progress": "Learning progress", "/learn/recall": "Recall practice",
+                                        "/learn/revisits": "Optional revisit"}[self.path], f'<p class="warning" role="alert">{html.escape(str(error))}</p>'
+                                       '<a href="/learn">Back to learning</a>', active="/library", shell=shell))
+                return
+            if exercise_route is not None:
+                back = f"/learn/exercises/{exercise_route[0]}" if exercise_route[0] else "/learn"
+                with connect(self.server.database) as connection:
+                    shell = workspace.shell_context(connection, self.path, credentials=self.server.credentials)
+                self.respond(400, page("Practical exercise", f'<p class="warning" role="alert">{html.escape(str(error))}</p>'
+                                       f'<a href="{back}">Back</a>', active="/library", shell=shell))
                 return
             if priority_route is not None:
                 with connect(self.server.database) as connection:
