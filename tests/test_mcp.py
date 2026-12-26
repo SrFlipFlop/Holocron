@@ -6,6 +6,7 @@ import http.client
 import json
 import os
 import re
+import socket
 import sqlite3
 import subprocess
 import tempfile
@@ -308,6 +309,35 @@ class LocalMcpTest(unittest.TestCase):
 
         mcp.handle_request(FakeHandler())
         self.assertEqual(responses, [403])
+
+    def _raw_socket_post(self, body, headers):
+        lines = ["POST /mcp HTTP/1.1", f"Host: 127.0.0.1:{self.server.server_port}",
+                 f"Content-Length: {len(body)}"]
+        lines += [f"{key}: {value}" for key, value in headers.items()]
+        head = ("\r\n".join(lines) + "\r\n\r\n").encode()
+        with socket.create_connection(("127.0.0.1", self.server.server_port), timeout=10) as client:
+            client.sendall(head + body)
+            response = b""
+            while chunk := client.recv(65536):
+                response += chunk
+        return response
+
+    def test_refusals_before_reading_the_body_are_answered_instead_of_reset(self):
+        token = self._generate_token(enable=True)
+        body = b"x" * 200_000  # above MAX_BODY_BYTES, within the pre-auth drain cap
+        cases = (
+            ({"Content-Type": "application/json"}, b" 401 ", b"Unauthorized."),
+            ({"Content-Type": "text/plain", "Authorization": f"Bearer {token}"}, b" 415 ", b"Content-Type"),
+            ({"Content-Type": "application/json", "Authorization": f"Bearer {token}"}, b" 413 ", b"byte limit"),
+            ({"Content-Type": "application/json", "X-Forwarded-For": "203.0.113.7"}, b" 403 ", b"loopback"),
+        )
+        for headers, status, message in cases:
+            with self.subTest(status=status):
+                response = self._raw_socket_post(body, headers)
+                self.assertTrue(response.startswith(b"HTTP/1.0" + status), response[:80])
+                self.assertIn(message, response)
+        status, _, parsed = self._rpc("ping", token=token)
+        self.assertEqual(status, 200)
 
     def test_http_method_content_type_body_limit_and_jsonrpc_errors(self):
         token = self._generate_token(enable=True)

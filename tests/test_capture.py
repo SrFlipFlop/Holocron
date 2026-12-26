@@ -90,6 +90,58 @@ class CaptureFlowTest(unittest.TestCase):
         self.assertIn(b"Form is too large.", response)
         self.assertEqual(self.request("/")[0], 200)
 
+    def raw_post(self, path, body, *, authorized=True, origin=True,
+                 content_type="application/x-www-form-urlencoded", method="POST"):
+        lines = [f"{method} {path} HTTP/1.1", f"Host: 127.0.0.1:{self.server.server_port}"]
+        if authorized:
+            credential = base64.b64encode(b"owner:test-secret").decode()
+            lines.append(f"Authorization: Basic {credential}")
+        if origin:
+            lines.append(f"Origin: {self.base}")
+        lines += [f"Content-Type: {content_type}", f"Content-Length: {len(body)}"]
+        head = ("\r\n".join(lines) + "\r\n\r\n").encode()
+        with socket.create_connection(("127.0.0.1", self.server.server_port), timeout=10) as client:
+            client.sendall(head + body)
+            response = b""
+            while chunk := client.recv(65536):
+                response += chunk
+        return response
+
+    def test_early_rejections_are_answered_instead_of_reset(self):
+        # Rejections sent before the form is read must drain the unread body
+        # (within a bound) so the client sees the response, not a reset.
+        large = b"note=" + b"x" * 200_000  # within the pre-auth drain cap
+        response = self.raw_post("/capture", large, authorized=False)
+        self.assertTrue(response.startswith(b"HTTP/1.0 401 "), response[:80])
+        self.assertIn(b"Sign in as owner", response)
+        response = self.raw_post("/capture", large, origin=False)
+        self.assertTrue(response.startswith(b"HTTP/1.0 403 "), response[:80])
+        self.assertIn(b"Cross-site capture rejected.", response)
+        response = self.raw_post("/capture", large, content_type="text/plain")
+        self.assertTrue(response.startswith(b"HTTP/1.0 415 "), response[:80])
+        self.assertIn(b"Submit the capture form.", response)
+        response = self.raw_post("/nowhere", large)
+        self.assertTrue(response.startswith(b"HTTP/1.0 404 "), response[:80])
+        response = self.raw_post("/capture", large, authorized=False, method="PUT")
+        self.assertTrue(response.startswith(b"HTTP/1.0 501 "), response[:80])
+        bad_csrf = urlencode({"url": "https://example.com/a", "text": "x" * 200_000,
+                              "csrf_token": "wrong"}).encode()
+        response = self.raw_post("/capture/text", bad_csrf)
+        self.assertTrue(response.startswith(b"HTTP/1.0 403 "), response[:80])
+        self.assertIn(b"missing CSRF token rejected.", response)
+        self.assertEqual(self.request("/")[0], 200)
+
+    def test_unauthenticated_body_above_drain_cap_is_not_read(self):
+        # Anonymous clients cannot make the server read more than the
+        # pre-auth cap: larger declared bodies are refused by closing the
+        # connection, which may reach the client as a reset.
+        try:
+            response = self.raw_post("/capture", b"note=" + b"x" * 2_000_000, authorized=False)
+        except OSError:
+            response = b""
+        self.assertTrue(response == b"" or response.startswith(b"HTTP/1.0 401 "), response[:80])
+        self.assertEqual(self.request("/")[0], 200)
+
     def test_capture_is_private_and_survives_restart(self):
         self.assertEqual(self.request("/", password=None)[0], 401)
         self.assertEqual(self.request("/", password="wrong")[0], 401)
