@@ -31,6 +31,11 @@ _CSRF_INPUT_RE = re.compile(r'<input\b[^>]*\bname=["\']csrf_token["\'][^>]*>', r
 _DEFAULT_CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'"
 _WORKSPACE_CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; form-action 'self'; base-uri 'none'"
 _INTERACTIVE_CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'"
+# An oversized form body is read and discarded (up to this many bytes) before
+# the rejection is sent. Closing a socket with unread input makes the kernel
+# reset the connection, so the client would see a broken pipe or reset instead
+# of the error page. Larger declared bodies are not drained at all.
+_MAX_DISCARDED_BODY = 4 * 1024 * 1024
 
 
 def _inject_csrf_tokens(body, token):
@@ -147,6 +152,21 @@ class CaptureHandler(BaseHTTPRequestHandler):
     def setup(self):
         self.request.settimeout(self.server.request_timeout)
         super().setup()
+
+    def _discard_body(self, size):
+        """Drain a rejected request body, bounded by _MAX_DISCARDED_BODY."""
+        self.close_connection = True
+        if size <= 0 or size > _MAX_DISCARDED_BODY:
+            return
+        remaining = size
+        try:
+            while remaining:
+                chunk = self.rfile.read(min(remaining, 65536))
+                if not chunk:
+                    return
+                remaining -= len(chunk)
+        except OSError:
+            return
 
     def authenticated(self):
         header = self.headers.get("Authorization", "")
@@ -452,6 +472,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
             if self.path == "/topics/review":
                 max_size = 12 * 30 * 4000 + 4096
             if size < 0 or size > max_size:
+                self._discard_body(size)
                 raise ValueError("Form is too large.")
             raw_body = self.rfile.read(size).decode("utf-8")
             fields = parse_qs(raw_body, keep_blank_values=True, strict_parsing=True) if raw_body else {}
