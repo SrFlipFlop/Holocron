@@ -36,6 +36,10 @@ _INTERACTIVE_CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 's
 # reset the connection, so the client would see a broken pipe or reset instead
 # of the error page. Larger declared bodies are not drained at all.
 _MAX_DISCARDED_BODY = 4 * 1024 * 1024
+# A POST rejected before its form is read (authentication, origin checks,
+# unknown route or content type) drains at most this much, enough for an
+# ordinary form, so the client reads the rejection instead of a reset.
+_MAX_DISCARDED_EARLY_BODY = 65536
 
 
 def _inject_csrf_tokens(body, token):
@@ -153,10 +157,11 @@ class CaptureHandler(BaseHTTPRequestHandler):
         self.request.settimeout(self.server.request_timeout)
         super().setup()
 
-    def _discard_body(self, size):
-        """Drain a rejected request body, bounded by _MAX_DISCARDED_BODY."""
+    def _discard_body(self, size, limit=_MAX_DISCARDED_BODY):
+        """Drain a rejected request body, bounded by limit."""
+        self._body_consumed = True
         self.close_connection = True
-        if size <= 0 or size > _MAX_DISCARDED_BODY:
+        if size <= 0 or size > limit:
             return
         remaining = size
         try:
@@ -391,6 +396,18 @@ class CaptureHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self._handle_mcp_if_matched():
             return
+        self._body_consumed = False
+        try:
+            self._handle_post()
+        finally:
+            if not self._body_consumed:
+                try:
+                    size = int(self.headers.get("Content-Length", "0"))
+                except ValueError:
+                    size = 0
+                self._discard_body(size, _MAX_DISCARDED_EARLY_BODY)
+
+    def _handle_post(self):
         if not self.authenticated():
             return
         control = re.fullmatch(r"/jobs/(\d+)/(priority|retry|process-now)", self.path)
@@ -491,6 +508,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
             if size < 0 or size > max_size:
                 self._discard_body(size)
                 raise ValueError("Form is too large.")
+            self._body_consumed = True
             raw_body = self.rfile.read(size).decode("utf-8")
             fields = parse_qs(raw_body, keep_blank_values=True, strict_parsing=True) if raw_body else {}
             expected_csrf = getattr(self.server, "csrf_token", None)
