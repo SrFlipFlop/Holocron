@@ -1,5 +1,6 @@
 import base64
 import re
+import socket
 import tempfile
 import threading
 import unittest
@@ -64,6 +65,30 @@ class CaptureFlowTest(unittest.TestCase):
                 return response.status, response.read().decode(), response.geturl()
         except HTTPError as error:
             return error.code, error.read().decode(), error.geturl()
+
+    def test_oversized_form_is_answered_instead_of_reset(self):
+        # Far larger than the socket buffers: the server must read and discard
+        # the body before answering, or the upload hits a reset/broken pipe
+        # and the client never sees the rejection.
+        payload = urlencode({"url": "https://example.com/big", "note": "x" * 1_000_000,
+                             "csrf_token": self.server.csrf_token}).encode()
+        credential = base64.b64encode(b"owner:test-secret").decode()
+        head = (
+            "POST /capture HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{self.server.server_port}\r\n"
+            f"Authorization: Basic {credential}\r\n"
+            f"Origin: {self.base}\r\n"
+            "Content-Type: application/x-www-form-urlencoded\r\n"
+            f"Content-Length: {len(payload)}\r\n\r\n"
+        ).encode()
+        with socket.create_connection(("127.0.0.1", self.server.server_port), timeout=10) as client:
+            client.sendall(head + payload)
+            response = b""
+            while chunk := client.recv(65536):
+                response += chunk
+        self.assertTrue(response.startswith(b"HTTP/1.0 400 "), response[:80])
+        self.assertIn(b"Form is too large.", response)
+        self.assertEqual(self.request("/")[0], 200)
 
     def test_capture_is_private_and_survives_restart(self):
         self.assertEqual(self.request("/", password=None)[0], 401)
