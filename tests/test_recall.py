@@ -148,6 +148,78 @@ class RecallPracticeTest(unittest.TestCase):
             events = [e['event'] for e in learning.history(connection, learning.topic_subject(connection, 'Safety'))]
         self.assertEqual(events, ['recall_flagged', 'recall_answered', 'recall_flagged', 'recall_skipped'])
 
+    def test_owner_can_unflag_a_poor_prompt_without_touching_progress(self):
+        self.published('Alpha')
+        self.mark('source', 1, 'explored')
+        # Unflagging a prompt that was never flagged changes nothing and stores nothing.
+        self.assertEqual(self.answer('source', 1, 1, 0, action='unflag', answer=None)[0], 200)
+        self.assertEqual(self.recall_counts(), (0, 0, 1))
+        self.answer('source', 1, 1, 0, action='flag', answer=None)
+        self.assertIn('No supported recall prompts', self.request(SOURCE)[1])
+        panel = self.request('/learn/sources/1')[1].split('aria-label="Recall practice">')[1].split('</section>')[0]
+        self.assertIn('Prompts you flagged as poor', panel)
+        self.assertIn('“Security” draw from “Alpha”', panel)
+        self.assertIn('value="unflag">Unflag</button>', panel)
+        self.assertNotIn(CLAIM, panel)  # listing a flagged prompt never reveals its guidance
+        form = dict(kind='source', ref='1', page_version='1', claim='0', action='unflag')
+        self.assertEqual(self.request('/learn/recall', data=form, password=None)[0], 401)
+        self.assertEqual(self.request('/learn/recall', data=form, csrf=False)[0], 403)
+        for change in (dict(claim='9'), dict(page_version='2'), dict(ref='9'), dict(action='unflagged')):
+            self.assertEqual(self.request('/learn/recall', data={**form, **change})[0], 400, change)
+        self.assertIn('No supported recall prompts', self.request(SOURCE)[1])
+        with patch('holocron.learning._now', return_value='2026-12-22T09:00:00+00:00'):
+            status, body, url = self.request('/learn/recall', data=form)
+        self.assertEqual(status, 200)
+        self.assertTrue(url.endswith('/learn/sources/1'))
+        self.assertNotIn('Prompts you flagged as poor', body)
+        self.assertIn('Unflagged a recall prompt', body)
+        self.assertEqual(self.request('/learn/recall', data=form)[0], 200)  # idempotent
+        self.stop_server()
+        self.start_server()
+        self.assertEqual(self.prompt_fields(SOURCE)[:2], (1, 0))
+        with db.connect(self.database) as connection:
+            subject = learning.source_subject(connection, 1)
+            self.assertEqual([e['event'] for e in learning.history(connection, subject)],
+                             ['recall_unflagged', 'recall_flagged', 'progress_marked'])
+            self.assertEqual(learning.history(connection, subject)[0]['at'], '2026-12-22T09:00:00+00:00')
+        self.assertEqual(self.states('/learn/sources/1'), {'explored'})
+        # The guidance page offers Unflag after flagging there, even once the evidence is revised.
+        self.answer('source', 1, 1, 0)
+        self.answer('source', 1, 1, 0, action='flag', answer=None)
+        guidance = self.request('/learn/recall/1')[1]
+        self.assertIn('You flagged this prompt as poor', guidance)
+        self.assertIn('value="unflag">Unflag</button>', guidance)
+        self.analyze('Revised', refresh=True)
+        self.request('/proposals/2/review', data={'decision': 'accept', 'acknowledge': 'yes'})
+        self.assertEqual(self.answer('source', 1, 1, 0, action='unflag', answer=None)[0], 200)
+        self.assertIn('value="flag">Flag as poor prompt', self.request('/learn/recall/1')[1])
+        self.assertEqual(self.recall_counts()[2], 1)
+
+    def test_rejected_answer_is_shown_again_but_never_stored(self):
+        self.published('Alpha')
+        typed = '<b>draft</b> ' + 'x' * recall.MAX_ANSWER
+        status, body, _ = self.answer('source', 1, 1, 0, answer=typed)
+        self.assertEqual(status, 400)
+        self.assertIn('role="alert"', body)
+        self.assertIn('Write an answer of 1', body)
+        self.assertIn(f'>&lt;b&gt;draft&lt;/b&gt; {"x" * recall.MAX_ANSWER}</textarea>', body)
+        self.assertNotIn('<b>draft</b>', body)
+        self.assertIn('name="page_version" value="1"', body)
+        self.assertNotIn(CLAIM, body)  # still no guidance before a valid answer
+        status, body, _ = self.answer('source', 1, 1, 0, answer='bad\x00 text')
+        self.assertEqual(status, 400)
+        self.assertIn('>bad text</textarea>', body)
+        status, body, _ = self.answer('source', 1, 1, 0, answer='  ')
+        self.assertEqual(status, 400)
+        self.assertIn('name="answer"', body)
+        self.assertEqual(self.recall_counts(), (0, 0, 0))
+        # An unsupported prompt falls back to the plain error page.
+        status, body, _ = self.answer('source', 1, 1, 9, answer='kept?')
+        self.assertEqual(status, 400)
+        self.assertNotIn('kept?', body)
+        self.assertIn('Back to learning', body)
+        self.assertEqual(self.recall_counts(), (0, 0, 0))
+
     def test_unsupported_prompts_are_rejected(self):
         self.analyze('Alpha')  # analysed but no reviewed page: claims are not yet reviewed
         self.assertIn('No supported recall prompts', self.request(SOURCE)[1])

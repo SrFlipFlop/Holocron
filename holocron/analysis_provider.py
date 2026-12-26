@@ -193,9 +193,9 @@ def chatgpt_analysis(payload, credentials, model):
             "citations. Every citation must use an exact evidence_id from the supplied evidence and a short "
             "verbatim quote from that item; never invent evidence IDs, quotes or URLs. Do not put cited claims in "
             "steps. If the evidence is not enough to ground a useful exercise for the goal, return status "
-            "'insufficient', explain why in summary, and return empty prerequisites, steps, self_check and "
-            "citations. When status is 'suggested', include at least one citation, one step, one limitation and "
-            "one self-check question."
+            "'insufficient', explain why in summary, list what is missing or partial in limitations, and return "
+            "empty prerequisites, steps, self_check and citations. When status is 'suggested', include at least "
+            "one citation, one step, one limitation and one self-check question."
         )
         schema = EXERCISE_OUTPUT_SCHEMA
     request_data = json.dumps({

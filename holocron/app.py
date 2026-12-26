@@ -902,6 +902,10 @@ class CaptureHandler(BaseHTTPRequestHandler):
             if self.path in ("/learn/progress", "/learn/recall", "/learn/revisits"):
                 with connect(self.server.database) as connection:
                     shell = workspace.shell_context(connection, self.path, credentials=self.server.credentials)
+                    kept = recall.render_error(connection, fields, error) if self.path == "/learn/recall" else None
+                if kept is not None:
+                    self.respond(400, page(*kept, active="/library", shell=shell))
+                    return
                 self.respond(400, page({"/learn/progress": "Learning progress", "/learn/recall": "Recall practice",
                                         "/learn/revisits": "Optional revisit"}[self.path], f'<p class="warning" role="alert">{html.escape(str(error))}</p>'
                                        '<a href="/learn">Back to learning</a>', active="/library", shell=shell))
@@ -910,6 +914,10 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 back = f"/learn/exercises/{exercise_route[0]}" if exercise_route[0] else "/learn"
                 with connect(self.server.database) as connection:
                     shell = workspace.shell_context(connection, self.path, credentials=self.server.credentials)
+                    kept = exercises.render_error(connection, exercise_route, fields, error)
+                if kept is not None:
+                    self.respond(400, page(*kept, active="/library", shell=shell))
+                    return
                 self.respond(400, page("Practical exercise", f'<p class="warning" role="alert">{html.escape(str(error))}</p>'
                                        f'<a href="{back}">Back</a>', active="/library", shell=shell))
                 return
