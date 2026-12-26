@@ -1456,11 +1456,12 @@ blockquote footer { font-size: 12px; color: var(--ink-3); }
   bottom: 0;
   z-index: 120;
   height: 62px;
-  padding: 0 8px env(safe-area-inset-bottom, 0);
+  padding: 0 4px env(safe-area-inset-bottom, 0);
   background: rgba(13, 16, 24, 0.95);
   backdrop-filter: blur(18px);
   border-top: 1px solid var(--border);
-  grid-template-columns: repeat(5, 1fr);
+  /* Six tabs stay usable at 390px: equal shrinkable columns, short labels that ellipsize. */
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   align-items: center;
 }
 .mob-tabbar a {
@@ -1471,10 +1472,17 @@ blockquote footer { font-size: 12px; color: var(--ink-3); }
   align-items: center;
   justify-content: center;
   gap: 3px;
-  font-size: 10.5px;
+  min-width: 0;
+  font-size: 10px;
   font-weight: 600;
   height: 100%;
   position: relative;
+}
+.mob-tabbar span {
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .mob-tabbar a.active { color: var(--kyber); }
 .mob-tabbar .mb-badge {

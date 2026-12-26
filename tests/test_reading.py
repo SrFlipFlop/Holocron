@@ -137,6 +137,13 @@ class ReadingSelectionTest(unittest.TestCase):
         # Desktop sidebar link is current; the mobile shell stacks the explanation columns.
         self.assertRegex(body, r'<a class="side-btn active" href="/reading" aria-current="page" title="Read now">')
         self.assertIn('class="mob-tabbar mobile-only"', body)
+        # The mobile tab bar reaches the selection directly, alongside Priorities, in six narrow columns.
+        tabbar = body.split('<nav class="mob-tabbar', 1)[1].split("</nav>", 1)[0]
+        self.assertRegex(tabbar, r'<a class="active" href="/reading" aria-current="page" aria-label="Read now">.*<span>Read</span></a>')
+        self.assertIn('href="/priorities"', tabbar)
+        self.assertEqual(tabbar.count("<a "), 6)
+        self.assertIn("grid-template-columns: repeat(6, minmax(0, 1fr))", body)
+        self.assertRegex(body, r"\.mob-tabbar span \{[^}]*text-overflow: ellipsis")
         self.assertIn(".reading-why{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))", body)
         self.assertIn("@media (max-width:860px){.reading-why{grid-template-columns:1fr}", body)
         # Home (reachable from the mobile tab bar) links to today's selection.
