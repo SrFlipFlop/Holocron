@@ -15,7 +15,9 @@ time fits the owner's time budget (default 15 minutes, stored in
 Selections are persisted and stable for one *period*: the owner's local calendar
 day in the scheduling timezone. Reloading shows the same selection; a new day,
 a budget change or an explicit refresh builds a fresh one. A new selection is
-bounded by the budget like any other: there is no backlog of missed days.
+bounded by the budget like any other: there is no backlog of missed days. Identical
+retained content under several items is suggested once, and not at all once a copy
+was opened or dismissed.
 
 An item counts as *opened* once the owner uses **Open** (reader) or **Mark read**
 on it in a selection; ``reading_selection_items.opened_at`` records it and opened
@@ -106,7 +108,7 @@ def candidates(connection, current_period, *, limit=CANDIDATE_LIMIT):
     Bounded to the ``limit`` most recently retained items before any rating work.
     """
     rows = connection.execute(
-        'SELECT i.id, i.original_url, v.id, v.title, v.publisher, v.coverage '
+        'SELECT i.id, i.original_url, v.id, v.title, v.publisher, v.coverage, v.content_fingerprint '
         'FROM source_items i JOIN source_versions v '
         'ON v.id=(SELECT MAX(id) FROM source_versions WHERE item_id=i.id) '
         "WHERE i.status<>'resolved' "
@@ -116,10 +118,17 @@ def candidates(connection, current_period, *, limit=CANDIDATE_LIMIT):
         'AND NOT EXISTS (SELECT 1 FROM reading_feedback f WHERE f.item_id=i.id AND f.dismissed_at IS NOT NULL) '
         'AND EXISTS (SELECT 1 FROM passages p WHERE p.version_id=v.id AND trim(p.text)<>\'\') '
         'ORDER BY v.id DESC LIMIT ?', (limit,)).fetchall()
+    # A copy of something already opened or dismissed (same retained content under another item) is not new.
+    done = {row[0] for row in connection.execute(
+        'SELECT DISTINCT content_fingerprint FROM source_versions WHERE content_fingerprint IS NOT NULL AND item_id IN '
+        '(SELECT item_id FROM reading_selection_items WHERE opened_at IS NOT NULL '
+        'UNION SELECT item_id FROM reading_feedback WHERE dismissed_at IS NOT NULL)')}
     found = {}
-    for item_id, url, version_id, title, publisher, coverage in rows:
+    for item_id, url, version_id, title, publisher, coverage, content in rows:
+        if content is not None and content in done:
+            continue
         found[item_id] = dict(item_id=item_id, url=url, version_id=version_id, title=title or f'Source item #{item_id}',
-                              publisher=publisher or '', coverage=coverage or 'excerpt', words=0,
+                              publisher=publisher or '', coverage=coverage or 'excerpt', content=content, words=0,
                               figures=False, code=False, discussion='', repeat=False)
     if not found:
         return []
@@ -174,6 +183,19 @@ def score(rating, *, repeat=False, feedback_components=()):
         *feedback_components,
     ]
     return dict(total=round(sum(c['value'] for c in components), 3), components=components)
+
+
+def distinct(ranked, seen=()):
+    """Keep only the best-ranked copy of identical retained content (and none already in ``seen``)."""
+    seen, kept = set(seen), []
+    for candidate in ranked:
+        content = candidate.get('content')
+        if content is not None:
+            if content in seen:
+                continue
+            seen.add(content)
+        kept.append(candidate)
+    return kept
 
 
 def choose(ranked, budget_minutes, *, max_items=MAX_ITEMS):
@@ -291,10 +313,10 @@ def build(connection, now=None):
     current = period(connection, now)
     minutes_budget = budget(connection)
     ranked, rated = rank(connection, current)
-    pool = ranked
+    ranked = distinct(ranked)
     picked, total, skipped_long, over = choose(ranked, minutes_budget)
     notes = []
-    if not pool:
+    if not ranked:
         notes.append(_empty_reason(connection))
     elif over:
         notes.append(f'Nothing unread fits in {minutes_budget} minutes. The best match is offered anyway and is '
@@ -306,11 +328,11 @@ def build(connection, now=None):
         if len(picked) == len(ranked) and total < minutes_budget:
             notes.append(f'Only {total} minute{"s" if total != 1 else ""} of unread material is available, so this '
                          f'selection is shorter than your {minutes_budget}-minute budget rather than padded.')
-    if pool and not priorities.active(connection):
+    if ranked and not priorities.active(connection):
         notes.append('No active priorities yet, so relevance relies on quality, novelty and usefulness. '
                      'Add priorities to steer selections.')
     items = [_entry(candidate, rated, number, over and number == 1) for number, candidate in enumerate(picked, 1)]
-    return dict(period=current, budget=minutes_budget, total=total, candidate_count=len(pool), notes=notes,
+    return dict(period=current, budget=minutes_budget, total=total, candidate_count=len(ranked), notes=notes,
                 items=items, created_at=_stamp(now))
 
 
@@ -449,8 +471,9 @@ def _refill(connection, existing, now):
             return latest or existing
         kept = {i['item_id'] for i in latest['items']}
         marks = feedback.state(connection, [c['item_id'] for c in ranked])   # dismissed since ranking
-        pool = [c for c in ranked if c['item_id'] not in kept
-                and not (marks.get(c['item_id']) or {}).get('dismissed_at')]
+        pool = distinct([c for c in ranked if c['item_id'] not in kept
+                         and not (marks.get(c['item_id']) or {}).get('dismissed_at')],
+                        seen={c['content'] for c in ranked if c['item_id'] in kept and c['content'] is not None})
         used = sum(i['minutes'] for i in latest['items'])
         if latest['items']:
             picked, added, _, over = choose(pool, latest['budget'] - used,

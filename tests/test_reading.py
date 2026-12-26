@@ -271,6 +271,25 @@ class ReadingSelectionTest(unittest.TestCase):
         self.assertIn("That item is not in your current reading selection.", body)
         self.assertEqual(self.post("/reading/items/999/read")[0], 400)
 
+    def test_identical_copies_are_suggested_once_and_not_after_one_is_opened(self):
+        text = words("dup", 2 * reading.WORDS_PER_MINUTE)
+        copy_a = self.seed("dup-a", "Copy A", text=text)
+        copy_b = self.seed("dup-b", "Copy B", text=text)
+        other = self.seed("other", "Other", 2)
+        self.view()
+        picked = self.ids()
+        self.assertIn(other, picked)
+        self.assertEqual(len({copy_a, copy_b} & set(picked)), 1, picked)
+        shown = copy_a if copy_a in picked else copy_b
+        self.post(f"/reading/items/{shown}/read")
+        self.post("/reading/refresh")
+        self.view()
+        self.assertEqual(self.ids(), [other])
+        # Dismissing the remaining material does not refill with the unread copy either.
+        self.post(f"/reading/items/{other}/dismiss")
+        self.view()
+        self.assertEqual(self.ids(), [])
+
     def test_budget_setting_validates_and_persists_across_restart(self):
         self.seed("b1", "B1", 10)
         self.seed("b2", "B2", 10)
