@@ -55,5 +55,9 @@ A meaningful connection between subjects or source items, distinguished as topic
 An owner-defined interest, project, goal or ongoing question that describes current work. Active priorities inform ratings and reading selections. Archived priorities are retained but inactive until restored.
 _Avoid_: Preference, tag
 
+**Reading selection**:
+A short, explained choice of unread source items that fits the owner's time budget for one day. It never accumulates missed days.
+_Avoid_: Queue, backlog
+
 **Rating**:
 An assessment of a source item's quality, novelty, interest alignment or practical usefulness, with an overall average and distinguishable generated assessment and owner corrections.
