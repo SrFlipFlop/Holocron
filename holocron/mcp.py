@@ -165,7 +165,22 @@ def _extract_bearer_token(headers):
     return token
 
 
+def _discard_unread_body(handler):
+    # The app handler drains an unread body (bounded by its pre-auth cap) so
+    # the refusal reaches the client instead of a connection reset.
+    discard = getattr(handler, "discard_unread_body", None)
+    if discard is not None:
+        discard()
+
+
+def _mark_body_consumed(handler):
+    mark = getattr(handler, "mark_body_consumed", None)
+    if mark is not None:
+        mark()
+
+
 def _send_json(handler, status, payload, extra=None):
+    _discard_unread_body(handler)
     content = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     handler.send_response(status)
     handler.send_header("Content-Type", "application/json; charset=utf-8")
@@ -182,6 +197,7 @@ def _send_json(handler, status, payload, extra=None):
 
 
 def _send_empty(handler, status):
+    _discard_unread_body(handler)
     handler.send_response(status)
     handler.send_header("Content-Length", "0")
     handler.send_header("Cache-Control", "no-store")
@@ -378,6 +394,7 @@ def _read_bounded_body(handler):
     size = int(raw_len)
     if size > MAX_BODY_BYTES:
         return None, (413, {"error": f"Request body exceeds {MAX_BODY_BYTES} byte limit."})
+    _mark_body_consumed(handler)
     raw = handler.rfile.read(size)
     if len(raw) != size:
         return None, (400, _rpc_error(None, -32700, "Incomplete request body."))

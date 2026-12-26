@@ -137,6 +137,13 @@ class ReadingSelectionTest(unittest.TestCase):
         # Desktop sidebar link is current; the mobile shell stacks the explanation columns.
         self.assertRegex(body, r'<a class="side-btn active" href="/reading" aria-current="page" title="Read now">')
         self.assertIn('class="mob-tabbar mobile-only"', body)
+        # The mobile tab bar reaches the selection directly, alongside Priorities, in six narrow columns.
+        tabbar = body.split('<nav class="mob-tabbar', 1)[1].split("</nav>", 1)[0]
+        self.assertRegex(tabbar, r'<a class="active" href="/reading" aria-current="page" aria-label="Read now">.*<span>Read</span></a>')
+        self.assertIn('href="/priorities"', tabbar)
+        self.assertEqual(tabbar.count("<a "), 6)
+        self.assertIn("grid-template-columns: repeat(6, minmax(0, 1fr))", body)
+        self.assertRegex(body, r"\.mob-tabbar span \{[^}]*text-overflow: ellipsis")
         self.assertIn(".reading-why{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))", body)
         self.assertIn("@media (max-width:860px){.reading-why{grid-template-columns:1fr}", body)
         # Home (reachable from the mobile tab bar) links to today's selection.
@@ -312,6 +319,81 @@ class ReadingSelectionTest(unittest.TestCase):
         self.assertEqual(len(self.ids()), 2)
         self.assertIn("2 items · 20 of 20 minutes", body)
         self.assertEqual(self.post("/reading/refresh", {"x": "1"})[0], 400)
+
+    def test_budget_can_be_set_from_settings_with_the_same_rules(self):
+        self.seed("s1", "S1", 10)
+        self.seed("s2", "S2", 10)
+        self.view()
+        first = self.selection()
+        self.assertEqual(len(first["items"]), 1)
+        status, body, _ = self.request("/settings")
+        self.assertEqual(status, 200)
+        self.assertIn('<input id="rt-reading-budget" name="reading_budget_minutes" type="number" inputmode="numeric" '
+                      'min="5" max="240" step="1" required value="15">', body)
+        form = body.split('<form class="rt-form" method="post" action="/settings">', 1)[1].split("</form>", 1)[0]
+        self.assertIn('name="reading_budget_minutes"', form)
+        self.assertIn('name="csrf_token"', form)
+        for bad in ("4", "241", "abc", "", "10.5", "<b>"):
+            status, body, _ = self.request("/settings", data={"reading_budget_minutes": bad})
+            self.assertEqual(status, 400, bad)
+            self.assertIn("Choose a reading time from 5 to 240 minutes.", body)
+            self.assertNotIn('value="<b>"', body)
+        self.assertEqual(self.request("/settings", data={"reading_budget_minutes": "20"}, password=None)[0], 401)
+        self.assertEqual(self.request("/settings", data={"reading_budget_minutes": "20"}, csrf=False)[0], 403)
+        with db.connect(self.database) as connection:
+            self.assertEqual(reading.budget(connection), 15)
+        # Other settings forms that omit the field keep the stored budget.
+        self.assertEqual(self.request("/settings", data={"timezone": "UTC"})[0], 200)
+        with db.connect(self.database) as connection:
+            self.assertEqual(reading.budget(connection), 15)
+        self.assertEqual(self.request("/settings", data={"reading_budget_minutes": " 20 "})[0], 200)
+        self.restart()
+        with db.connect(self.database) as connection:
+            self.assertEqual(reading.budget(connection), 20)
+        self.assertIn('name="reading_budget_minutes" type="number" inputmode="numeric" min="5" max="240" step="1" '
+                      'required value="20"', self.request("/settings")[1])
+        # The budget change builds a fresh selection, exactly as when it is saved on /reading.
+        body = self.view()
+        rebuilt = self.selection()
+        self.assertNotEqual(rebuilt["id"], first["id"])
+        self.assertEqual((rebuilt["budget"], len(rebuilt["items"])), (20, 2))
+        self.assertIn("2 items · 20 of 20 minutes", body)
+        self.assertIn('value="20"', body.split('id="reading-minutes"', 1)[1][:200])
+
+    def test_old_unread_items_rotate_into_the_bounded_candidate_set(self):
+        # Four slots: three for the most recently retained items, one rotating through older unread ones.
+        old = self.seed("old", "Old but excellent", 2)
+        self.rate(old, 5)
+        older = [self.seed(f"m{n}", f"Middle {n}", 2) for n in range(3)]
+        recent = [self.seed(f"n{n}", f"New {n}", 2) for n in range(3)]
+        for item in older + recent:
+            self.rate(item, 1)
+        days = [DAY1 + timedelta(days=n) for n in range(4)]
+        with patch.object(reading, "CANDIDATE_LIMIT", 4):
+            with db.connect(self.database) as connection:
+                pools = [[c["item_id"] for c in reading.candidates(connection, reading.period(connection, day))]
+                         for day in days]
+                # Deterministic: the same day always considers the same items.
+                self.assertEqual(pools[0], [c["item_id"] for c in reading.candidates(
+                    connection, reading.period(connection, days[0]))])
+            for pool in pools:
+                self.assertEqual(len(pool), 4)
+                self.assertTrue(set(recent) <= set(pool), pool)
+            # Over as many days as there are older items, each older item gets its turn exactly once.
+            rotated = [next(iter(set(pool) - set(recent))) for pool in pools]
+            self.assertEqual(sorted(rotated), sorted([old, *older]))
+            day = days[rotated.index(old)]
+            self.view(day)
+            self.assertEqual(self.ids()[0], old)   # an old unread item can be suggested, and wins on its rating
+            # Never-suggested older items take the rotating slot before ones already suggested.
+            with db.connect(self.database) as connection:
+                # Storing today's selection does not move today's window (refills see the same candidates).
+                self.assertEqual([c["item_id"] for c in reading.candidates(connection, reading.period(connection, day))],
+                                 pools[rotated.index(old)])
+                later = [[c["item_id"] for c in reading.candidates(
+                    connection, reading.period(connection, day + timedelta(days=n)))] for n in range(1, 4)]
+            self.assertNotIn(old, {item for pool in later for item in pool})
+            self.assertEqual(sorted(next(iter(set(pool) - set(recent))) for pool in later), sorted(older))
 
     def test_local_day_follows_the_scheduling_timezone(self):
         self.seed("tz", "TZ", 2)
