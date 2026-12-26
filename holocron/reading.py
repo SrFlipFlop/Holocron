@@ -23,8 +23,11 @@ items are never suggested again. The plain link to the original cannot be
 observed and does not count. Everything is computed locally; nothing is sent to a
 provider and no jobs are scheduled.
 
-Feedback features extend ``score`` (ranking components) and the persisted
-``reading_selections`` / ``reading_selection_items`` model.
+Owner feedback (``reading_feedback``) adds named ranking components and excludes dismissed
+items. Dismissing an item removes it from today's selection at once and marks the selection
+``refill_pending``; the next view fills the freed time with the next best fitting items without
+reshuffling the rest. Reactions and restores apply from the next build (new day, budget change or
+Rebuild), so a reload never reshuffles because of them.
 """
 from datetime import datetime, timezone
 from html import escape
@@ -35,7 +38,7 @@ import sqlite3
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from . import priorities, ratings, source_links
+from . import priorities, ratings, reading_feedback as feedback, source_links
 
 WORDS_PER_MINUTE = 230
 DEFAULT_BUDGET = 15
@@ -110,6 +113,7 @@ def candidates(connection, current_period, *, limit=CANDIDATE_LIMIT):
         'AND NOT EXISTS (SELECT 1 FROM source_associations sa WHERE sa.origin_item_id=i.id '
         f'AND sa.relation IN {source_links.RELATIONS_SQL}) '
         'AND NOT EXISTS (SELECT 1 FROM reading_selection_items r WHERE r.item_id=i.id AND r.opened_at IS NOT NULL) '
+        'AND NOT EXISTS (SELECT 1 FROM reading_feedback f WHERE f.item_id=i.id AND f.dismissed_at IS NOT NULL) '
         'AND EXISTS (SELECT 1 FROM passages p WHERE p.version_id=v.id AND trim(p.text)<>\'\') '
         'ORDER BY v.id DESC LIMIT ?', (limit,)).fetchall()
     found = {}
@@ -147,14 +151,16 @@ def candidates(connection, current_period, *, limit=CANDIDATE_LIMIT):
 
 # ---- Ranking -------------------------------------------------------------------------------------
 
-def score(rating, *, repeat=False):
+def score(rating, *, repeat=False, feedback_components=()):
     """Rank one candidate. Returns ``{'total', 'components'}``; components are ``{key, label, value}``.
 
     * ``average``    — the visible rating average (0 when no dimension has a value);
     * ``alignment``  — ``ALIGNMENT_WEIGHT`` × (alignment − 3): priorities matter for "what to read now";
     * ``incomplete`` — −``MISSING_PENALTY`` per missing dimension, so thin evidence ranks lower;
     * ``repeat``     — −``REPEAT_PENALTY`` when an earlier period suggested it and it was not opened,
-                       so returning brings a fresh mix instead of the same leftovers.
+                       so returning brings a fresh mix instead of the same leftovers;
+    * ``feedback`` / ``similar`` — owner feedback (``reading_feedback.components``), appended only when
+                       it applies, each with the reasons it carries.
     """
     dims = rating['dimensions'] if rating else {}
     alignment = (dims.get('alignment') or {}).get('effective')
@@ -165,6 +171,7 @@ def score(rating, *, repeat=False):
              value=ALIGNMENT_WEIGHT * (alignment - 3) if alignment is not None else 0.0),
         dict(key='incomplete', label='Missing rating dimensions', value=-MISSING_PENALTY * missing),
         dict(key='repeat', label='Suggested on an earlier day, not opened', value=-REPEAT_PENALTY if repeat else 0.0),
+        *feedback_components,
     ]
     return dict(total=round(sum(c['value'] for c in components), 3), components=components)
 
@@ -251,19 +258,40 @@ def explain(candidate, rating):
 
 # ---- Persisted selections ------------------------------------------------------------------------
 
+def rank(connection, current_period):
+    """Rank every candidate for a period, best first. Returns ``(ranked, rated)``.
+
+    Each ranked candidate carries ``minutes``, ``partial`` and ``rank_score``; ``rated`` maps item
+    ids (candidates and reacted items) to ``ratings.effective_many`` results.
+    """
+    pool = candidates(connection, current_period)
+    reacted = feedback.reacted_ids(connection) if pool else []
+    ids = list(dict.fromkeys([c['item_id'] for c in pool] + reacted))
+    rated = ratings.effective_many(connection, ids) if ids else {}
+    entries = feedback.profile(connection, reacted, rated)
+    for candidate in pool:
+        rating = rated.get(candidate['item_id'])
+        candidate['minutes'], candidate['partial'] = estimate(candidate['words'], candidate['coverage'])
+        candidate['rank_score'] = score(rating, repeat=candidate['repeat'], feedback_components=feedback.components(
+            candidate['item_id'], candidate['publisher'], rating, entries))
+    pool.sort(key=lambda c: (-c['rank_score']['total'], -c['item_id']))
+    return pool, rated
+
+
+def _entry(candidate, rated, rank_number, over_budget=False):
+    return dict(item_id=candidate['item_id'], rank=rank_number, minutes=candidate['minutes'],
+                words=candidate['words'], partial=candidate['partial'], over_budget=over_budget,
+                score=candidate['rank_score']['total'], components=candidate['rank_score']['components'],
+                explanation=explain(candidate, rated.get(candidate['item_id'])), opened_at=None)
+
+
 def build(connection, now=None):
     """Compute (not store) a selection for the current period and budget."""
     now = now or _now()
     current = period(connection, now)
     minutes_budget = budget(connection)
-    pool = candidates(connection, current)
-    rated = ratings.effective_many(connection, [c['item_id'] for c in pool]) if pool else {}
-    ranked = []
-    for candidate in pool:
-        candidate['minutes'], candidate['partial'] = estimate(candidate['words'], candidate['coverage'])
-        candidate['rank_score'] = score(rated.get(candidate['item_id']), repeat=candidate['repeat'])
-        ranked.append(candidate)
-    ranked.sort(key=lambda c: (-c['rank_score']['total'], -c['item_id']))
+    ranked, rated = rank(connection, current)
+    pool = ranked
     picked, total, skipped_long, over = choose(ranked, minutes_budget)
     notes = []
     if not pool:
@@ -281,13 +309,7 @@ def build(connection, now=None):
     if pool and not priorities.active(connection):
         notes.append('No active priorities yet, so relevance relies on quality, novelty and usefulness. '
                      'Add priorities to steer selections.')
-    items = []
-    for rank, candidate in enumerate(picked, 1):
-        items.append(dict(item_id=candidate['item_id'], rank=rank, minutes=candidate['minutes'],
-                          words=candidate['words'], partial=candidate['partial'],
-                          over_budget=over and rank == 1, score=candidate['rank_score']['total'],
-                          components=candidate['rank_score']['components'],
-                          explanation=explain(candidate, rated.get(candidate['item_id'])), opened_at=None))
+    items = [_entry(candidate, rated, number, over and number == 1) for number, candidate in enumerate(picked, 1)]
     return dict(period=current, budget=minutes_budget, total=total, candidate_count=len(pool), notes=notes,
                 items=items, created_at=_stamp(now))
 
@@ -304,7 +326,7 @@ def _empty_reason(connection):
 
 
 def _load(connection, row):
-    selection_id, current, budget_minutes, total, count, notes, created_at = row
+    selection_id, current, budget_minutes, total, count, notes, created_at, refill = row
     items = []
     for (item_id, rank, minutes, words, partial, over, value, components, explanation,
          opened_at) in connection.execute(
@@ -314,11 +336,11 @@ def _load(connection, row):
                           over_budget=bool(over), score=value, components=json.loads(components),
                           explanation=json.loads(explanation), opened_at=opened_at))
     return dict(id=selection_id, period=current, budget=budget_minutes, total=total, candidate_count=count,
-                notes=json.loads(notes), items=items, created_at=created_at)
+                notes=json.loads(notes), items=items, created_at=created_at, refill_pending=bool(refill))
 
 
-_SELECT = ('SELECT id, period, budget_minutes, total_minutes, candidate_count, notes_json, created_at '
-           'FROM reading_selections ')
+_SELECT = ('SELECT id, period, budget_minutes, total_minutes, candidate_count, notes_json, created_at, '
+           'refill_pending FROM reading_selections ')
 
 
 def stored_current(connection):
@@ -332,6 +354,14 @@ def get(connection, selection_id):
     return _load(connection, row) if row else None
 
 
+def _insert_items(connection, selection_id, items):
+    connection.executemany(
+        'INSERT INTO reading_selection_items(selection_id, item_id, rank, minutes, words, partial, over_budget, '
+        'score, components_json, explanation_json) VALUES (?,?,?,?,?,?,?,?,?,?)',
+        [(selection_id, i['item_id'], i['rank'], i['minutes'], i['words'], int(i['partial']), int(i['over_budget']),
+          i['score'], json.dumps(i['components']), json.dumps(i['explanation'])) for i in items])
+
+
 def _store(connection, selection, now):
     stamp = _stamp(now)
     connection.execute('UPDATE reading_selections SET superseded_at=? WHERE superseded_at IS NULL', (stamp,))
@@ -340,11 +370,7 @@ def _store(connection, selection, now):
         'created_at) VALUES (?,?,?,?,?,?)',
         (selection['period'], selection['budget'], selection['total'], selection['candidate_count'],
          json.dumps(selection['notes']), selection['created_at'])).lastrowid
-    connection.executemany(
-        'INSERT INTO reading_selection_items(selection_id, item_id, rank, minutes, words, partial, over_budget, '
-        'score, components_json, explanation_json) VALUES (?,?,?,?,?,?,?,?,?,?)',
-        [(selection_id, i['item_id'], i['rank'], i['minutes'], i['words'], int(i['partial']), int(i['over_budget']),
-          i['score'], json.dumps(i['components']), json.dumps(i['explanation'])) for i in selection['items']])
+    _insert_items(connection, selection_id, selection['items'])
     return selection_id
 
 
@@ -359,6 +385,8 @@ def current(connection, now=None, *, rebuild=False):
     existing = stored_current(connection)
     fresh = (not rebuild and existing and existing['period'] == period(connection, now)
              and existing['budget'] == budget(connection))
+    if fresh and existing['refill_pending']:
+        return _refill(connection, existing, now)
     if fresh and existing['items']:
         return existing
     selection = build(connection, now)
@@ -385,6 +413,93 @@ def current(connection, now=None, *, rebuild=False):
         elif connection.in_transaction:
             connection.rollback()
         return selection
+
+
+def _locked(connection, work, fallback):
+    """Run ``work()`` in a short write transaction; a busy database returns ``fallback``."""
+    nested = connection.in_transaction
+    try:
+        connection.execute('SAVEPOINT reading_refill' if nested else 'BEGIN IMMEDIATE')
+    except sqlite3.OperationalError:
+        return fallback
+    try:
+        result = work()
+        connection.execute('RELEASE SAVEPOINT reading_refill' if nested else 'COMMIT')
+        return result
+    except sqlite3.OperationalError:
+        if nested:
+            connection.execute('ROLLBACK TO SAVEPOINT reading_refill')
+            connection.execute('RELEASE SAVEPOINT reading_refill')
+        elif connection.in_transaction:
+            connection.rollback()
+        return fallback
+
+
+def _refill(connection, existing, now):
+    """Fill time freed by dismissals with the next best fitting items; keep the rest as it was.
+
+    Ranking runs before the write lock. Only when every item was dismissed may a single longer
+    item be offered, exactly as for a new selection.
+    """
+    ranked, rated = rank(connection, existing['period'])
+
+    def work():
+        latest = stored_current(connection)
+        if latest is None or latest['id'] != existing['id'] or not latest['refill_pending']:
+            return latest or existing
+        kept = {i['item_id'] for i in latest['items']}
+        marks = feedback.state(connection, [c['item_id'] for c in ranked])   # dismissed since ranking
+        pool = [c for c in ranked if c['item_id'] not in kept
+                and not (marks.get(c['item_id']) or {}).get('dismissed_at')]
+        used = sum(i['minutes'] for i in latest['items'])
+        if latest['items']:
+            picked, added, _, over = choose(pool, latest['budget'] - used,
+                                            max_items=MAX_ITEMS - len(latest['items']))
+            if over:
+                picked, added = [], 0
+        else:
+            picked, added, _, over = choose(pool, latest['budget'])
+        start = max((i['rank'] for i in latest['items']), default=0)
+        _insert_items(connection, latest['id'], [_entry(c, rated, start + n, over and not latest['items'] and n == 1)
+                                                for n, c in enumerate(picked, 1)])
+        connection.execute('UPDATE reading_selections SET total_minutes=?, refill_pending=0 WHERE id=?',
+                           (used + added, latest['id']))
+        return get(connection, latest['id'])
+
+    return _locked(connection, work, existing)
+
+
+def dismiss_item(connection, item_id, now=None):
+    """Dismiss an unopened item from the current selection; its time is refilled on the next view."""
+    selection = stored_current(connection)
+    item = next((i for i in (selection or {}).get('items', ()) if i['item_id'] == item_id), None)
+    if item is None:
+        raise ValueError('That item is not in your current reading selection.')
+    if item['opened_at']:
+        raise ValueError('You already opened that item; it will not be suggested again.')
+    selection_id = selection['id']
+    connection.execute('DELETE FROM reading_selection_items WHERE selection_id=? AND item_id=?',
+                       (selection_id, item_id))
+    # Close the rank gap in two steps so UNIQUE(selection_id, rank) holds throughout.
+    connection.execute('UPDATE reading_selection_items SET rank=rank+1000000 WHERE selection_id=? AND rank>?',
+                       (selection_id, item['rank']))
+    connection.execute('UPDATE reading_selection_items SET rank=rank-1000001 WHERE selection_id=? AND rank>1000000',
+                       (selection_id,))
+    connection.execute('UPDATE reading_selections SET total_minutes=MAX(0, total_minutes-?), refill_pending=1 '
+                       'WHERE id=?', (item['minutes'], selection_id))
+    feedback.dismiss(connection, item_id, selection_id=selection_id, now=now)
+
+
+def react_item(connection, item_id, reaction, now=None):
+    """Set or clear a reaction on an item in the current selection or one that already has feedback."""
+    selection = stored_current(connection)
+    in_selection = item_id in {i['item_id'] for i in (selection or {}).get('items', ())}
+    known = feedback.state(connection, [item_id]).get(item_id)
+    if not in_selection and not known:
+        raise ValueError('That item is not in your current reading selection.')
+    if reaction is None and not (known or {}).get('reaction'):
+        raise ValueError('That item has no feedback to clear.')
+    feedback.react(connection, item_id, reaction, selection_id=selection['id'] if in_selection else None, now=now)
 
 
 def supersede(connection, now=None):
@@ -414,7 +529,7 @@ def summary(connection, now=None):
 
 # ---- HTTP ----------------------------------------------------------------------------------------
 
-_POST_ROUTE = re.compile(r'/reading/(budget|refresh|items/(\d{1,19})/(open|read))')
+_POST_ROUTE = re.compile(r'/reading/(budget|refresh|items/(\d{1,19})/(open|read|rate|dismiss|restore))')
 
 
 def match_post(path):
@@ -440,8 +555,20 @@ def handle_post(connection, route, fields):
             raise ValueError(f'Choose a reading time from {MIN_BUDGET} to {MAX_BUDGET} minutes.')
         set_budget(connection, int(raw))   # the next view rebuilds because the budget changed
         return '/reading'
+    if action == 'rate':
+        reaction = values.get('reaction', '')
+        if set(values) != {'reaction'} or reaction not in ('more', 'less', 'clear'):
+            raise ValueError('Choose more like this, less like this or clear.')
+        react_item(connection, item_id, None if reaction == 'clear' else reaction, _now())
+        return f'/reading#reading-item-{item_id}'
     if values:
         raise ValueError('Submit the form without extra fields.')
+    if action == 'dismiss':
+        dismiss_item(connection, item_id, _now())  # the next view fills the freed time
+        return '/reading#reading-feedback'
+    if action == 'restore':
+        feedback.restore(connection, item_id, now=_now())
+        return '/reading#reading-feedback'
     if action == 'refresh':
         supersede(connection)              # keep the write lock short; the next view rebuilds
         return '/reading'
@@ -461,7 +588,46 @@ def _safe_url(url):
     return url if parts.scheme in ('http', 'https') and parts.netloc else None
 
 
-def _item_card(item):
+def _component(component):
+    reasons = ''.join(f'<li>{_esc(reason)}</li>' for reason in component.get('reasons') or ())
+    return (f'<li>{_esc(component["label"])}: {component["value"]:+.2f}'
+            + (f'<ul>{reasons}</ul>' if reasons else '') + '</li>')
+
+
+def _feedback_controls(item, mark):
+    item_id = item['item_id']
+    reaction = (mark or {}).get('reaction')
+    applied = [c for c in item['components'] if c.get('key') in ('feedback', 'similar')]
+    effect = ''
+    if applied:
+        reasons = ''.join(f'<li>{_esc(r)}</li>' for c in applied for r in c.get('reasons') or ())
+        effect = f'<div class="reading-feedback-effect"><h3>Your feedback in this ranking</h3><ul>{reasons}</ul></div>'
+    own_applied = next((c for c in applied if c['key'] == 'feedback'), None)
+    status = ''
+    if reaction:
+        verdict = feedback.REACTIONS[reaction]
+        expected = feedback.SELF_WEIGHT if reaction == 'more' else -feedback.SELF_WEIGHT
+        later = '' if own_applied and own_applied['value'] == expected else ' It shapes your next selection.'
+        status = f'<p class="reading-mark">You marked this {_esc(verdict)}.{later}</p>'
+    elif own_applied:
+        status = '<p class="reading-mark">You cleared your mark; your next selection ranks without it.</p>'
+
+    def button(value, label):
+        pressed = 'true' if reaction == value else 'false'
+        return (f'<form method="post" action="/reading/items/{item_id}/rate">'
+                f'<input type="hidden" name="reaction" value="{value}">'
+                f'<button class="btn ghost sm" type="submit" aria-pressed="{pressed}">{label}</button></form>')
+
+    controls = button('more', 'More like this') + button('less', 'Less like this')
+    if reaction:
+        controls += button('clear', 'Clear mark')
+    if not item['opened_at']:
+        controls += (f'<form method="post" action="/reading/items/{item_id}/dismiss">'
+                     '<button class="btn ghost sm" type="submit">Dismiss</button></form>')
+    return effect + status + f'<div class="reading-feedback">{controls}</div>'
+
+
+def _item_card(item, mark=None):
     info = item['explanation']
     item_id = item['item_id']
     opened = item['opened_at']
@@ -474,7 +640,7 @@ def _item_card(item):
     url = _safe_url(info.get('url'))
     original_link = (f'<a class="btn ghost sm" href="{_esc(url)}" rel="noopener noreferrer" target="_blank">'
                      'Open original</a>' if url else '')
-    components = ''.join(f'<li>{_esc(c["label"])}: {c["value"]:+.2f}</li>' for c in item['components'])
+    components = ''.join(_component(c) for c in item['components'])
     publisher = f' · {_esc(info["publisher"])}' if info.get('publisher') else ''
     actions = (
         f'<form method="post" action="/reading/items/{item_id}/open"><button class="btn primary sm" type="submit">'
@@ -493,7 +659,7 @@ def _item_card(item):
         f'<section><h3>Opening the original</h3><ul>{original}</ul></section></div>'
         f'<details class="reading-score"><summary>How it ranked: score {item["score"]:+.2f}</summary>'
         f'<ul>{components}</ul></details>'
-        f'<div class="reading-actions">{actions}</div></li>')
+        f'<div class="reading-actions">{actions}</div>{_feedback_controls(item, mark)}</li>')
 
 
 def render_page(connection, *, now=None, error=None, draft_budget=None):
@@ -508,7 +674,8 @@ def render_page(connection, *, now=None, error=None, draft_budget=None):
     else:
         headline = 'Nothing to suggest right now'
     notes = ''.join(f'<p class="reading-note">{_esc(note)}</p>' for note in selection['notes'])
-    items = ''.join(_item_card(item) for item in selection['items'])
+    marks = feedback.state(connection, [i['item_id'] for i in selection['items']])
+    items = ''.join(_item_card(item, marks.get(item['item_id'])) for item in selection['items'])
     listing = f'<ol class="reading-list">{items}</ol>' if items else ''
     body = (
         alert + '<div class="reading-wrap">'
@@ -534,7 +701,8 @@ def render_page(connection, *, now=None, error=None, draft_budget=None):
         'to a provider.</li>'
         '<li><strong>Open</strong> or <strong>Mark read</strong> records the item as opened and it is not suggested '
         'again. The external <em>Open original</em> link is not tracked.</li>'
-        '</ul><p class="meta"><a href="/priorities">Edit priorities</a></p></section></div>')
+        '</ul><p class="meta"><a href="/priorities">Edit priorities</a></p></section>'
+        + feedback.render_section(connection) + '</div>')
     return 'Reading selection', body
 
 
