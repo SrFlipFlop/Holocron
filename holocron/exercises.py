@@ -265,11 +265,15 @@ def validate(result, request_payload):
 
 
 def commit(connection, exercise_id, validated, *, model, now):
-    """Store a validated result under the caller's fenced write transaction."""
+    """Store a validated result under the caller's fenced write transaction.
+
+    An insufficient result keeps its summary as the explanation and its validated
+    result (limitations only; never steps or citations) for display.
+    """
     suggested = validated['status'] == 'suggested'
     connection.execute(
         'UPDATE exercises SET status=?, result_json=?, explanation=?, model=?, answered_at=? WHERE id=?',
-        (validated['status'], json.dumps(validated, ensure_ascii=False) if suggested else None,
+        (validated['status'], json.dumps(validated, ensure_ascii=False),
          None if suggested else validated['summary'], model, now, exercise_id))
 
 
@@ -347,12 +351,12 @@ def _progress_controls(connection, subject):
             '<div><button class="btn" name="value" value="mark">Mark subject applied</button></div></form>')
 
 
-def _suggestion(connection, record):
+def _suggestion(connection, record, draft=None):
     result = record['result']
     done = (f'<p class="meta">Marked done {_esc(record["completed_at"][:10])}.</p>' if record['completed_at'] else
             f'<form method="post" action="/learn/exercises/{record["id"]}/complete" class="exercise-form">'
             '<div><button class="btn">Mark exercise done</button></div></form>')
-    reflection = _esc(record['reflection'] or '')
+    reflection = _esc(record['reflection'] or '' if draft is None else draft)
     saved = f' <span class="meta">Saved {_esc(record["reflected_at"][:16])}</span>' if record['reflected_at'] else ''
     prerequisites = _list(result['prerequisites']) if result['prerequisites'] else (
         '<p class="meta">No prerequisites beyond the cited evidence.</p>')
@@ -381,7 +385,14 @@ def _suggestion(connection, record):
         + done + _progress_controls(connection, record['subject']) + '</section>')
 
 
-def _render_detail(connection, exercise_id):
+def _insufficient(record):
+    limitations = (record['result'] or {}).get('limitations') or []
+    listed = f'<h3>Limitations</h3>{_list(limitations)}' if limitations else ''
+    return ('<section class="exercise-card exercise-insufficient" role="status"><h2>No exercise suggested</h2>'
+            f'<p>{_esc(record["explanation"])}</p>{listed}</section>')
+
+
+def _render_detail(connection, exercise_id, draft=None):
     record = _load(connection, exercise_id)
     if record is None:
         return None
@@ -397,10 +408,9 @@ def _render_detail(connection, exercise_id):
         notice = (f'<p class="warning"><strong>{_esc(_status_label(effective))}:</strong> {_esc(error)} '
                   '<a href="/processing">Open Processing &amp; usage</a></p>')
     if record['status'] == 'suggested':
-        content = _suggestion(connection, record)
+        content = _suggestion(connection, record, draft)
     elif record['status'] == 'insufficient':
-        content = ('<section class="exercise-card exercise-insufficient" role="status"><h2>No exercise suggested</h2>'
-                   f'<p>{_esc(record["explanation"])}</p></section>')
+        content = _insufficient(record)
     else:
         content = ''
     sources = ''.join(
@@ -470,3 +480,16 @@ def handle_post(connection, route, fields):
             raise ValueError('Mark the exercise done without other fields.')
         complete(connection, exercise_id)
     return f'/learn/exercises/{exercise_id}'
+
+
+def render_error(connection, route, fields, error):
+    """Re-render a suggested exercise with a rejected reflection kept (never stored); None otherwise."""
+    exercise_id, action = route
+    if action != 'reflection' or exercise_id is None:
+        return None
+    record = _load(connection, exercise_id)
+    if record is None or record['status'] != 'suggested':
+        return None
+    typed = (fields.get('reflection') or [''])[0].replace('\r\n', '\n')
+    title, body = _render_detail(connection, exercise_id, ''.join(c for c in typed if c.isprintable() or c in '\n\t'))
+    return title, f'<p class="warning" role="alert">{_esc(error)}</p>' + body

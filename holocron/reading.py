@@ -15,7 +15,10 @@ time fits the owner's time budget (default 15 minutes, stored in
 Selections are persisted and stable for one *period*: the owner's local calendar
 day in the scheduling timezone. Reloading shows the same selection; a new day,
 a budget change or an explicit refresh builds a fresh one. A new selection is
-bounded by the budget like any other: there is no backlog of missed days. Identical
+bounded by the budget like any other: there is no backlog of missed days. Each build
+ranks at most ``CANDIDATE_LIMIT`` candidates: mostly the most recently retained, plus a daily
+rotating share of older unread items (never-suggested first), so the bounded rating cost does
+not starve older material. Identical
 retained content under several items is suggested once, and not at all once a copy
 was opened or dismissed.
 
@@ -31,7 +34,7 @@ items. Dismissing an item removes it from today's selection at once and marks th
 reshuffling the rest. Reactions and restores apply from the next build (new day, budget change or
 Rebuild), so a reload never reshuffles because of them.
 """
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from html import escape
 import json
 import math
@@ -46,7 +49,7 @@ WORDS_PER_MINUTE = 230
 DEFAULT_BUDGET = 15
 MIN_BUDGET = 5
 MAX_BUDGET = 240
-CANDIDATE_LIMIT = 200   # most recently retained unread items considered per build
+CANDIDATE_LIMIT = 200   # unread items considered per build: mostly recent, a quarter rotating older ones
 MAX_ITEMS = 12          # a selection stays short even with a generous budget
 WORD_LIMIT = 200_000    # stop counting words in absurdly long retained texts
 
@@ -79,10 +82,21 @@ def budget(connection):
 
 
 def set_budget(connection, minutes):
-    """Store a new budget; the current selection is rebuilt the next time it is viewed."""
+    """Store a new budget; the current selection is rebuilt the next time it is viewed.
+
+    Both ``POST /reading/budget`` and the ``/settings`` form (``reading_budget_minutes``) land here.
+    """
     if type(minutes) is not int or not MIN_BUDGET <= minutes <= MAX_BUDGET:
         raise ValueError(f'Choose a reading time from {MIN_BUDGET} to {MAX_BUDGET} minutes.')
     connection.execute('UPDATE runtime_settings SET reading_budget_minutes=? WHERE id=1', (minutes,))
+
+
+def parse_budget(raw):
+    """Parse a submitted budget (whole minutes, ``MIN_BUDGET``–``MAX_BUDGET``) or raise ValueError."""
+    raw = raw.strip() if isinstance(raw, str) else ''
+    if not re.fullmatch(r'\d{1,3}', raw) or not MIN_BUDGET <= int(raw) <= MAX_BUDGET:
+        raise ValueError(f'Choose a reading time from {MIN_BUDGET} to {MAX_BUDGET} minutes.')
+    return int(raw)
 
 
 def period(connection, now=None):
@@ -102,13 +116,48 @@ def estimate(words, coverage):
     return max(1, math.ceil(words / WORDS_PER_MINUTE)), coverage != 'full'
 
 
-def candidates(connection, current_period, *, limit=CANDIDATE_LIMIT):
-    """Unread, readable items: latest retained version with text, not resolved, never opened.
+def _rotate(rows, count, turn):
+    """Return ``count`` rows starting at a window that advances by ``count`` each turn, wrapping around."""
+    if len(rows) <= count:
+        return list(rows)
+    start = (turn * count) % len(rows)
+    return rows[start:start + count] + rows[:max(0, start + count - len(rows))]
 
-    Bounded to the ``limit`` most recently retained items before any rating work.
+
+def _bounded(rows, limit, current_period):
+    """Bound eligible rows (newest first) to ``limit`` before any rating work, fairly.
+
+    ``limit - limit // 4`` slots go to the most recently retained items; the remaining quarter rotates
+    through older unread items, one window per day (the period's day number picks the window), so every
+    older item is considered within ``ceil(older / slots)`` days. Older items never suggested before fill
+    those slots first; ones suggested on an earlier day only fill what is left. Each element of ``rows``
+    ends with that flag; it ignores today's selections, so the window stays the same all day (refills
+    and rebuilds see the same candidates).
     """
+    if len(rows) <= limit:
+        return rows
+    older_slots = limit // 4
+    recent, rest = rows[:limit - older_slots], rows[limit - older_slots:]
+    turn = date.fromisoformat(current_period).toordinal()
+    fresh = sorted((row for row in rest if not row[-1]), key=lambda row: row[2])
+    seen = sorted((row for row in rest if row[-1]), key=lambda row: row[2])
+    picked = _rotate(fresh, older_slots, turn)
+    picked += _rotate(seen, older_slots - len(picked), turn)
+    return recent + sorted(picked, key=lambda row: -row[2])
+
+
+def candidates(connection, current_period, *, limit=None):
+    """Unread, readable items: latest retained version with text, not resolved, never opened or dismissed.
+
+    Bounded to ``limit`` (default ``CANDIDATE_LIMIT``) items before any rating work, because rating
+    refreshes are the expensive step: mostly the most recently retained, plus a daily rotating share of
+    older unread items so they are not starved (see ``_bounded``).
+    """
+    limit = CANDIDATE_LIMIT if limit is None else limit
     rows = connection.execute(
-        'SELECT i.id, i.original_url, v.id, v.title, v.publisher, v.coverage, v.content_fingerprint '
+        'SELECT i.id, i.original_url, v.id, v.title, v.publisher, v.coverage, v.content_fingerprint, '
+        'EXISTS (SELECT 1 FROM reading_selection_items r JOIN reading_selections s ON s.id=r.selection_id '
+        'WHERE r.item_id=i.id AND s.period<?) '
         'FROM source_items i JOIN source_versions v '
         'ON v.id=(SELECT MAX(id) FROM source_versions WHERE item_id=i.id) '
         "WHERE i.status<>'resolved' "
@@ -117,16 +166,15 @@ def candidates(connection, current_period, *, limit=CANDIDATE_LIMIT):
         'AND NOT EXISTS (SELECT 1 FROM reading_selection_items r WHERE r.item_id=i.id AND r.opened_at IS NOT NULL) '
         'AND NOT EXISTS (SELECT 1 FROM reading_feedback f WHERE f.item_id=i.id AND f.dismissed_at IS NOT NULL) '
         'AND EXISTS (SELECT 1 FROM passages p WHERE p.version_id=v.id AND trim(p.text)<>\'\') '
-        'ORDER BY v.id DESC LIMIT ?', (limit,)).fetchall()
+        'ORDER BY v.id DESC', (current_period,)).fetchall()
     # A copy of something already opened or dismissed (same retained content under another item) is not new.
     done = {row[0] for row in connection.execute(
         'SELECT DISTINCT content_fingerprint FROM source_versions WHERE content_fingerprint IS NOT NULL AND item_id IN '
         '(SELECT item_id FROM reading_selection_items WHERE opened_at IS NOT NULL '
         'UNION SELECT item_id FROM reading_feedback WHERE dismissed_at IS NOT NULL)')}
+    rows = _bounded([row for row in rows if row[6] is None or row[6] not in done], limit, current_period)
     found = {}
-    for item_id, url, version_id, title, publisher, coverage, content in rows:
-        if content is not None and content in done:
-            continue
+    for item_id, url, version_id, title, publisher, coverage, content, _ in rows:
         found[item_id] = dict(item_id=item_id, url=url, version_id=version_id, title=title or f'Source item #{item_id}',
                               publisher=publisher or '', coverage=coverage or 'excerpt', content=content, words=0,
                               figures=False, code=False, discussion='', repeat=False)
@@ -315,25 +363,35 @@ def build(connection, now=None):
     ranked, rated = rank(connection, current)
     ranked = distinct(ranked)
     picked, total, skipped_long, over = choose(ranked, minutes_budget)
+    notes = _notes(connection, budget_minutes=minutes_budget, available=len(ranked), chosen=len(picked),
+                   total=total, skipped_long=skipped_long, over=over)
+    items = [_entry(candidate, rated, number, over and number == 1) for number, candidate in enumerate(picked, 1)]
+    return dict(period=current, budget=minutes_budget, total=total, candidate_count=len(ranked), notes=notes,
+                items=items, created_at=_stamp(now))
+
+
+def _notes(connection, *, budget_minutes, available, chosen, total, skipped_long, over):
+    """Explain a selection: ``available`` candidates, ``chosen`` of them in it, ``total`` minutes.
+
+    Shared by new selections and refills so the stored notes always describe what is shown.
+    """
     notes = []
-    if not ranked:
+    if not available:
         notes.append(_empty_reason(connection))
     elif over:
-        notes.append(f'Nothing unread fits in {minutes_budget} minutes. The best match is offered anyway and is '
+        notes.append(f'Nothing unread fits in {budget_minutes} minutes. The best match is offered anyway and is '
                      'marked as longer than your budget; read part of it now or come back with more time.')
     else:
         if skipped_long:
             notes.append(f'{skipped_long} other unread item{"s were" if skipped_long != 1 else " was"} longer than '
                          'the time left and stayed out of this selection.')
-        if len(picked) == len(ranked) and total < minutes_budget:
+        if chosen == available and total < budget_minutes:
             notes.append(f'Only {total} minute{"s" if total != 1 else ""} of unread material is available, so this '
-                         f'selection is shorter than your {minutes_budget}-minute budget rather than padded.')
-    if ranked and not priorities.active(connection):
+                         f'selection is shorter than your {budget_minutes}-minute budget rather than padded.')
+    if available and not priorities.active(connection):
         notes.append('No active priorities yet, so relevance relies on quality, novelty and usefulness. '
                      'Add priorities to steer selections.')
-    items = [_entry(candidate, rated, number, over and number == 1) for number, candidate in enumerate(picked, 1)]
-    return dict(period=current, budget=minutes_budget, total=total, candidate_count=len(ranked), notes=notes,
-                items=items, created_at=_stamp(now))
+    return notes
 
 
 def _empty_reason(connection):
@@ -343,8 +401,8 @@ def _empty_reason(connection):
     if not retained:
         return ('Nothing is retained in your library yet. Capture links from Home; items appear here once their text '
                 'is retained.')
-    return ('Everything retained has already been opened from a selection. New captures will appear here once their '
-            'text is retained.')
+    return ('Everything retained has already been opened or dismissed from a selection. New captures will appear '
+            'here once their text is retained.')
 
 
 def _load(connection, row):
@@ -464,17 +522,22 @@ def _refill(connection, existing, now):
                         seen={c['content'] for c in ranked if c['item_id'] in kept and c['content'] is not None})
         used = sum(i['minutes'] for i in latest['items'])
         if latest['items']:
-            picked, added, _, over = choose(pool, latest['budget'] - used,
-                                            max_items=MAX_ITEMS - len(latest['items']))
+            picked, added, skipped_long, over = choose(pool, latest['budget'] - used,
+                                                       max_items=MAX_ITEMS - len(latest['items']))
             if over:
-                picked, added = [], 0
+                picked, added, skipped_long, over = [], 0, len(pool), False
         else:
-            picked, added, _, over = choose(pool, latest['budget'])
+            picked, added, skipped_long, over = choose(pool, latest['budget'])
         start = max((i['rank'] for i in latest['items']), default=0)
         _insert_items(connection, latest['id'], [_entry(c, rated, start + n, over and not latest['items'] and n == 1)
                                                 for n, c in enumerate(picked, 1)])
-        connection.execute('UPDATE reading_selections SET total_minutes=?, refill_pending=0 WHERE id=?',
-                           (used + added, latest['id']))
+        # Kept items (opened ones included) were candidates when the selection was built, so they count.
+        kept_count = len(latest['items'])
+        notes = _notes(connection, budget_minutes=latest['budget'], available=kept_count + len(pool),
+                       chosen=kept_count + len(picked), total=used + added, skipped_long=skipped_long, over=over)
+        connection.execute('UPDATE reading_selections SET total_minutes=?, candidate_count=?, notes_json=?, '
+                           'refill_pending=0 WHERE id=?',
+                           (used + added, kept_count + len(pool), json.dumps(notes), latest['id']))
         return get(connection, latest['id'])
 
     return _locked(connection, work, existing)
@@ -561,10 +624,9 @@ def handle_post(connection, route, fields):
         raise ValueError('Submit each field once.')
     values = {key: value[0] for key, value in fields.items()}
     if action == 'budget':
-        raw = values.get('minutes', '').strip()
-        if set(values) != {'minutes'} or not re.fullmatch(r'\d{1,3}', raw):
+        if set(values) != {'minutes'}:
             raise ValueError(f'Choose a reading time from {MIN_BUDGET} to {MAX_BUDGET} minutes.')
-        set_budget(connection, int(raw))   # the next view rebuilds because the budget changed
+        set_budget(connection, parse_budget(values['minutes']))   # the next view rebuilds: the budget changed
         return '/reading'
     if action == 'rate':
         reaction = values.get('reaction', '')

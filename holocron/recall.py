@@ -25,8 +25,8 @@ from . import learning
 MAX_ANSWER = 4000
 MAX_CANDIDATES = 1000
 RECENT_ATTEMPTS = 5
-ACTIONS = ('answer', 'skip', 'flag')
-EVENTS = dict(answer='recall_answered', skip='recall_skipped', flag='recall_flagged')
+ACTIONS = ('answer', 'skip', 'flag', 'unflag')
+EVENTS = dict(answer='recall_answered', skip='recall_skipped', flag='recall_flagged', unflag='recall_unflagged')
 _ID = r'[1-9][0-9]{0,18}'
 
 
@@ -94,23 +94,31 @@ def _last_attempts(connection, subject):
         + 'WHERE ' + where + ' GROUP BY r.prompt_id', params))
 
 
-def available(connection, subject):
-    """Unflagged supported prompts, never-tried first, then least recently tried."""
-    found = candidates(connection, subject)
+def _with_prompts(connection, found):
+    """Pair each candidate with its stored (prompt id, flagged_at), or (None, None)."""
     pages = sorted({c['page_id'] for c in found})
     prompts = {}
     if pages:
         prompts = {tuple(row[:4]): row[4:] for row in connection.execute(
             'SELECT page_id, version_id, passage_id, claim, id, flagged_at FROM recall_prompts WHERE page_id IN ('
             + ','.join('?' for _ in pages) + ')', pages)}
+    return [(candidate, *prompts.get(
+        (candidate['page_id'], candidate['version_id'], candidate['passage_id'], candidate['claim']), (None, None)))
+        for candidate in found]
+
+
+def available(connection, subject):
+    """Unflagged supported prompts, never-tried first, then least recently tried."""
     last = _last_attempts(connection, subject)
-    offered = []
-    for order, candidate in enumerate(found):
-        prompt_id, flagged = prompts.get(
-            (candidate['page_id'], candidate['version_id'], candidate['passage_id'], candidate['claim']), (None, None))
-        if not flagged:
-            offered.append((last.get(prompt_id, 0), order, candidate))
+    offered = [(last.get(prompt_id, 0), order, candidate) for order, (candidate, prompt_id, flagged)
+               in enumerate(_with_prompts(connection, candidates(connection, subject))) if not flagged]
     return [candidate for *_, candidate in sorted(offered, key=lambda entry: entry[:2])]
+
+
+def flagged(connection, subject):
+    """Supported prompts of this subject that the owner flagged as poor, in stable order."""
+    return [candidate for candidate, _, flagged_at in _with_prompts(connection, candidates(connection, subject))
+            if flagged_at]
 
 
 def _now():
@@ -127,7 +135,7 @@ def _store_prompt(connection, candidate, now):
 
 
 def _attempted_candidate(connection, subject, page_version, claim_key):
-    """The evidence behind an earlier attempt of this subject, for flagging after revision."""
+    """The evidence behind an earlier attempt of this subject, for (un)flagging after revision."""
     where, params = learning.subject_filter(subject, table='r')
     row = connection.execute(
         'SELECT r.prompt_id FROM recall_attempts r' + learning.alias_join('r') + 'WHERE ' + where
@@ -140,7 +148,7 @@ def submit(connection, fields):
     """Apply one POST /learn/recall form under the caller's write transaction; return a redirect."""
     required = {'kind', 'ref', 'page_version', 'claim', 'action'}
     if not required <= set(fields) <= required | {'answer'} or fields['action'] not in ACTIONS:
-        raise ValueError('Answer, skip or flag one recall prompt.')
+        raise ValueError('Answer, skip, flag or unflag one recall prompt.')
     subject = learning.parse_subject(connection, fields['kind'], fields['ref'])
     if not (re.fullmatch(_ID, fields['page_version']) and re.fullmatch(r'0|[1-9][0-9]{0,5}', fields['claim'])):
         raise ValueError('Choose a recall prompt for this subject.')
@@ -150,6 +158,17 @@ def submit(connection, fields):
     now = _now()
     candidate = next((c for c in candidates(connection, subject)
                       if c['page_version_id'] == page_version and c['claim_key'] == claim_key), None)
+    if action == 'unflag':
+        # Never stores a prompt: one that was never flagged has nothing to unflag.
+        row = _prompt_row(connection, candidate) if candidate else None
+        prompt_id = row[0] if row else _attempted_candidate(connection, subject, page_version, claim_key)
+        if prompt_id is None and candidate is None:
+            raise ValueError('This prompt is not supported by retained evidence for this subject.')
+        if prompt_id is not None and connection.execute(
+                'UPDATE recall_prompts SET flagged_at=NULL WHERE id=? AND flagged_at IS NOT NULL',
+                (prompt_id,)).rowcount:
+            learning.record_activity(connection, subject, EVENTS[action], now=now)
+        return subject.href
     if action == 'flag' and candidate is None:
         prompt_id = _attempted_candidate(connection, subject, page_version, claim_key)
         if prompt_id is None:
@@ -251,8 +270,13 @@ def _unsupported(subject):
     return ('<div class="empty recall-empty"><h3>No supported recall prompts.</h3>'
             '<p>Prompts come only from reviewed knowledge-page claims whose cited passage is retained. '
             'Publish a reviewed page that cites this subject to practise recall. '
-            'Prompts you flagged as poor are not offered again.</p>'
+            'Prompts you flagged as poor are not offered again until you unflag them on the subject page.</p>'
             f'<a href="{escape(subject.href)}">Back to the subject</a></div>')
+
+
+def _unflag_form(subject, evidence):
+    return ('<form method="post" action="/learn/recall" class="recall-unflag">' + _hidden(subject, evidence)
+            + '<button class="btn sm" name="action" value="unflag">Unflag</button></form>')
 
 
 def panel(connection, subject):
@@ -273,18 +297,26 @@ def panel(connection, subject):
         answers = ('<h3>Your recent answers</h3><ul class="recall-recent">' + ''.join(
             f'<li><a href="/learn/recall/{i}">Compare answer from {escape(at[:16].replace("T", " "))}</a></li>'
             for i, at in recent) + '</ul>')
+    poor = flagged(connection, subject)
+    unflag = ''
+    if poor:
+        unflag = ('<h3>Prompts you flagged as poor</h3><p class="meta">They are not offered until you unflag '
+                  'them.</p><ul class="recall-flagged">' + ''.join(
+                      f'<li><span>{escape(c["prompt"])}</span>{_unflag_form(subject, c)}</li>' for c in poor)
+                  + '</ul>')
     return ('<section class="recall-panel" aria-label="Recall practice"><h2>Recall practice</h2>'
             '<p class="meta">Answer before seeing guidance, then compare with the cited passage. '
-            'Answers stay private and never change your progress marks.</p>' + offer + answers + '</section>')
+            'Answers stay private and never change your progress marks.</p>' + offer + answers + unflag
+            + '</section>')
 
 
-def _render_prompt(connection, subject):
+def _render_prompt(connection, subject, chosen=None, draft=''):
     name = learning.title(connection, subject)
     head = (f'<div class="learn-wrap recall-wrap"><p class="eyebrow">RECALL PRACTICE</p><h1>{escape(name)}</h1>')
     offered = available(connection, subject)
     if not offered:
         return f'Recall: {name}', head + _unsupported(subject) + '</div>'
-    candidate = offered[0]
+    candidate = chosen or offered[0]
     cue = f'<p class="recall-cue meta">Cue: {escape(candidate["cue"])}</p>' if candidate['cue'] else ''
     body = (head + '<p class="lead">Write your answer first. Guidance and the cited passage appear only after '
             'you submit. Your answer stays private and does not change your progress marks.</p>'
@@ -294,7 +326,7 @@ def _render_prompt(connection, subject):
             f'<p class="meta">{len(offered)} supported prompt{"s" if len(offered) != 1 else ""} available.</p>'
             '<form method="post" action="/learn/recall" class="recall-form">' + _hidden(subject, candidate)
             + '<label for="recall-answer">Your answer (private)</label>'
-            f'<textarea id="recall-answer" name="answer" rows="6" maxlength="{MAX_ANSWER}" required></textarea>'
+            f'<textarea id="recall-answer" name="answer" rows="6" maxlength="{MAX_ANSWER}" required>{escape(draft)}</textarea>'
             '<div class="recall-actions">'
             '<button class="btn primary" name="action" value="answer">Reveal guidance</button>'
             '<button class="btn" name="action" value="skip" formnovalidate>Skip</button>'
@@ -313,7 +345,8 @@ def _render_attempt(connection, attempt):
     page_href = f'/pages/{attempt["page_id"]}/versions/{attempt["page_version_id"]}'
     passage_href = f'/sources/{attempt["version_id"]}#passage-{attempt["passage_id"]}'
     if attempt['flagged_at']:
-        flag = '<p class="meta">You flagged this prompt as poor; it will not be offered again.</p>'
+        flag = ('<p class="meta">You flagged this prompt as poor; it will not be offered again until you '
+                'unflag it.</p>' + _unflag_form(subject, attempt))
     else:
         flag = ('<form method="post" action="/learn/recall">' + _hidden(subject, attempt)
                 + '<button class="btn sm" name="action" value="flag">Flag as poor prompt</button></form>')
@@ -356,3 +389,22 @@ def render(connection, path):
     except ValueError:
         return None
     return _render_prompt(connection, subject)
+
+
+def render_error(connection, fields, error):
+    """Re-render a rejected answer's prompt with the typed text kept (never stored); None otherwise."""
+    values = {key: (fields.get(key) or [''])[0] for key in ('kind', 'ref', 'page_version', 'claim', 'action', 'answer')}
+    if values['action'] != 'answer':
+        return None
+    try:
+        subject = learning.parse_subject(connection, values['kind'], values['ref'])
+    except ValueError:
+        return None
+    candidate = next((c for c in available(connection, subject)
+                      if str(c['page_version_id']) == values['page_version'] and str(c['claim_key']) == values['claim']),
+                     None)
+    if candidate is None:
+        return None
+    draft = ''.join(c for c in values['answer'].replace('\r\n', '\n') if c.isprintable() or c in '\n\t')
+    title, body = _render_prompt(connection, subject, candidate, draft)
+    return title, f'<p class="warning" role="alert">{escape(str(error))}</p>' + body

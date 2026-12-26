@@ -54,7 +54,7 @@ class PrioritiesTest(unittest.TestCase):
         self.assertIn('class="mob-tabbar mobile-only"', body)
         self.assertRegex(body, r'<nav class="mob-tabbar[^"]*"[^>]*>.*<a class="active" href="/priorities" '
                                r'aria-current="page">.*<span>Priorities</span>')
-        self.assertIn("grid-template-columns: repeat(5, 1fr)", body)
+        self.assertIn("grid-template-columns: repeat(6, minmax(0, 1fr))", body)
         self.assertIn("@media (max-width:860px){.prio-card", body)
         self.assertIn('<form class="prio-form" method="post" action="/priorities">'
                       '<input type="hidden" name="csrf_token"', body)

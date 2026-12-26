@@ -22,7 +22,7 @@ class MVPAppTests(unittest.TestCase):
     def start(self):
         self.server = create_server('127.0.0.1', 0, self.database, 'owner-test')
         self.server.credentials = self.credentials
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         self.thread.start()
         self.base = f'http://127.0.0.1:{self.server.server_port}'
 

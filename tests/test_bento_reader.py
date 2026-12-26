@@ -421,7 +421,7 @@ class SlideOverReaderEndpointTest(unittest.TestCase):
 
     def start_server(self):
         self.server = app.create_server("127.0.0.1", 0, self.database, "reader-secret")
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         self.thread.start()
 
     def stop_server(self):

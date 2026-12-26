@@ -201,6 +201,36 @@ class ReadingFeedbackTest(unittest.TestCase):
         self.assertEqual(self.events(), [(self.b2, "dismiss"), (self.b2, "restore")])
         self.assertEqual(self.post(f"/reading/items/{self.b2}/restore")[0], 400)
 
+    def test_refill_recomputes_notes_count_and_total(self):
+        self.assertEqual(self.post("/reading/budget", {"minutes": "5"})[0], 200)
+        best, longer, short = self.seed("r1", "R1", 3), self.seed("r2", "R2", 3), self.seed("r3", "R3", 2)
+        for item, value in ((best, 5), (longer, 4), (short, 3)):
+            self.rate(item, value)
+        body = self.view()
+        self.assertEqual(self.ids(), [best, short])
+        left_out = "1 other unread item was longer than the time left and stayed out of this selection."
+        self.assertIn(left_out, body)
+        self.assertEqual(self.selection()["candidate_count"], 3)
+        # Dismissing the 3-minute item frees room for the one that was left out: its note goes with it.
+        self.assertEqual(self.post(f"/reading/items/{best}/dismiss")[0], 200)
+        body = self.view()
+        selection = self.selection()
+        self.assertEqual(self.ids(), [short, longer])
+        self.assertEqual((selection["total"], selection["candidate_count"]), (5, 2))
+        self.assertNotIn(left_out, body)
+        self.assertNotIn("longer than the time left", " ".join(selection["notes"]))
+        self.assertIn("from 2 unread retained items", body)
+        # With nothing left to refill from, the selection says it is shorter than the budget, and persists that.
+        self.assertEqual(self.post(f"/reading/items/{longer}/dismiss")[0], 200)
+        self.view()
+        self.restart()
+        body = self.view()
+        selection = self.selection()
+        self.assertEqual((self.ids(), selection["total"], selection["candidate_count"]), ([short], 2, 1))
+        self.assertIn("Only 2 minutes of unread material is available, so this selection is shorter than your "
+                      "5-minute budget rather than padded.", body)
+        self.assertEqual(sum("Only 2 minutes" in note for note in selection["notes"]), 1)
+
     def test_dismiss_rules(self):
         self.fixed_candidates()
         self.view()

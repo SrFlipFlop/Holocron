@@ -194,6 +194,19 @@ class LearningProgressTest(unittest.TestCase):
         mobile = body[body.rindex('@media (max-width: 860px)'):]
         self.assertIn('.learn-states { grid-template-columns: minmax(0, 1fr)', mobile)
         self.assertIn('.learn-states { display: grid; grid-template-columns: repeat(3', body)
+    def test_every_recorded_learning_event_has_an_explicit_label(self):
+        import pathlib
+        from holocron import recall
+        recorded = set(recall.EVENTS.values())
+        for module in ('exercises', 'revisits'):
+            text = (pathlib.Path(learning.__file__).parent / f'{module}.py').read_text()
+            recorded |= {re.search(r"'((?:exercise|revisit)_[a-z_]+)'", line)[1]
+                         for line in text.splitlines() if 'learning.record_activity(' in line}
+        self.assertLessEqual({'exercise_requested', 'exercise_reflected', 'exercise_completed',
+                              'revisit_requested', 'revisit_postponed', 'revisit_dismissed',
+                              'recall_unflagged'}, recorded)
+        self.assertEqual(recorded - set(learning.EVENT_LABELS), set())
+
 
 if __name__ == '__main__':
     unittest.main()

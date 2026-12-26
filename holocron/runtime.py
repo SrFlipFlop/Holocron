@@ -8,7 +8,7 @@ import secrets
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import explanation_depth, scheduling
+from . import explanation_depth, reading, scheduling
 from .settings_store import settings, initialize
 
 DEFAULT_MODEL = "gpt-6.2-sol"
@@ -25,6 +25,7 @@ _FORM_FIELDS = frozenset({
     "mcp_policy_submitted",
     "plan_consent",
     "hosts_consent",
+    "reading_budget_minutes",
 })
 _MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,99}")
 _DNS_LABEL_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
@@ -155,6 +156,9 @@ def save(connection, fields, credentials):
             raise ValueError(
                 f"Choose a valid explanation depth: {', '.join(depth_labels[:-1])}, or {depth_labels[-1]}."
             )
+        # Omitted by drawer forms: keep the stored budget. A change rebuilds today's selection on its next view.
+        reading_budget = (reading.parse_budget(fields["reading_budget_minutes"])
+                          if "reading_budget_minutes" in fields else None)
         allowed_hosts = _normalize_hosts(
             fields["allowed_hosts"] if "allowed_hosts" in fields else current["allowed_hosts"]
         )
@@ -190,6 +194,8 @@ def save(connection, fields, credentials):
             ),
         )
         connection.execute("UPDATE runtime_settings SET timezone=?,hours_start=?,hours_end=?,workload_cap=? WHERE id=1", tuple(policy[name] for name in scheduling.COLUMNS))
+        if reading_budget is not None:
+            reading.set_budget(connection, reading_budget)
         if manage_tx:
             connection.commit()
     except Exception:
@@ -394,6 +400,13 @@ def render(connection, credentials, supervisor=None, *, error=None, mcp_token=No
         f'<input type="checkbox" name="mcp_enabled" value="yes"{mcp_checked}>'
         "<span>Enable opt-in local read-only MCP endpoint (<code>POST /mcp</code>). Loopback-only with bearer authentication; exposes bounded search, one-hop relationship lookup, and evidence retrieval without private notes, drafts, or credentials.</span>"
         "</label>"
+        '<div class="rt-field">'
+        '<label for="rt-reading-budget">Reading time budget (minutes)</label>'
+        f'<input id="rt-reading-budget" name="reading_budget_minutes" type="number" inputmode="numeric" '
+        f'min="{reading.MIN_BUDGET}" max="{reading.MAX_BUDGET}" step="1" required value="{reading.budget(connection)}">'
+        '<p class="rt-muted">How long a <a href="/reading">reading selection</a> may take. Changing it builds a fresh '
+        'selection the next time you open it.</p>'
+        '</div>'
         '<p class="rt-muted">Access and local retention: approving a host lets Holocron fetch public pages and retain extracted text locally. A public response or missing robots.txt does not establish retention rights. Changing policy settings applies to the next worker claim and does not replay blocked jobs.</p>'
         '<label>Timezone (IANA name)<input name="timezone" required value="' + html.escape(current['timezone'], quote=True) + '"></label>'
         '<label>Allowed hours start<input type="time" name="hours_start" required value="' + current['hours_start'] + '"></label>'
