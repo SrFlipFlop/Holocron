@@ -48,10 +48,10 @@ def _chunked_encode(data, chunk_size=32_768):
 
 
 class TransportSizeLimitTest(unittest.TestCase):
-    def _read_wire(self, header_lines, body_bytes, max_bytes, *, timeout=5.0, stop_after_bytes=None):
+    def _read_wire(self, header_lines, body_bytes, max_bytes, *, timeout=5.0, stop_after_bytes=None, sent_holder=None):
         """Serve HTTP response bytes over a local socketpair with no TCP/IP."""
         client, server = socket.socketpair()
-        sent = {"bytes": 0}
+        sent = sent_holder if sent_holder is not None else {"bytes": 0}
         error_seen = []
 
         def feed():
@@ -138,16 +138,83 @@ class TransportSizeLimitTest(unittest.TestCase):
     def test_streaming_stops_immediately_past_4mib_hard_bound_on_chunked_response(self):
         oversize = b"a" * (acquisition_policy.HARD_MAX_DOWNLOAD_BYTES + 2 * 1024 * 1024)
         chunked = _chunked_encode(oversize, chunk_size=65_536)
+        sent_holder = {"bytes": 0}
         with self.assertRaises(pf.SourceSizeLimitError) as ctx:
             self._read_wire(
                 b"Transfer-Encoding: chunked\r\n",
                 chunked,
                 acquisition_policy.HARD_MAX_DOWNLOAD_BYTES,
+                sent_holder=sent_holder,
             )
         err = ctx.exception
         self.assertEqual(err.limit_bytes, acquisition_policy.HARD_MAX_DOWNLOAD_BYTES)
         self.assertIsNone(err.declared_bytes)
         self.assertIn("exceeds the configured size limit", str(err))
+        self.assertLess(sent_holder["bytes"], len(chunked))
+
+    def test_absurd_content_length_normalizes_to_none_and_custom_limit_clamps(self):
+        huge_header = f"Content-Length: {10**30}\r\n".encode("ascii")
+        with self.assertRaises(pf.SourceSizeLimitError) as ctx:
+            self._read_wire(huge_header, b"", acquisition_policy.GENERIC_MAX_BYTES)
+        self.assertIsNone(ctx.exception.declared_bytes)
+        self.assertEqual(ctx.exception.limit_bytes, acquisition_policy.GENERIC_MAX_BYTES)
+        self.assertIsNone(pf.SourceSizeLimitError(limit_bytes=512_000, declared_bytes=-5).declared_bytes)
+
+        seen_limits = []
+
+        def reader(url, limit, *, html_only=True):
+            seen_limits.append((url, limit))
+            if url.endswith("/robots.txt"):
+                return "User-agent: *\nAllow: /\n"
+            return "<p>ok</p>"
+
+        pf.fetch_public_document(
+            "https://publisher.example/doc",
+            allowed_hosts={"publisher.example"},
+            max_bytes_for_url=lambda _url: acquisition_policy.HARD_MAX_DOWNLOAD_BYTES * 4,
+            read_hop=reader,
+        )
+        self.assertEqual(
+            seen_limits,
+            [
+                ("https://publisher.example/robots.txt", 128_000),
+                ("https://publisher.example/doc", acquisition_policy.HARD_MAX_DOWNLOAD_BYTES),
+            ],
+        )
+
+    def test_exact_download_and_extraction_boundaries(self):
+        from holocron import source_extraction
+
+        exact_512 = _heavy_html(512_000)
+        self.assertEqual(len(exact_512), 512_000)
+        decoded, _ = self._read_wire(
+            f"Content-Length: {len(exact_512)}\r\n".encode("ascii"),
+            exact_512,
+            acquisition_policy.GENERIC_MAX_BYTES,
+        )
+        self.assertIn("Heavy Markup Article", decoded)
+
+        over_512 = _heavy_html(512_001)
+        with self.assertRaises(pf.SourceSizeLimitError):
+            self._read_wire(
+                f"Content-Length: {len(over_512)}\r\n".encode("ascii"),
+                over_512,
+                acquisition_policy.GENERIC_MAX_BYTES,
+            )
+
+        doc_40k = source_extraction.extract_document(
+            "https://publisher.example/exact-40k",
+            "<title>Exact</title><p>" + ("x" * 40_000) + "</p>",
+        )
+        self.assertEqual(doc_40k["coverage"], "full")
+        self.assertEqual(len(doc_40k["text"]), 40_000)
+
+        doc_40k_plus = source_extraction.extract_document(
+            "https://publisher.example/over-40k",
+            "<title>Over</title><p>" + ("x" * 40_001) + "</p>",
+        )
+        self.assertEqual(doc_40k_plus["coverage"], "truncated")
+        self.assertEqual(len(doc_40k_plus["text"]), 40_000)
 
     def test_read_public_bytes_rejects_invalid_max_bytes(self):
         for bad in (0, -1, True, False, 512000.5, "512000"):
@@ -645,11 +712,13 @@ class NeedsFixLargerDownloadEndToEndTest(unittest.TestCase):
         self.assertEqual(reader_data["larger_download"]["proposed_max_bytes"], 4_194_304)
 
         action_path = f"/items/{item_a}/recover/larger-download"
-        # Auth, CSRF, Origin, and extra field protections.
+        # Auth, CSRF, Origin, missing/huge expected_attempts, and extra field protections.
         self.assertEqual(self._raw_request("POST", action_path, {"expected_attempts": "1"}, password="wrong")[0], 401)
         self.assertEqual(self._raw_request("POST", action_path, {"expected_attempts": "1"}, include_csrf=False)[0], 403)
         self.assertEqual(self._raw_request("POST", action_path, {"expected_attempts": "1"}, origin="https://evil.example")[0], 403)
         self.assertEqual(self._raw_request("POST", action_path, {"max_bytes": "99999999"})[0], 400)
+        self.assertEqual(self._raw_request("POST", action_path, {})[0], 400)
+        self.assertEqual(self._raw_request("POST", action_path, {"expected_attempts": str(2**63)})[0], 400)
 
         # Valid submit queues one-time larger download; rapid duplicate submit is idempotent.
         st1, hdr1, _ = self._raw_request("POST", action_path, {"expected_attempts": "1"})
@@ -752,7 +821,52 @@ class NeedsFixLargerDownloadEndToEndTest(unittest.TestCase):
             self.assertNotIn(f'action="/items/{item_huge}/recover/larger-download"', huge_html, path)
         self.assertEqual(self._raw_request("POST", f"/items/{item_huge}/recover/larger-download", {"expected_attempts": "2"})[0], 400)
 
-    def test_smart_unblock_js_disables_larger_download_button_on_submit(self):
+    def test_ordinary_retry_job_clears_queued_larger_download_override(self):
+        item_id = app.capture(self.database, "https://publisher.example/retry-clear", "")
+        with db.connect(self.database) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "UPDATE runtime_settings SET allowed_hosts = 'publisher.example', analysis_enabled = 1 WHERE id = 1"
+            )
+            conn.execute(
+                "UPDATE jobs SET status = 'needs_owner_action', blocked_size_limit = 512000, "
+                "blocked_size_declared = 650000, attempts = 1 WHERE item_id = ?",
+                (item_id,),
+            )
+            processing_actions.retry_with_larger_limit(conn, item_id, expected_attempts=1)
+            self.assertEqual(
+                conn.execute("SELECT next_max_bytes FROM jobs WHERE item_id = ?", (item_id,)).fetchone()[0],
+                acquisition_policy.LARGER_DOWNLOAD_MAX_BYTES,
+            )
+            job_id = conn.execute("SELECT id FROM jobs WHERE item_id = ?", (item_id,)).fetchone()[0]
+            processing_actions.retry_job(conn, job_id)
+            self.assertIsNone(
+                conn.execute("SELECT next_max_bytes FROM jobs WHERE item_id = ?", (item_id,)).fetchone()[0]
+            )
+
+    def test_absurd_content_length_error_persists_without_overflow(self):
+        item_id = app.capture(self.database, "https://publisher.example/absurd-cl", "")
+        with db.connect(self.database) as conn:
+            conn.execute(
+                "UPDATE runtime_settings SET allowed_hosts = 'publisher.example', analysis_enabled = 1 WHERE id = 1"
+            )
+
+        def read_absurd(url, limit, *, html_only=True):
+            if url.endswith("/robots.txt"):
+                return "User-agent: *\nAllow: /\n"
+            raise pf.SourceSizeLimitError(limit_bytes=limit, declared_bytes=10**30)
+
+        with patch("holocron.worker._read_public", side_effect=read_absurd):
+            with self.assertRaises(pf.SourceSizeLimitError):
+                worker.process_next(self.database, analyzer=self._analyzer, app_managed=True)
+        with db.connect(self.database) as conn:
+            row = conn.execute(
+                "SELECT status, blocked_size_limit, blocked_size_declared FROM jobs WHERE item_id = ?",
+                (item_id,),
+            ).fetchone()
+        self.assertEqual(row, ("needs_owner_action", 512_000, None))
+
+    def test_smart_unblock_js_disables_larger_download_button_and_resets_on_pageshow(self):
         if shutil.which("node") is None:
             self.skipTest("node is not installed")
         js_path = Path(__file__).resolve().parent.parent / "holocron" / "smart_unblock.js"
@@ -761,6 +875,7 @@ const assert = require("node:assert");
 const fs = require("node:fs");
 const vm = require("node:vm");
 const listeners = {{}};
+const windowListeners = {{}};
 const btn = {{ disabled: false, textContent: "Retry with larger limit" }};
 const form = {{
   addEventListener(type, fn) {{ listeners[type] = fn; }},
@@ -772,13 +887,20 @@ const sandbox = {{
     querySelectorAll(sel) {{ return sel === "[data-larger-download-form]" ? [form] : []; }},
     addEventListener() {{}},
   }},
-  window: {{ addEventListener() {{}} }},
+  window: {{ addEventListener(type, fn) {{ windowListeners[type] = fn; }} }},
 }};
 vm.runInNewContext(fs.readFileSync({json.dumps(str(js_path))}, "utf8"), sandbox);
 assert.strictEqual(typeof listeners.submit, "function");
 listeners.submit({{ preventDefault() {{ prevented += 1; }} }});
 assert.strictEqual(prevented, 0);
 assert.strictEqual(btn.disabled, true);
+assert.strictEqual(btn.textContent, "Queueing retry…");
+listeners.submit({{ preventDefault() {{ prevented += 1; }} }});
+assert.strictEqual(prevented, 1);
+assert.strictEqual(typeof windowListeners.pageshow, "function");
+windowListeners.pageshow({{ persisted: true }});
+assert.strictEqual(btn.disabled, false);
+assert.strictEqual(btn.textContent, "Retry with larger limit");
 listeners.submit({{ preventDefault() {{ prevented += 1; }} }});
 assert.strictEqual(prevented, 1);
 """

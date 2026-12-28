@@ -142,13 +142,16 @@ def _parse_content_fields(fields):
     }
 
 
-def _parse_nonneg_int(fields, name, error_message, *, default=None):
+def _parse_nonneg_int(fields, name, error_message, *, default=None, max_value=_MAX_ITEM_ID):
     raw = fields.get(name, [""])[0].strip()
     if not raw:
         return default
     if not raw.isascii() or not raw.isdigit():
         raise ValueError(error_message)
-    return int(raw)
+    value = int(raw)
+    if max_value is not None and value > max_value:
+        raise ValueError(error_message)
+    return value
 
 
 def _json_response(status, payload):
@@ -408,6 +411,8 @@ def handle_post(route, fields, *, database, credentials, request_path, wants_jso
             expected_attempts = _parse_nonneg_int(
                 fields, "expected_attempts", "Invalid attempt count."
             )
+            if expected_attempts is None:
+                raise ValueError("Reload the page and retry with the current attempt check.")
             with connect(database) as connection:
                 connection.execute("BEGIN IMMEDIATE")
                 result = processing_actions.retry_with_larger_limit(

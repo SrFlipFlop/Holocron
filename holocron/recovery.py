@@ -459,10 +459,16 @@ def explain_acquisition_failure(
                 else "The response length was unknown or exceeded the limit while streaming."
             )
             if larger_download.get("eligible"):
+                proposed = larger_download["proposed_max_bytes"]
+                exceeds_hard_note = (
+                    f" Note: {declared:,} bytes also exceeds the {proposed:,}-byte (4 MiB) hard limit."
+                    if declared is not None and declared > proposed
+                    else ""
+                )
                 action_summary = (
                     f"The HTML download stopped at the {larger_download['limit_bytes']:,}-byte limit. "
-                    f"{length_note} You can approve a one-time retry up to "
-                    f"{larger_download['proposed_max_bytes']:,} bytes (4 MiB) for this item only, "
+                    f"{length_note}{exceeds_hard_note} You can approve a one-time retry up to "
+                    f"{proposed:,} bytes (4 MiB) for this item only, "
                     "or paste the text instead. Ordinary limits apply to future attempts and other items. "
                     "Extracted text remains capped separately at 40,000 characters."
                 )

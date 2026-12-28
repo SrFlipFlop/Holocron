@@ -396,7 +396,6 @@ def describe_size_limit_block(
         "already_at_hard_bound": already_at_hard_bound,
         "eligible": eligible,
         "expected_attempts": int(attempts or 0),
-        "extraction_max_chars": EXTRACTION_MAX_CHARS,
     }
 
 

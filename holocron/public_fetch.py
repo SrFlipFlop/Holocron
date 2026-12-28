@@ -86,12 +86,27 @@ class HopRedirect(ValueError):
         self.status = status
 
 
+_MAX_SQLITE_INT = 2**63 - 1
+
+
+def _normalize_declared_length(value):
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        parsed = int(value)
+    except (ValueError, TypeError):
+        return None
+    if not 0 <= parsed <= _MAX_SQLITE_INT:
+        return None
+    return parsed
+
+
 class SourceSizeLimitError(ValueError):
     """Raised when a response exceeds the configured byte limit before or during streaming."""
 
     def __init__(self, *, limit_bytes, declared_bytes=None):
         self.limit_bytes = int(limit_bytes)
-        self.declared_bytes = int(declared_bytes) if declared_bytes is not None else None
+        self.declared_bytes = _normalize_declared_length(declared_bytes)
         if self.declared_bytes is not None:
             message = (
                 f"Source exceeds the configured size limit of {self.limit_bytes:,} bytes "
@@ -461,11 +476,14 @@ def read_public_bytes(
         raw_length = response_headers.get("Content-Length")
         if raw_length is not None:
             try:
-                declared = int(raw_length.strip())
+                raw_declared = int(raw_length.strip())
             except ValueError:
-                declared = None
-            if declared is not None and declared > max_bytes:
-                raise SourceSizeLimitError(limit_bytes=max_bytes, declared_bytes=declared)
+                raw_declared = None
+            if raw_declared is not None and raw_declared > max_bytes:
+                raise SourceSizeLimitError(
+                    limit_bytes=max_bytes,
+                    declared_bytes=_normalize_declared_length(raw_declared),
+                )
 
         chunks = []
         total = 0
@@ -693,10 +711,9 @@ def fetch_public_document(
                     if not robots.can_fetch("Holocron", current):
                         raise ValueError("Publisher robots rules disallow this URL.")
             default_limit = max_bytes_for_url(current)
-            limit = (
-                min(HARD_MAX_DOWNLOAD_BYTES, max(default_limit, max_bytes_override))
-                if max_bytes_override is not None
-                else default_limit
+            limit = min(
+                HARD_MAX_DOWNLOAD_BYTES,
+                max(default_limit, max_bytes_override) if max_bytes_override is not None else default_limit,
             )
             try:
                 with _resource_stage(FetchStage.ARTICLE):

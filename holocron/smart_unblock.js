@@ -488,20 +488,32 @@
   for (var lf = 0; lf < largerForms.length; lf += 1) {
     (function (largerForm) {
       var submitted = false;
+      var submitBtn = typeof largerForm.querySelector === "function"
+        ? largerForm.querySelector('button[type="submit"]')
+        : null;
+      var originalLabel = submitBtn ? submitBtn.textContent : "";
       largerForm.addEventListener("submit", function (event) {
         if (submitted) {
           event.preventDefault();
           return;
         }
         submitted = true;
-        var submitBtn = typeof largerForm.querySelector === "function"
-          ? largerForm.querySelector('button[type="submit"]')
-          : null;
         if (submitBtn) {
           submitBtn.disabled = true;
           submitBtn.textContent = "Queueing retry…";
         }
       });
+      if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+        window.addEventListener("pageshow", function (event) {
+          if (event && event.persisted) {
+            submitted = false;
+            if (submitBtn) {
+              submitBtn.disabled = false;
+              submitBtn.textContent = originalLabel;
+            }
+          }
+        });
+      }
     })(largerForms[lf]);
   }
 

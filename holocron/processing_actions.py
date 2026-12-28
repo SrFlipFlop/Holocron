@@ -203,6 +203,13 @@ def retry_job(connection, job_id, *, now=None) -> RetryResult:
     )
 
 
+def _check_expected_attempts(job_attempts, expected_attempts):
+    if expected_attempts is not None and int(job_attempts or 0) != int(expected_attempts):
+        raise LargerDownloadConflictError(
+            "This source item has changed since you loaded the page. Reload and check its current status."
+        )
+
+
 def retry_with_larger_limit(
     connection,
     item_id,
@@ -240,10 +247,7 @@ def retry_with_larger_limit(
             "Owner-supplied source text cannot be retried with a larger external download limit."
         )
     if job_status in ("waiting", "retry_at") and existing_next_max is not None:
-        if expected_attempts is not None and int(job_attempts or 0) != int(expected_attempts):
-            raise LargerDownloadConflictError(
-                "This source item has changed since you loaded the page. Reload and check its current status."
-            )
+        _check_expected_attempts(job_attempts, expected_attempts)
         return LargerDownloadResult(
             job_id=int(job_id),
             item_id=item_id,
@@ -257,10 +261,7 @@ def retry_with_larger_limit(
         raise LargerDownloadConflictError(
             "Source is currently processing; wait for the active worker attempt to finish."
         )
-    if expected_attempts is not None and int(job_attempts or 0) != int(expected_attempts):
-        raise LargerDownloadConflictError(
-            "This source item has changed since you loaded the page. Reload and check its current status."
-        )
+    _check_expected_attempts(job_attempts, expected_attempts)
     if job_status != "needs_owner_action" or blocked_size_limit is None:
         raise ValueError(
             "This source item is not currently blocked by an eligible HTML download size limit."

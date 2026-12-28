@@ -2,7 +2,7 @@
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
-from . import activity_queries, recovery, scheduling, social, source_links
+from . import acquisition_policy, activity_queries, recovery, scheduling, social, source_links
 from .redaction import redact_text
 from .scheduling import JobState
 
@@ -275,14 +275,14 @@ def plain_blocker(item):
         return "This site requires sign-in or blocked automated access — open it to paste the link or text."
     if 'exceeds the configured size limit' in err or 'too large' in err:
         if 'robots.txt' in err:
-            return "This site's robots.txt exceeded the 128,000-byte limit — open it and paste the text."
+            return f"This site's robots.txt exceeded the {acquisition_policy.ROBOTS_MAX_BYTES:,}-byte limit — open it and paste the text."
         if item.get('blocked_size_limit'):
             limit_val = int(item['blocked_size_limit'])
-            if limit_val >= 4_194_304:
+            if limit_val >= acquisition_policy.HARD_MAX_DOWNLOAD_BYTES:
                 return f"This page exceeded the {limit_val:,}-byte (4 MiB) hard download limit — open it and paste the text."
             return (
                 f"This page exceeded the {limit_val:,}-byte HTML download limit — retry once up to "
-                "4,194,304 bytes (4 MiB) or paste the text."
+                f"{acquisition_policy.LARGER_DOWNLOAD_MAX_BYTES:,} bytes (4 MiB) or paste the text."
             )
         return "This page was too large to fetch automatically — open it and paste the text or a direct HTML link."
     if any(p in err for p in (

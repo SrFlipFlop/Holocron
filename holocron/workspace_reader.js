@@ -432,6 +432,9 @@
     if (data.passages && data.passages.length) {
       var retCard = el("div", "digest-card");
       retCard.appendChild(el("div", "reader-panel-label", "Retained text" + (data.coverage_label ? " · " + data.coverage_label : "")));
+      if (data.is_partial && data.coverage_note) {
+        retCard.appendChild(el("p", "muted reader-coverage-note", data.coverage_note));
+      }
       retCard.appendChild(buildRetainedPassages(data));
       wrap.appendChild(retCard);
     }
@@ -444,27 +447,23 @@
   }
 
   function renderPayload(data) {
-    // An older page may still offer personal host approval after a scope change.
-    var unblockCard = document.getElementById("smart-unblock-" + data.id);
-    var banner = unblockCard && unblockCard.querySelector(".su-approve-banner:not(.su-larger-download-banner)");
-    var hostInput = banner && banner.querySelector('input[name="host"]');
-    if (hostInput && hostInput.value !== data.approvable_host) {
-      banner.remove();
+    function removeStaleBanner(bannerEl) {
+      bannerEl.remove();
       var summaryEl = unblockCard.querySelector(".su-summary");
       if (summaryEl) {
         summaryEl.textContent = data.blocker_summary || "Source status changed. Reload for details.";
       }
     }
+    // An older page may still offer personal host approval or a larger retry after status changed.
+    var unblockCard = document.getElementById("smart-unblock-" + data.id);
+    var banner = unblockCard && unblockCard.querySelector(".su-approve-banner:not(.su-larger-download-banner)");
+    var hostInput = banner && banner.querySelector('input[name="host"]');
+    if (hostInput && hostInput.value !== data.approvable_host) {
+      removeStaleBanner(banner);
+    }
     var largerBanner = unblockCard && unblockCard.querySelector(".su-larger-download-banner");
-    if (largerBanner && (!data.larger_download || !data.larger_download.eligible)) {
-      var largerForm = largerBanner.querySelector("form[data-larger-download-form]");
-      if (largerForm) {
-        largerBanner.remove();
-        var largerSummary = unblockCard.querySelector(".su-summary");
-        if (largerSummary) {
-          largerSummary.textContent = data.blocker_summary || "Source status changed. Reload for details.";
-        }
-      }
+    if (largerBanner && (!data.larger_download || !data.larger_download.eligible) && largerBanner.querySelector("form[data-larger-download-form]")) {
+      removeStaleBanner(largerBanner);
     }
     state.activeData = data;
     clear(bodyEl);
