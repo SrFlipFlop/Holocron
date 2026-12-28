@@ -29,6 +29,8 @@ class FailureDecision:
     blocked_host: str | None = None
     blocked_host_reason: str | None = None
     blocked_host_approvable: bool = False
+    blocked_size_limit: int | None = None
+    blocked_size_declared: int | None = None
 
 
 _FETCH_STAGE_LABELS = {
@@ -208,10 +210,19 @@ def classify_failure(error, *, stage, ended_dt, inferred_provider, model,
     blocked_host = None
     blocked_host_reason = None
     blocked_host_approvable = False
+    blocked_size_limit = None
+    blocked_size_declared = None
     if stage == "prepare" and isinstance(error, HostApprovalRequiredError):
         blocked_host = error.host
         blocked_host_reason = error.reason_code
         blocked_host_approvable = bool(error.personal_approvable)
+    if (
+        stage == "prepare"
+        and isinstance(error, public_fetch.SourceSizeLimitError)
+        and getattr(error, "public_fetch_stage", None) != public_fetch.FetchStage.ROBOTS
+    ):
+        blocked_size_limit = error.limit_bytes
+        blocked_size_declared = error.declared_bytes
     return FailureDecision(
         state=state, reason=reason, retry_at=retry_at, source_retry_at=source_retry_at,
         provider_error=provider_error, pause_reason=pause_reason, observed_backoff=observed_backoff,
@@ -219,4 +230,5 @@ def classify_failure(error, *, stage, ended_dt, inferred_provider, model,
         billing_mode=final_billing, observation=final_obs,
         blocked_host=blocked_host, blocked_host_reason=blocked_host_reason,
         blocked_host_approvable=blocked_host_approvable,
+        blocked_size_limit=blocked_size_limit, blocked_size_declared=blocked_size_declared,
     )

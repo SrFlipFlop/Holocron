@@ -482,6 +482,29 @@
     };
   }
 
+  var largerForms = typeof document.querySelectorAll === "function"
+    ? document.querySelectorAll("[data-larger-download-form]")
+    : [];
+  for (var lf = 0; lf < largerForms.length; lf += 1) {
+    (function (largerForm) {
+      var submitted = false;
+      largerForm.addEventListener("submit", function (event) {
+        if (submitted) {
+          event.preventDefault();
+          return;
+        }
+        submitted = true;
+        var submitBtn = typeof largerForm.querySelector === "function"
+          ? largerForm.querySelector('button[type="submit"]')
+          : null;
+        if (submitBtn) {
+          submitBtn.disabled = true;
+          submitBtn.textContent = "Queueing retry…";
+        }
+      });
+    })(largerForms[lf]);
+  }
+
   var forms = typeof document.querySelectorAll === "function"
     ? document.querySelectorAll("[data-su-form]")
     : [];

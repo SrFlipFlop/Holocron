@@ -63,6 +63,54 @@ def _host_approval_html(item_id, host_approval):
     )
 
 
+def _larger_download_html(item_id, larger_download):
+    if not larger_download:
+        return ""
+    limit_bytes = int(larger_download["limit_bytes"])
+    declared_bytes = larger_download.get("declared_bytes")
+    length_note = (
+        f"Server declared {declared_bytes:,} bytes."
+        if declared_bytes is not None
+        else "Response length was unknown or exceeded the limit while streaming."
+    )
+    if larger_download.get("eligible"):
+        proposed = int(larger_download["proposed_max_bytes"])
+        warn_too_big = (
+            f" Note: {declared_bytes:,} bytes also exceeds the {proposed:,}-byte (4 MiB) hard limit."
+            if declared_bytes is not None and declared_bytes > proposed
+            else ""
+        )
+        expected_attempts = int(larger_download.get("expected_attempts") or 0)
+        return (
+            '<div class="su-approve-banner su-larger-download-banner">'
+            '<div class="su-approve-copy">'
+            f'<strong>HTML download limit reached ({limit_bytes:,} bytes)</strong>'
+            f'<span class="su-approve-reason">{_esc(length_note)}{_esc(warn_too_big)} '
+            f'Retry once with a larger limit up to {proposed:,} bytes (4 MiB) for this item only. '
+            'Ordinary limits still apply to future attempts and other items; extracted text remains '
+            'capped separately at the 40,000-character extraction limit.</span>'
+            '</div>'
+            f'<form class="su-approve-form su-larger-download-form" method="post" '
+            f'action="/items/{item_id}/recover/larger-download" data-larger-download-form>'
+            f'<input type="hidden" name="expected_attempts" value="{expected_attempts}">'
+            '<button type="submit" class="btn primary sm">Retry with larger limit</button>'
+            '</form>'
+            '</div>'
+        )
+    if larger_download.get("already_at_hard_bound"):
+        return (
+            '<div class="su-approve-banner su-larger-download-banner su-hard-limit-banner">'
+            '<div class="su-approve-copy">'
+            f'<strong>Hard download limit reached ({limit_bytes:,} bytes / 4 MiB)</strong>'
+            f'<span class="su-approve-reason">{_esc(length_note)} '
+            'Holocron will not automatically download more than 4,194,304 bytes. '
+            'Open the original page in your browser and paste the text or link a lighter HTML page below.</span>'
+            '</div>'
+            '</div>'
+        )
+    return ""
+
+
 def render_smart_unblock_card(
     connection,
     item_id,
@@ -71,6 +119,7 @@ def render_smart_unblock_card(
     display_title=None,
     failure=None,
     host_approval=_UNSET,
+    larger_download=_UNSET,
     draft=_UNSET,
     draft_state=_UNSET,
     context="item",
@@ -100,12 +149,18 @@ def render_smart_unblock_card(
 
     if host_approval is _UNSET:
         host_approval = acquisition_policy.blocked_host_summary(connection, item_id)
+    if larger_download is _UNSET:
+        if failure is not None and "larger_download" in failure:
+            larger_download = failure["larger_download"]
+        else:
+            larger_download = acquisition_policy.larger_download_summary(connection, item_id)
     if failure is None:
         failure = recovery.explain_acquisition_failure(
             connection,
             item_id,
             item_row=item_row,
             host_approval_override=host_approval,
+            larger_download_override=larger_download,
         )
     if draft is _UNSET:
         draft = recovery.get_draft(connection, item_id)
@@ -220,6 +275,7 @@ def render_smart_unblock_card(
         '</div>'
         f'{error_html}'
         f'{_host_approval_html(item_id, host_approval)}'
+        f'{_larger_download_html(item_id, larger_download)}'
     )
     # A guided draft may quote a URL on its first line without linking a new source.
     if draft and form_values is None and parsed["target_url"] != draft["target_url"].strip():
@@ -305,6 +361,7 @@ def render_home_unblock_strip(connection, *, limit=5, offset=0, blocked_count=0,
     ids = [r[0] for r in rows]
     placeholders = ",".join("?" for _ in ids)
     host_summaries = acquisition_policy.blocked_host_summaries(connection, ids)
+    larger_summaries = acquisition_policy.larger_download_summaries(connection, ids)
     drafts = recovery.drafts_for_items(connection, ids)
     draft_states = recovery.draft_states_for_items(connection, ids)
     social_ctxs = social.linked_contexts(connection, ids)
@@ -333,6 +390,7 @@ def render_home_unblock_strip(connection, *, limit=5, offset=0, blocked_count=0,
             and social_ctxs[item_id].get("candidates")
         )
         host_approval = host_summaries.get(item_id)
+        larger_download = larger_summaries.get(item_id)
         failure = recovery.explain_acquisition_failure(
             connection,
             item_id,
@@ -340,13 +398,14 @@ def render_home_unblock_strip(connection, *, limit=5, offset=0, blocked_count=0,
             job_row=(job_status, last_error, retry_at),
             resolved_override=False,
             host_approval_override=host_approval,
+            larger_download_override=larger_download,
             attempt_override=latest_attempts.get(item_id),
             has_version_override=(item_id in has_version_ids),
             needs_selection=needs_selection,
         )
         has_draft = item_id in drafts
         if failure and (failure["is_acquisition_failure"] or has_draft or needs_selection):
-            eligible.append((item_id, orig_url, item_status, title, failure, host_approval))
+            eligible.append((item_id, orig_url, item_status, title, failure, host_approval, larger_download))
 
     if not eligible:
         return ""
@@ -355,7 +414,7 @@ def render_home_unblock_strip(connection, *, limit=5, offset=0, blocked_count=0,
     shown_ids = {row[0] for row in shown}
     hidden = [row for row in eligible if row[0] in reader_ids and row[0] not in shown_ids]
 
-    def card(item_id, orig_url, item_status, title, failure, host_approval):
+    def card(item_id, orig_url, item_status, title, failure, host_approval, larger_download):
         return render_smart_unblock_card(
             connection,
             item_id,
@@ -363,6 +422,7 @@ def render_home_unblock_strip(connection, *, limit=5, offset=0, blocked_count=0,
             display_title=title,
             failure=failure,
             host_approval=host_approval,
+            larger_download=larger_download,
             draft=drafts.get(item_id),
             draft_state=draft_states.get(
                 item_id,
@@ -581,6 +641,7 @@ def render_guide(
     )
 
     host_approval = failure.get("host_approval") if failure else None
+    larger_download = failure.get("larger_download") if failure else None
     plain_summary_html = (
         f'<p class="su-guide-summary"><strong>{_esc(failure["plain_summary"])}</strong></p>'
         if failure and failure.get("plain_summary")
@@ -595,6 +656,7 @@ def render_guide(
         f'<p><a href="/items/{item_id}">← Back to source item #{item_id}</a> · Captured {_esc(captured_at)}</p>'
         + error_html
         + _host_approval_html(item_id, host_approval)
+        + _larger_download_html(item_id, larger_download)
         + '<section class="hr-recover-box" aria-label="Acquisition failure details">'
         '<h2>1. Why acquisition stopped</h2>'
         + plain_summary_html

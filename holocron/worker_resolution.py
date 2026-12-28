@@ -83,7 +83,8 @@ def resolve_source(database, attempt, source, *, url, now, clock, acquisition_sc
             connection.execute(
                 "UPDATE jobs SET status = 'needs_owner_action', lease_until = NULL, claim_token = NULL, "
                 "last_error = ?, retry_at = NULL, refresh_requested = 0, "
-                "blocked_host = NULL, blocked_host_reason = NULL, blocked_host_approvable = 0 WHERE id = ?",
+                "blocked_host = NULL, blocked_host_reason = NULL, blocked_host_approvable = 0, "
+                "blocked_size_limit = NULL, blocked_size_declared = NULL WHERE id = ?",
                 (reason, job_id),
             )
             connection.execute("UPDATE source_items SET status = 'needs_owner_action' WHERE id = ?", (item_id,))

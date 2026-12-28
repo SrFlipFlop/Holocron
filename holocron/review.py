@@ -43,6 +43,13 @@ def propose(connection, analysis_id, version_id, result):
     if connection.execute('SELECT COUNT(*) FROM source_versions WHERE item_id=(SELECT item_id FROM source_versions WHERE id=?)',
                           (version_id,)).fetchone()[0] > 1:
         findings.append('Revised source: earlier source versions remain retained; compare the changed evidence.')
+    cov_row = connection.execute('SELECT coverage FROM source_versions WHERE id=?', (version_id,)).fetchone()
+    version_coverage = cov_row[0] if cov_row else None
+    if version_coverage == 'truncated':
+        findings.append(
+            'Partial coverage (truncated): extracted text was capped at the 40,000-character extraction limit; '
+            'this proposal reflects only the retained portion, not the complete source.'
+        )
     findings.append('Mechanical evidence check only. Semantic support and source truth require owner review.')
     connection.execute('INSERT OR IGNORE INTO proposals (analysis_id,topic,body,base_version,claims,findings) VALUES (?,?,?,?,?,?)',
                        (analysis_id, topic.strip(), body, before[0] if before else None,
@@ -154,7 +161,20 @@ def render(connection, path):
         passages = connection.execute('SELECT id,text FROM passages WHERE version_id=? ORDER BY ordinal', (version_id,)).fetchall()
         origin_link = f'<a href="{esc(row[1], quote=True)}">Original source</a>' if row[1].startswith(('http://', 'https://')) else '<p>Origin: Owner-supplied standalone text (no external URL)</p>'
         origin_prefix = 'Origin: Owner-supplied source text · ' if row[4] == 'owner-supplied' else ''
-        return (f'<h2>Source version #{version_id}: {esc(row[0])}</h2><p><a href="/items/{row[2]}">Source item, summaries and capture history</a></p>{origin_link}<p>{origin_prefix}Coverage: {esc(row[3])}. Evidence and explanations apply only to retained material.</p><h3>Source versions</h3>' +
+        if row[3] == 'truncated':
+            cov_line = (
+                'Coverage: truncated (capped at the 40,000-character extraction limit). '
+                'Partial analysis: evidence and explanations apply only to the retained first '
+                '40,000 extracted characters; omitted text was not retained or analyzed.'
+            )
+        elif row[3] in ('excerpt', 'abstract-only'):
+            cov_line = (
+                f'Coverage: {esc(row[3])}. Partial analysis: evidence and explanations apply only '
+                'to retained material, not the complete source.'
+            )
+        else:
+            cov_line = f'Coverage: {esc(row[3])}. Evidence and explanations apply only to retained material.'
+        return (f'<h2>Source version #{version_id}: {esc(row[0])}</h2><p><a href="/items/{row[2]}">Source item, summaries and capture history</a></p>{origin_link}<p>{origin_prefix}{cov_line}</p><h3>Source versions</h3>' +
                 ''.join(f'<a href="/sources/{v[0]}">Version #{v[0]}</a> ' for v in versions) +
                 ''.join(f'<p id="passage-{pid}">{esc(text)}</p>' for pid, text in passages))
     if len(parts) in (2, 4) and parts[0] == 'pages' and parts[1].isdigit():

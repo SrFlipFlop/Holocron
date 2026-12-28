@@ -3,9 +3,24 @@
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from . import activity_usage, scheduling, source_links
+from . import acquisition_policy, activity_usage, scheduling, source_links
 
 _UNSET = object()
+
+
+class LargerDownloadConflictError(ValueError):
+    """Raised when a larger-download retry submission is stale or conflicts with an active attempt."""
+
+
+@dataclass(frozen=True)
+class LargerDownloadResult:
+    job_id: int
+    item_id: int
+    status: str
+    retry_at: str | None
+    max_bytes: int
+    applied: bool
+    already_queued: bool = False
 
 
 @dataclass(frozen=True)
@@ -70,6 +85,7 @@ def apply_owner_retry_or_refresh(
     refresh_requested=False,
     existing_refresh_requested=None,
     latest_provenance=_UNSET,
+    max_bytes_override=None,
     now=None,
 ) -> str | None:
     """Update job and source item atomically while preserving active publisher backoff."""
@@ -109,7 +125,11 @@ def apply_owner_retry_or_refresh(
         item_status = "retry_at"
     else:
         new_status = "waiting"
-        item_status = "captured" if refresh_requested else waiting_item_status(connection, item_id)
+        item_status = (
+            "captured"
+            if (refresh_requested or (max_bytes_override is not None and effective_refresh_requested))
+            else waiting_item_status(connection, item_id)
+        )
 
     set_clauses = [
         "status = ?",
@@ -117,8 +137,11 @@ def apply_owner_retry_or_refresh(
         "blocked_host = NULL",
         "blocked_host_reason = NULL",
         "blocked_host_approvable = 0",
+        "blocked_size_limit = NULL",
+        "blocked_size_declared = NULL",
+        "next_max_bytes = ?",
     ]
-    params = [new_status, retry_at]
+    params = [new_status, retry_at, max_bytes_override]
     if retry_at is None:
         set_clauses.append("last_error = NULL")
     if refresh_requested:
@@ -177,6 +200,98 @@ def retry_job(connection, job_id, *, now=None) -> RetryResult:
         status="retry_at" if retry_at is not None else "waiting",
         retry_at=retry_at,
         applied=True,
+    )
+
+
+def retry_with_larger_limit(
+    connection,
+    item_id,
+    *,
+    expected_attempts=None,
+    now=None,
+) -> LargerDownloadResult:
+    """Queue one bounded larger HTML download attempt for this source item inside the caller's transaction."""
+    item_id = int(item_id)
+    item = connection.execute(
+        "SELECT original_url, status FROM source_items WHERE id = ?",
+        (item_id,),
+    ).fetchone()
+    if not item:
+        raise ValueError("Source item not found.")
+    original_url, item_status = item
+    if item_status == "resolved" or source_links.is_resolved(connection, item_id):
+        raise ValueError("This capture is already linked to a direct source item.")
+    if not isinstance(original_url, str) or not original_url.startswith(("http://", "https://")):
+        raise ValueError("Only public HTTP or HTTPS source items can retry with a larger download limit.")
+    job = connection.execute(
+        "SELECT id, status, attempts, refresh_requested, retry_at, blocked_size_limit, next_max_bytes "
+        "FROM jobs WHERE item_id = ?",
+        (item_id,),
+    ).fetchone()
+    if not job:
+        raise ValueError("No download job exists for this source item.")
+    job_id, job_status, job_attempts, refresh_requested, existing_retry_at, blocked_size_limit, existing_next_max = job
+    latest_prov = connection.execute(
+        "SELECT provenance FROM source_versions WHERE item_id = ? ORDER BY id DESC LIMIT 1",
+        (item_id,),
+    ).fetchone()
+    if latest_prov and latest_prov[0] == "owner-supplied":
+        raise ValueError(
+            "Owner-supplied source text cannot be retried with a larger external download limit."
+        )
+    if job_status in ("waiting", "retry_at") and existing_next_max is not None:
+        if expected_attempts is not None and int(job_attempts or 0) != int(expected_attempts):
+            raise LargerDownloadConflictError(
+                "This source item has changed since you loaded the page. Reload and check its current status."
+            )
+        return LargerDownloadResult(
+            job_id=int(job_id),
+            item_id=item_id,
+            status=job_status,
+            retry_at=existing_retry_at,
+            max_bytes=int(existing_next_max),
+            applied=False,
+            already_queued=True,
+        )
+    if job_status == "running":
+        raise LargerDownloadConflictError(
+            "Source is currently processing; wait for the active worker attempt to finish."
+        )
+    if expected_attempts is not None and int(job_attempts or 0) != int(expected_attempts):
+        raise LargerDownloadConflictError(
+            "This source item has changed since you loaded the page. Reload and check its current status."
+        )
+    if job_status != "needs_owner_action" or blocked_size_limit is None:
+        raise ValueError(
+            "This source item is not currently blocked by an eligible HTML download size limit."
+        )
+    if int(blocked_size_limit) >= acquisition_policy.HARD_MAX_DOWNLOAD_BYTES:
+        raise ValueError(
+            f"This page already reached the maximum {acquisition_policy.HARD_MAX_DOWNLOAD_BYTES:,}-byte "
+            "(4 MiB) hard download limit. Open the original page in your browser and paste the text "
+            "or link a lighter HTML page instead."
+        )
+    max_bytes = acquisition_policy.LARGER_DOWNLOAD_MAX_BYTES
+    connection.execute("DELETE FROM automatic_failures WHERE job_id = ?", (job_id,))
+    maybe_upgrade_restricted_scope(connection, job_id, item_id)
+    retry_at = apply_owner_retry_or_refresh(
+        connection,
+        job_id,
+        item_id,
+        refresh_requested=False,
+        existing_refresh_requested=bool(refresh_requested),
+        latest_provenance=latest_prov[0] if latest_prov else None,
+        max_bytes_override=max_bytes,
+        now=now,
+    )
+    return LargerDownloadResult(
+        job_id=int(job_id),
+        item_id=item_id,
+        status="retry_at" if retry_at is not None else "waiting",
+        retry_at=retry_at,
+        max_bytes=max_bytes,
+        applied=True,
+        already_queued=False,
     )
 
 
