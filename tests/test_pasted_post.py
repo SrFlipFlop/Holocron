@@ -93,3 +93,25 @@ class PastedPostTest(unittest.TestCase):
         for url in (self.article, "https://other.example/a"):
             self.assertIn(f'<option value="{url}"', body)
         self.assertEqual(self.request("/items/1")[0], 404)
+
+    def test_blocked_short_link_keeps_discovery_after_retry_and_redirect(self):
+        self.request("/capture/post", data=dict(self.fields, scope="article"))
+        def blocked(url):
+            raise ValueError("Publisher blocked the request")
+
+        with self.assertRaisesRegex(ValueError, "Publisher blocked"):
+            process_next(self.database, blocked, self.analyze)
+        self.assertIn(self.post, self.request("/items/1")[1])
+        self.request("/jobs/1/retry", data={})
+        target = "https://journal.example/cache"
+
+        def fetch(url):
+            return dict(title="Cache article", publisher="Journal", published_at=None,
+                        final_url=target, text="Evidence only from the linked journal article.")
+
+        for outcome in ("resolved", "proposed", "idle"):
+            self.assertEqual(process_next(self.database, fetch, self.analyze), outcome)
+        body = self.request("/items/2")[1]
+        for value in (self.post, "Article findings", "/sources/1#passage-1"):
+            self.assertIn(value, body)
+        self.assertIn("Article only", self.request("/?status=ready")[1])
