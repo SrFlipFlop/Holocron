@@ -20,17 +20,21 @@ def link_form(text="", note="", *, retry=False):
     )
 
 
-def text_form(text="", note="", *, expanded=False, title="", attribution="", coverage="", url=""):
+def coverage_options(coverage):
     options = [
         ("", "Choose coverage"),
         ("full", "full — complete standalone post or source"),
         ("excerpt", "excerpt — partial text or selected passages"),
         ("abstract-only", "abstract-only — abstract only"),
     ]
-    choices = "".join(
+    return "".join(
         f'<option value="{value}"{" selected" if value == coverage else ""}>{label}</option>'
         for value, label in options
     )
+
+
+def text_form(text="", note="", *, expanded=False, title="", attribution="", coverage="", url=""):
+    choices = coverage_options(coverage)
     return (
         f'<details class="capture-panel text-capture-panel"{" open" if expanded else ""}>'
         '<summary>Paste source text (standalone post or excerpt)</summary>'
@@ -56,6 +60,10 @@ def text_form(text="", note="", *, expanded=False, title="", attribution="", cov
 def rejected(fields, error, *, supplied=False, post=False):
     values = {name: entries[0] for name, entries in fields.items()}
     alert = f'<h1 role="alert">No source items were saved</h1><p class="warning">{escape(str(error))}</p>'
+    if values.get("intent") == "links" and values.get("original"):
+        text, note = values["original"], values.get("note", "")
+        return (alert + selected_links_form(detected_links(text), note, text)
+                + text_form(text, note, expanded=True))
     if post:
         text = values.get("source_text", "")
         return alert + post_form(text, values.get("note", ""), detected_links(text), values=values)
@@ -87,10 +95,7 @@ def post_form(text, note, links, *, values=None):
         f'{" checked" if values.get("scope") == scope else ""}> {label}</label>'
         for scope, label in choices
     )
-    coverage = "".join(
-        f'<option value="{key}"{" selected" if values.get("coverage") == key else ""}>{key}</option>'
-        for key in ("full", "excerpt", "abstract-only")
-    )
+    coverage = coverage_options(values.get("coverage", ""))
     return (
         f'<details class="capture-panel"{" open" if values else ""}>'
         '<summary>Social post · Choose article, post or both</summary>'
@@ -108,7 +113,7 @@ def post_form(text, note, links, *, values=None):
         f'<textarea id="post-text" name="source_text" rows="5" required>{escape(text)}</textarea>'
         '<label for="post-coverage">Coverage of the post only</label>'
         '<select id="post-coverage" name="coverage" required>'
-        f'<option value="">Choose coverage</option>{coverage}</select>'
+        f'{coverage}</select>'
         '<p>The post does not establish article coverage. Only selected evidence goes to the analysis model.</p>'
         '<label for="post-note">Private note (never sent for analysis)</label>'
         f'<textarea id="post-note" name="note">{escape(note)}</textarea>'
@@ -117,7 +122,7 @@ def post_form(text, note, links, *, values=None):
     )
 
 
-def selected_links_form(links, note):
+def selected_links_form(links, note, text):
     choices = "".join(
         f'<label><input type="checkbox" name="link" value="{escape(url)}"> {escape(url)}</label>'
         for url in links
@@ -126,6 +131,7 @@ def selected_links_form(links, note):
         '<section class="capture-panel"><h2>Detected links</h2>'
         '<p>Save only selected links. The pasted text will be discarded.</p>'
         '<form method="post" action="/capture"><input type="hidden" name="intent" value="links">'
+        f'<textarea hidden name="original">{escape(text)}</textarea>'
         f'<fieldset><legend>Select one or more links</legend>{choices}</fieldset>'
         '<label for="links-note">Private note (optional — never sent for analysis)</label>'
         f'<textarea id="links-note" name="note" rows="2">{escape(note)}</textarea>'
@@ -143,19 +149,21 @@ def render_review(connection, text, note):
             pass
         else:
             return None
-    # Some scripts do not separate words with spaces.
-    if any(re.search(r"\s", line) or (len(line) >= 20 and "://" not in line) for line in lines):
+    # Short lines can be prose too. Offer both interpretations for ambiguous batches.
+    non_links = [line for line in lines if not re.fullmatch(r"https?://\S+", line, re.I)]
+    if non_links and (len(text.strip()) >= 20 or any(re.search(r"\s", line) for line in non_links)):
         if len(text.replace("\r\n", "\n")) > 40_000:
             raise ValueError("Source text must be 40,000 characters or fewer.")
         links = detected_links(text)
+        batch = _batch_preview(connection, text, note, lines, optional=True) if links else ""
         return (
             '<h1>Review source text</h1>'
             '<p role="status">No source items were saved. For a batch, enter one URL per line.</p>'
             '<a href="/inbox">Cancel</a>'
+            + batch
             + (post_form(text, note, links) if links else "")
-            + (selected_links_form(links, note) if links else "")
+            + (selected_links_form(links, note, text) if links else "")
             + text_form(text, note, expanded=True)
-            + (_batch_preview(connection, text, note, lines, optional=True) if links else "")
         )
     return _batch_preview(connection, text, note, lines)
 

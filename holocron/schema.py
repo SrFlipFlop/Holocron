@@ -752,11 +752,11 @@ def initialize_connection(connection):
         }.items():
             if name not in draft_columns:
                 connection.execute(f"ALTER TABLE recovery_drafts ADD COLUMN {name} {declaration}")
-        columns = [row[1] for row in connection.execute("PRAGMA table_info(jobs)")]
-        if "task_type" not in columns or "consultation_id" not in columns or "exercise_id" not in columns:
+        job_columns = [row[1] for row in connection.execute("PRAGMA table_info(jobs)")]
+        if not {"task_type", "consultation_id", "exercise_id"}.issubset(job_columns):
             # Rebuild to allow topic subjects, consultations and exercises. Keep primary keys referenced by history.
             connection.execute(JOBS_SCHEMA.replace("EXISTS jobs", "EXISTS upgraded_jobs"))
-            names = ", ".join(columns)
+            names = ", ".join(job_columns)
             connection.execute(f"INSERT INTO upgraded_jobs ({names}) SELECT {names} FROM jobs")
             connection.execute("DROP TABLE jobs")
             connection.execute("ALTER TABLE upgraded_jobs RENAME TO jobs")

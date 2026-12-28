@@ -10,7 +10,7 @@ from . import social, source_links, source_versions
 
 def detected_links(text):
     """Distinct public links in reading order, retaining the first spelling."""
-    links = {}
+    links: dict[str, str] = {}
     for match in re.finditer(r"""\bhttps?://[^\s<>"'“”‘’]+""", text, re.IGNORECASE):
         url = match.group().rstrip(".,;:!?…")
         for opening, closing in (("(", ")"), ("[", "]"), ("{", "}")):
@@ -311,15 +311,9 @@ def supply_source_text(
     if not isinstance(note, str) or len(note) > 4096:
         raise ValueError("Note must be 4096 characters or fewer.")
     now = datetime.now(timezone.utc).isoformat()
-    url_clean = url.strip()
-    if url_clean:
-        url_identity = canonical_url(url_clean)
-    else:
-        url_identity = None
-
     with connect(database) as connection:
         connection.execute("BEGIN IMMEDIATE")
-        item_id = _retain_text(connection, prepared, item_id, url_identity, url_clean, note, now)
+        item_id = _retain_text(connection, prepared, note, now, item_id=item_id, url=url.strip())
         connection.execute(
             "INSERT INTO recovery_drafts "
             "(item_id, target_url, title, attribution, coverage, source_text, note, "
@@ -333,17 +327,20 @@ def supply_source_text(
     return item_id
 
 
-def _retain_text(connection, prepared, item_id, url_identity, url_clean, note, now):
+def _retain_text(connection, prepared, note, now, *, item_id=None, url="", standalone_post=False):
+    identity = canonical_url(url) if url else None
     if item_id is None:
-        identity = url_identity or f"urn:holocron:supplied:{uuid.uuid4().hex}"
+        if not identity:
+            identity = (f"urn:holocron:post:{prepared.fingerprint}" if standalone_post
+                        else f"urn:holocron:supplied:{uuid.uuid4().hex}")
         connection.execute(
             "INSERT OR IGNORE INTO source_items (canonical_url, original_url, created_at) VALUES (?, ?, ?)",
-            (identity, url_clean, now),
+            (identity, url, now),
         )
         item_id = connection.execute(
             "SELECT id FROM source_items WHERE canonical_url = ?", (identity,)
         ).fetchone()[0]
-        capture_url = url_clean
+        capture_url = url
     else:
         existing = connection.execute(
             "SELECT original_url FROM source_items WHERE id = ?", (item_id,)
@@ -383,7 +380,9 @@ def _retain_text(connection, prepared, item_id, url_identity, url_clean, note, n
 def capture_post(database, *, source_text="", scope="", destination="", permalink="",
                  title="", attribution="", coverage="", note=""):
     """Keep the supplied discovery context out of the article's source versions."""
-    if scope not in {"post", "article", "both"}:
+    include_article = scope in {"article", "both"}
+    include_post = scope in {"post", "both"}
+    if not (include_article or include_post):
         raise ValueError("Choose the evidence to analyze.")
     source_text = source_text.replace("\r\n", "\n")
     if len(note) > 4096 or len(source_text) > 40_000:
@@ -393,21 +392,21 @@ def capture_post(database, *, source_text="", scope="", destination="", permalin
     )
     permalink = permalink.strip()
     identity = canonical_url(permalink) if permalink else None
-    if scope != "post" and destination not in detected_links(source_text):
+    if include_article and destination not in detected_links(source_text):
         raise ValueError("Choose one article link from the supplied post.")
-    if scope != "post" and canonical_url(destination) == identity:
+    if include_article and canonical_url(destination) == identity:
         raise ValueError("Choose an article distinct from the post permalink.")
     now = datetime.now(timezone.utc).isoformat()
     with connect(database) as connection:
         connection.execute("BEGIN IMMEDIATE")
         article_id = post_id = None
-        if scope != "post":
+        if include_article:
             article_id, _ = _capture_one(connection, destination, note, now)
-        if scope != "article":
-            post_identity = identity or f"urn:holocron:post:{prepared.fingerprint}"
-            post_id = _retain_text(connection, prepared, None, post_identity, permalink, note, now)
-            if article_id and source_links.terminal_item(connection, article_id) == post_id:
-                raise ValueError("This destination already resolves to the post.")
+        if include_post:
+            post_id = _retain_text(connection, prepared, note, now, url=permalink, standalone_post=True)
+        if article_id:
+            target = source_links.terminal_item(connection, article_id)
+            source_links.check_article_target(connection, article_id, target, permalink)
         connection.execute(
             "INSERT INTO pasted_posts(post_id, article_id, permalink, title, attribution, "
             "commentary, coverage, captured_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",

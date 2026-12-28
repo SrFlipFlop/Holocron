@@ -255,13 +255,12 @@
       }
       if (fields.intent && fields.intent.value === "review") {
         var lines = fields.url.value.trim().split(/\n/).map(function (line) { return line.trim(); }).filter(Boolean);
-        if (lines.some(function (line) { return /\s/.test(line) || (Array.from(line).length >= 20 && !line.includes("://")); })) {
-          if (Array.from(fields.url.value).length > 40000) {
-            return reject("Source text must be 40,000 characters or fewer.", fields.url);
-          }
-        } else if (lines.length > 100) {
-          return reject("Enter up to 100 URLs per batch.", fields.url);
-        } else if (lines.some(function (line) { return Array.from(line).length > 2048; })) {
+        // The server classifies ambiguous lines and previews invalid entries alongside valid ones.
+        if (Array.from(fields.url.value).length > 40000 &&
+            !lines.every(function (line) { return /^https?:\/\/\S+$/i.test(line); })) {
+          return reject("Source text must be 40,000 characters or fewer.", fields.url);
+        }
+        if (lines.length === 1 && /^https?:\/\/\S+$/i.test(lines[0]) && Array.from(lines[0]).length > 2048) {
           return reject("Each URL must be 2,048 characters or fewer.", fields.url);
         }
       }

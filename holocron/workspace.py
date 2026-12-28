@@ -441,6 +441,7 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
     prio_active = active == '/priorities'
     read_active = active == '/reading'
     eng_active = active == '/settings'
+    queue_active = active == '/backlog'
     blocked_count = ctx['blocked_count']
     blocked_badge = (
         f'<span class="pill blocked side-count">{blocked_count}</span>'
@@ -491,6 +492,10 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
         f'href="/?status=working"{_current_attr(status_filter == "working")} title="Working ({ctx["working_count"]})">'
         '<span class="side-btn-left"><span class="dot working" aria-hidden="true"></span>'
         f'<span class="side-label">Working</span></span><span class="muted side-count">{ctx["working_count"]}</span></a>'
+        f'<a class="side-btn{" active" if queue_active else ""}" '
+        f'href="/backlog"{_current_attr(queue_active)} title="Queue and retries">'
+        '<span class="side-btn-left"><span aria-hidden="true">☷</span>'
+        '<span class="side-label">Queue &amp; retries</span></span></a>'
         '<div class="side-group">Topics</div>'
         f'<div class="side-topics">{topics_html}</div>'
         '</nav>'

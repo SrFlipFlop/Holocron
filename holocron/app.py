@@ -158,7 +158,19 @@ def revoke_personal_host(connection, raw_host):
     }
 
 
+class CaptureServer(ThreadingHTTPServer):
+    database: Path
+    password: str
+    credentials: Path
+    request_timeout: float
+    csrf_secret: bytes
+    csrf_token: str
+    supervisor: Supervisor
+
+
 class CaptureHandler(BaseHTTPRequestHandler):
+    server: CaptureServer
+
     def setup(self):
         self.request.settimeout(self.server.request_timeout)
         super().setup()
@@ -431,12 +443,14 @@ class CaptureHandler(BaseHTTPRequestHandler):
                       '/topics' if route.startswith('/topics') else
                       '/priorities' if route.startswith('/priorities') else
                       '/reading' if route == '/reading' else '')
-            self.respond(200, page(*rendered, active=active, shell=shell, include_reader=route in ("/", "/library", "/search")), headers)
+            title, body = rendered
+            self.respond(200, page(title, body, active=active, shell=shell, include_reader=route in ("/", "/library", "/search")), headers)
             return
         with connect(self.server.database) as connection:
             activity_page = activity.render(connection, self.path)
         if activity_page is not None:
-            self.respond(200, page(*activity_page, active="/backlog", shell=shell))
+            title, body = activity_page
+            self.respond(200, page(title, body, active="/backlog", shell=shell))
             return
         with connect(self.server.database) as connection:
             review_body = discovery.render(connection, self.path)
@@ -869,20 +883,21 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 self.respond(303, "", {"Location": location})
                 return
             review_capture = fields.get("intent") == ["review"]
-            if fields.get("intent") == ["links"]:
-                if set(fields) - {"intent", "link", "note"} or not fields.get("link"):
-                    raise ValueError("Select one or more links.")
-                fields.pop("intent")
-                selected = fields.pop("link")
-                for url in selected:
-                    canonical_url(url)
-                fields["url"] = ["\n".join(selected)]
-            elif review_capture:
-                fields.pop("intent")
-            if set(fields) - {"url", "note"} or len(fields.get("url", [])) != 1 or len(fields.get("note", [""])) != 1:
-                raise ValueError("Enter one URL or batch of URLs and one optional note.")
+            if len(fields.get("note", [""])) != 1:
+                raise ValueError("Submit one private note.")
             note = fields.get("note", [""])[0]
-            lines = [line.strip() for line in fields["url"][0].splitlines() if line.strip()]
+            if fields.get("intent") == ["links"]:
+                lines = fields.get("link", [])
+                if set(fields) - {"intent", "link", "note", "original"} or not 1 <= len(lines) <= 100:
+                    raise ValueError("Select between one and 100 links.")
+                for url in lines:
+                    canonical_url(url)
+            else:
+                if review_capture:
+                    fields.pop("intent")
+                if set(fields) - {"url", "note"} or len(fields.get("url", [])) != 1:
+                    raise ValueError("Enter one URL or batch of URLs and one optional note.")
+                lines = [line.strip() for line in fields["url"][0].splitlines() if line.strip()]
             if not lines:
                 raise ValueError("Enter a public HTTP or HTTPS URL (up to 2048 characters).")
             if review_capture:
@@ -945,7 +960,8 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     shell = workspace.shell_context(connection, self.path, credentials=self.server.credentials)
                     kept = recall.render_error(connection, fields, error) if self.path == "/learn/recall" else None
                 if kept is not None:
-                    self.respond(400, page(*kept, active="/library", shell=shell))
+                    title, body = kept
+                    self.respond(400, page(title, body, active="/library", shell=shell))
                     return
                 self.respond(400, page({"/learn/progress": "Learning progress", "/learn/recall": "Recall practice",
                                         "/learn/revisits": "Optional revisit"}[self.path], f'<p class="warning" role="alert">{html.escape(str(error))}</p>'
@@ -957,7 +973,8 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     shell = workspace.shell_context(connection, self.path, credentials=self.server.credentials)
                     kept = exercises.render_error(connection, exercise_route, fields, error)
                 if kept is not None:
-                    self.respond(400, page(*kept, active="/library", shell=shell))
+                    title, body = kept
+                    self.respond(400, page(title, body, active="/library", shell=shell))
                     return
                 self.respond(400, page("Practical exercise", f'<p class="warning" role="alert">{html.escape(str(error))}</p>'
                                        f'<a href="{back}">Back</a>', active="/library", shell=shell))
@@ -1001,7 +1018,7 @@ def create_server(host, port, database, password, *, credentials=Path("data/chat
         raise ValueError("Set a nonempty owner password.")
     database = Path(database)
     initialize(database)
-    server = ThreadingHTTPServer((host, port), CaptureHandler)
+    server = CaptureServer((host, port), CaptureHandler)
     server.daemon_threads = True
     server.request_timeout = request_timeout
     server.database = database

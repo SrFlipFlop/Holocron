@@ -212,7 +212,7 @@ def _reader(
     if analysis_id is None:
         body += '<section class="hr-note"><h2>Personal notes · yours</h2>'
         captures = connection.execute('SELECT original_url,note,provenance,captured_at FROM captures WHERE item_id=? ORDER BY id', (item_id,)).fetchall()
-        notes = [(note, None) for _, note, _, _ in captures if note]
+        notes: list[tuple[str, tuple[int, str] | None]] = [(note, None) for _, note, _, _ in captures if note]
         origin_labels = {}
         for origin_id, origin_url, _assoc_note, _assoc_at in linked_origins:
             label = origin_url
@@ -683,7 +683,7 @@ def reader_payload(connection, item_id):
         'pasted_posts': social.pasted_contexts(connection, item_id, linked_origins),
         'personal_notes': personal_notes,
         'proposal_url': proposal_url,
-        'approvable_host': approval['host'] if status_key == 'blocked' and blocked_host_approvable else None,
+        'approvable_host': approval['host'] if status_key == 'blocked' and approval and blocked_host_approvable else None,
         'blocker_summary': redact_text(workspace_queries.plain_blocker(item_summary)) if status_key == 'blocked' else '',
         'working_summary': workspace_queries.working_summary(item_summary) if status_key in ('working', 'analysis', 'discovered') else '',
         'has_recovery_draft': has_recovery_draft,

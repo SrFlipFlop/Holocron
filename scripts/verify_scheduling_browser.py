@@ -132,6 +132,8 @@ def run_flow(browser, name, viewport):
             form.locator('[name="url"]').fill('\n'.join(f'https://example.com/schedule-{n}' for n in numbers))
             form.locator('[name="note"]').fill(PRIVATE)
             form.locator('button').click()
+            if len(numbers) > 1:
+                page.get_by_role("button", name="Save batch").click()
 
         def control(item, action):
             page.goto(base + '/processing')

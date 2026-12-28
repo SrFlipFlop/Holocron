@@ -1,6 +1,7 @@
 """Batched source-library metadata and search queries."""
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
+from typing import Any
 from urllib.parse import urlsplit
 from . import activity_queries, recovery, scheduling, social, source_links
 from .redaction import redact_text
@@ -67,7 +68,7 @@ _STATUS_SQL = {
 def _usage_rollup(connection, now_iso):
     """Combine provider aggregate buckets while keeping measured, estimated, and unavailable separate."""
     buckets = activity_queries.aggregates(connection, None, None, now_iso, "provider")
-    rollup = {
+    rollup: dict[str, Any] = {
         "total_attempts": 0,
         "measured_attempts": 0,
         "estimated_attempts": 0,

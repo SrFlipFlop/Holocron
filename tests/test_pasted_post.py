@@ -115,3 +115,33 @@ class PastedPostTest(unittest.TestCase):
         for value in (self.post, "Article findings", "/sources/1#passage-1"):
             self.assertIn(value, body)
         self.assertIn("Article only", self.request("/?status=ready")[1])
+
+    def test_redirect_must_not_turn_discovery_post_into_article_evidence(self):
+        self.request("/capture/post", data=dict(self.fields, scope="both"))
+        def redirect(url):
+            return {"final_url": self.fields["permalink"]}
+
+        with self.assertRaisesRegex(ValueError, "different article"):
+            process_next(self.database, redirect, self.analyze)
+        self.assertIn("different article", self.request("/items/1")[1])
+        self.assertEqual(process_next(self.database, redirect, self.analyze), "proposed")
+        self.assertIn("Post observations", self.request("/items/2")[1])
+
+    def test_short_lines_can_be_prose_or_a_post_with_standalone_link(self):
+        for text in ("First\nsecond\nthird\nfourth", f"Read\n{self.article}\nToday"):
+            status, body, _ = self.request("/capture", data=dict(intent="review", url=text))
+            self.assertEqual(status, 200)
+            self.assertIn(f">{text}</textarea>", body)
+            if self.article in text:
+                self.assertIn('action="/capture/post"', body)
+                self.assertIn("Batch preview", body)
+        self.assertEqual(self.request("/items/1")[0], 404)
+
+    def test_empty_selection_restores_prose_and_note_without_script(self):
+        status, body, _ = self.request("/capture", data=dict(
+            intent="links", original=self.post, note="PRIVATE-42"))
+        self.assertEqual(status, 400)
+        self.assertIn(f">{self.post}</textarea>", body)
+        self.assertIn(">PRIVATE-42</textarea>", body)
+        self.assertIn('name="link" value="https://short.example/42"', body)
+        self.assertEqual(self.request("/items/1")[0], 404)
