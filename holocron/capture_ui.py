@@ -60,3 +60,50 @@ def rejected(fields, error, *, supplied=False):
     text, note = values.get("url", ""), values.get("note", "")
     return (alert + '<p>Enter one URL per line or choose Paste source text.</p>'
             + text_form(text, note) + link_form(text, note, retry=True))
+
+
+def post_form(text, note, links, *, values=None):
+    """Offer explicit post scopes without changing the general link and prose forms."""
+    values = values or {}
+    options = "".join(
+        f'<option value="{escape(url)}"{" selected" if url == values.get("destination") else ""}>'
+        f'{escape(url)}</option>' for url in links
+    )
+    choices = (
+        ("article", "Article only — retain the post as discovery context. Analyze only the linked source."),
+        ("post", "Post only — analyze the supplied words. Do not fetch the links."),
+        ("both", "Both — keep two linked items with separate evidence and citations."),
+    )
+    scopes = "".join(
+        f'<label><input type="radio" name="scope" value="{scope}" required'
+        f'{" checked" if values.get("scope") == scope else ""}> {label}</label>'
+        for scope, label in choices
+    )
+    coverage = "".join(
+        f'<option value="{key}"{" selected" if values.get("coverage") == key else ""}>{key}</option>'
+        for key in ("full", "excerpt", "abstract-only")
+    )
+    return (
+        f'<details class="capture-panel"{" open" if values else ""}>'
+        '<summary>Social post · Choose article, post or both</summary>'
+        '<form method="post" action="/capture/post">'
+        f'<fieldset><legend>What should Holocron analyze?</legend>{scopes}</fieldset>'
+        '<label for="destination">Linked article (required for article or both)</label>'
+        f'<select id="destination" name="destination"><option value="">Choose a link</option>{options}</select>'
+        '<label for="permalink">Post permalink (optional, separate from the article)</label>'
+        f'<input id="permalink" name="permalink" type="url" value="{escape(values.get("permalink", ""))}">'
+        '<label for="post-title">Post title (optional)</label>'
+        f'<input id="post-title" name="title" value="{escape(values.get("title", ""))}">'
+        '<label for="post-author">Post author (optional)</label>'
+        f'<input id="post-author" name="attribution" value="{escape(values.get("attribution", ""))}">'
+        '<label for="post-text">Supplied post (20–40,000 characters)</label>'
+        f'<textarea id="post-text" name="source_text" rows="5" required>{escape(text)}</textarea>'
+        '<label for="post-coverage">Coverage of the post only</label>'
+        '<select id="post-coverage" name="coverage" required>'
+        f'<option value="">Choose coverage</option>{coverage}</select>'
+        '<p>The post does not establish article coverage. Only selected evidence goes to the analysis model.</p>'
+        '<label for="post-note">Private note (never sent for analysis)</label>'
+        f'<textarea id="post-note" name="note">{escape(note)}</textarea>'
+        '<button type="submit">Confirm evidence and save</button> <a href="/inbox">Cancel</a>'
+        '</form></details>'
+    )
