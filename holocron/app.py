@@ -20,7 +20,7 @@ from .workspace import page
 from .supervisor import Supervisor
 from .db import connect, initialize
 from .schema import CORE_SCHEMA as SCHEMA
-from .capture import capture, capture_batch, recover_direct_link, select_social_source, supply_source_text
+from .capture import capture_post, capture, capture_batch, recover_direct_link, select_social_source, supply_source_text
 from .urls import canonical_url
 
 
@@ -464,7 +464,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
         rating_route = ratings.match_post(self.path)
         reading_route = reading.match_post(self.path)
         if (
-            self.path not in ("/capture", "/consult", "/learn/progress", "/learn/recall", "/learn/revisits", "/topics/change", "/topics/compile", "/topics/review")
+            self.path not in ("/capture", "/capture/post", "/consult", "/learn/progress", "/learn/recall", "/learn/revisits", "/topics/change", "/topics/compile", "/topics/review")
             and not review_post
             and not refresh_post
             and not control
@@ -543,6 +543,8 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 )
                 else 65536
             )
+            if self.path == "/capture/post":
+                max_size = text_form_max + 12 * 2048
             if self.path == "/topics/review":
                 max_size = 12 * 30 * 4000 + 4096
             if size < 0 or size > max_size:
@@ -732,6 +734,14 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         wants_json=wants_json,
                     )
                 )
+                return
+            if self.path == "/capture/post":
+                allowed = {"title", "attribution", "coverage", "source_text", "note",
+                           "scope", "permalink", "destination"}
+                if set(fields) - allowed or any(len(values) != 1 for values in fields.values()):
+                    raise ValueError("Submit each post field once.")
+                target_id = capture_post(self.server.database, **{k: v[0] for k, v in fields.items()})
+                self.respond(303, "", {"Location": f"/items/{target_id}"})
                 return
             if capture_text_post or recover_text_post:
                 allowed_fields = {"title", "attribution", "coverage", "source_text", "note"} | ({"url"} if capture_text_post else set())

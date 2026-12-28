@@ -520,7 +520,7 @@ small, .meta, .muted { color: var(--ink-3); font-size: 12.5px; }
 }
 .bento-meta {
   font-size: 11.5px;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .bento-title {
   margin: 0;

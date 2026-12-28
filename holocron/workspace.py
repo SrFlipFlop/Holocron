@@ -861,6 +861,8 @@ def _bento_grid(items, *, learn=False):
         host = item.get('host') or ''
         topic = item.get('topic') or ''
         meta = _card_meta(item, status_key)
+        if item.get("post_label"):
+            meta = item["post_label"]
         item_id = item['id']
         if status_key == 'blocked':
             body_text = _plain_blocker(item)

@@ -78,6 +78,14 @@ def _reader(
         body += '<p class="hr-byline">Origin: Owner-supplied standalone text (no external URL)</p>'
     if analysis_id:
         body += f'<p><a href="/items/{item_id}">Current source item and capture history</a></p>'
+    if analysis_id is None:
+        for record in social.pasted_contexts(connection, item_id, linked_origins):
+            related = record["related_id"]
+            link = f'<a href="/items/{related}">Open related source item</a>' if related else ""
+            body += (f'<details><summary>{esc(record["label"])}</summary>{link}'
+                     f'<p>{esc(record["title"])} · {esc(record["attribution"])} · '
+                     f'{esc(record["permalink"])}</p><blockquote>{esc(record["commentary"])}</blockquote>'
+                     '</details>')
     if resolved_target:
         tid, ttitle, tstatus = resolved_target
         tstate = {'captured': 'Saved', 'preparing': 'Acquiring', 'waiting_for_inference': 'Waiting for inference',
@@ -672,6 +680,7 @@ def reader_payload(connection, item_id):
         'takeaways': takeaways,
         'claims': claims,
         'passages': passages,
+        'pasted_posts': social.pasted_contexts(connection, item_id, linked_origins),
         'personal_notes': personal_notes,
         'proposal_url': proposal_url,
         'approvable_host': approval['host'] if status_key == 'blocked' and blocked_host_approvable else None,

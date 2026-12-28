@@ -246,6 +246,21 @@ CREATE INDEX IF NOT EXISTS idx_processing_attempts_stage_claim
 """
 
 SOCIAL_SCHEMA = """
+CREATE TABLE IF NOT EXISTS pasted_posts (
+    id INTEGER PRIMARY KEY,
+    post_id INTEGER REFERENCES source_items(id),
+    article_id INTEGER REFERENCES source_items(id),
+    permalink TEXT NOT NULL,
+    title TEXT NOT NULL,
+    attribution TEXT NOT NULL,
+    commentary TEXT NOT NULL,
+    coverage TEXT NOT NULL,
+    captured_at TEXT NOT NULL,
+    CHECK(post_id IS NOT NULL OR article_id IS NOT NULL),
+    CHECK(post_id <> article_id)
+);
+CREATE INDEX IF NOT EXISTS pasted_post_item ON pasted_posts(post_id);
+CREATE INDEX IF NOT EXISTS pasted_article_item ON pasted_posts(article_id);
 CREATE TABLE IF NOT EXISTS social_post_contexts (
     item_id INTEGER PRIMARY KEY REFERENCES source_items(id),
     platform TEXT NOT NULL,

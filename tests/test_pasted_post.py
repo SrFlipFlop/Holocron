@@ -1,0 +1,75 @@
+"""Explicit evidence choices for pasted social posts."""
+import unittest
+
+import test_capture
+from holocron.worker import process_next
+
+
+class PastedPostTest(unittest.TestCase):
+    setUp = test_capture.CaptureFlowTest.setUp
+    tearDown = test_capture.CaptureFlowTest.tearDown
+    start_server = test_capture.CaptureFlowTest.start_server
+    stop_server = test_capture.CaptureFlowTest.stop_server
+    request = test_capture.CaptureFlowTest.request
+
+    article = "https://short.example/42"
+    post = "My field notes on caching (https://short.example/42), see also https://other.example/a."
+    fields = dict(source_text=post, permalink="https://linkedin.com/posts/42",
+                  destination=article, coverage="excerpt", note="PRIVATE-42",
+                  attribution="Ada", title="Cache notes")
+
+    def test_article_only_preserves_context_after_restart(self):
+        status, _, _ = self.request("/capture/post", data=dict(self.fields, scope="article"))
+        self.assertEqual(status, 200)
+        self.stop_server()
+        self.start_server()
+        _, body, _ = self.request('/items/1')
+        self.assertIn("Article only", body)
+        self.assertIn(self.post, body)
+        self.assertIn("https://linkedin.com/posts/42", body)
+        self.assertIn("Ada", body)
+        self.assertEqual(self.request("/items/2")[0], 404)
+
+    def analyze(self, payload):
+        self.assertNotIn("PRIVATE-42", str(payload))
+        evidence = "Post observations" if "My field notes" in str(payload) else "Article findings"
+        return dict(brief_summary=evidence, detailed_summary=evidence,
+                    takeaways=[dict(text=evidence, kind="claim")],
+                    claims=[dict(text=evidence, passage_id=1)])
+
+    def test_post_only_reuses_anonymous_text_without_fetching_any_link(self):
+        for attempt in range(2):
+            status, _, location = self.request("/capture/post", data=dict(
+                self.fields, scope="post", permalink="", destination=""))
+            self.assertEqual(status, 200)
+            self.assertTrue(location.endswith("/items/1"))
+            outcome = process_next(self.database, lambda url: self.fail(url), self.analyze)
+            self.assertEqual(outcome, "proposed" if attempt == 0 else "idle")
+        body = self.request("/items/1")[1]
+        for value in ("Post only", "excerpt", "Post observations", "/sources/1#passage-1"):
+            self.assertIn(value, body)
+
+    def test_both_reuses_article_and_keeps_citations_separate(self):
+        self.request("/capture", data={"url": self.article})
+        status, body, _ = self.request("/capture/post", data=dict(self.fields, scope="both"))
+        self.assertEqual(status, 200)
+        self.assertIn('href="/items/2"', body)
+
+        def fetch(url):
+            self.assertEqual(url, self.article)
+            return dict(title="Cache article", publisher="Journal", published_at=None,
+                        text="The cache keeps results for twenty minutes.")
+
+        for outcome in ("proposed", "proposed", "idle"):
+            self.assertEqual(process_next(self.database, fetch, self.analyze), outcome)
+        self.stop_server()
+        self.start_server()
+        for item, descriptor, summary, version in (
+            (1, "Both · Linked article", "Article findings", 2),
+            (2, "Both · Supplied post", "Post observations", 1),
+        ):
+            body = self.request(f"/items/{item}")[1]
+            self.assertIn(summary, body)
+            self.assertIn(f"/sources/{version}#passage-{version}", body)
+            self.assertIn(descriptor, self.request("/?status=ready")[1])
+            self.assertIn(descriptor, self.request(f"/items/{item}/reader")[1].replace(r"\u00b7", "·"))

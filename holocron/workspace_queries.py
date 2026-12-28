@@ -412,6 +412,7 @@ def source_items(
     ):
         notes[item_id].append((note,))
     contexts = social.linked_contexts(connection, context_ids)
+    labels = social.pasted_labels(connection, context_ids) if include_card_metadata else {}
     draft_ids = recovery.draft_item_ids(connection, ids)
     targets = {}
     if terminals:
@@ -531,6 +532,8 @@ def source_items(
             needs_selection=bool(contexts.get(i, {}).get('resolution_state') == 'needs_selection' and contexts[i]['candidates']),
             has_recovery_draft=i in draft_ids,
             notes=notes[i], linked_notes=[note for origin in origins[i] for note in notes[origin]],
+            post_label=max((labels[key] for key in (i, *origins[i]) if key in labels),
+                           default=(0, ""))[1],
             linked_commentary=[contexts[origin]['commentary'] for origin in origins[i]
                                if origin in contexts and contexts[origin]['commentary']],
             host=extract_host(url),
