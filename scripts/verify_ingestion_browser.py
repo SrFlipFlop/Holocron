@@ -105,6 +105,8 @@ def run_flow(browser, name, viewport):
                                                        BLOCKED_TEXT, ARTICLE + '#duplicate', 'not-a-url')))
             form.locator('[name="note"]').fill(PRIVATE)
             form.locator('button').click()
+            require_text(page, "Batch preview", "5 new", "1 duplicate", "1 invalid")
+            page.get_by_role("button", name="Save batch").click()
             page.wait_for_url('**/inbox?batch=*')
             batch_path = page.url.removeprefix(base)
             require_text(page, 'Batch capture summary', '5 saved', '1 duplicate', '1 invalid', 'not-a-url')

@@ -538,7 +538,8 @@ class CaptureHandler(BaseHTTPRequestHandler):
             max_size = (
                 text_form_max
                 if (
-                    capture_text_post
+                    self.path == "/capture"
+                    or capture_text_post
                     or recover_text_post
                     or (recovery_route is not None and recovery_http.uses_large_text_limit(recovery_route))
                 )
@@ -856,12 +857,30 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         location = f"/items/{item_id}"
                 self.respond(303, "", {"Location": location})
                 return
+            review_capture = fields.get("intent") == ["review"]
+            if fields.get("intent") == ["links"]:
+                if set(fields) - {"intent", "link", "note"} or not fields.get("link"):
+                    raise ValueError("Select one or more links.")
+                fields.pop("intent")
+                selected = fields.pop("link")
+                for url in selected:
+                    canonical_url(url)
+                fields["url"] = ["\n".join(selected)]
+            elif review_capture:
+                fields.pop("intent")
             if set(fields) - {"url", "note"} or len(fields.get("url", [])) != 1 or len(fields.get("note", [""])) != 1:
                 raise ValueError("Enter one URL or batch of URLs and one optional note.")
             note = fields.get("note", [""])[0]
             lines = [line.strip() for line in fields["url"][0].splitlines() if line.strip()]
             if not lines:
                 raise ValueError("Enter a public HTTP or HTTPS URL (up to 2048 characters).")
+            if review_capture:
+                with connect(self.server.database) as connection:
+                    body = capture_ui.render_review(connection, fields["url"][0], note)
+                    shell = workspace.shell_context(connection, "/inbox", credentials=self.server.credentials)
+                if body is not None:
+                    self.respond(200, page("Review capture", body, active="/inbox", shell=shell))
+                    return
             if len(lines) == 1:
                 item_id = capture(self.server.database, lines[0], note)
                 location = f"/items/{item_id}"
@@ -957,10 +976,11 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 self.respond(400, page("Topic change", f'<p role="alert">{html.escape(str(error))}</p>'
                                        '<a href="/topics">Back to topics</a>'))
                 return
-            if self.path in ("/capture", "/capture/text"):
+            if self.path in ("/capture", "/capture/text", "/capture/post"):
                 with connect(self.server.database) as connection:
                     shell = workspace.shell_context(connection, "/inbox", credentials=self.server.credentials)
-                body = capture_ui.rejected(fields, error, supplied=capture_text_post)
+                body = capture_ui.rejected(fields, error, supplied=capture_text_post,
+                                           post=self.path == "/capture/post")
                 self.respond(400, page("Invalid capture", body, active="/inbox", shell=shell))
                 return
             self.respond(400, page("Invalid capture", f'<p>{html.escape(str(error))}</p><p><a href="/">Back to inbox</a></p>'))

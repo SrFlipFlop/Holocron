@@ -1,10 +1,29 @@
 """Durable owner capture and recovery operations, independent of HTTP rendering."""
 import hashlib
+import re
 import uuid
 from datetime import datetime, timezone
 from .db import connect
 from .urls import canonical_url
 from . import social, source_links, source_versions
+
+
+def detected_links(text):
+    """Distinct public links in reading order, retaining the first spelling."""
+    links = {}
+    for match in re.finditer(r"""\bhttps?://[^\s<>"'“”‘’]+""", text, re.IGNORECASE):
+        url = match.group().rstrip(".,;:!?…")
+        for opening, closing in (("(", ")"), ("[", "]"), ("{", "}")):
+            extra = url.count(closing) - url.count(opening)
+            if extra > 0:
+                url = url[:max(len(url.rstrip(closing)), len(url) - extra)]
+        try:
+            identity = canonical_url(url)
+        except ValueError:
+            continue
+        links.setdefault(identity, url)
+    return list(links.values())
+
 
 def _capture_one(connection, url, note, now):
     identity = canonical_url(url)
@@ -388,6 +407,8 @@ def capture_post(database, *, source_text="", scope="", destination="", permalin
     )
     permalink = permalink.strip()
     identity = canonical_url(permalink) if permalink else None
+    if scope != "post" and destination not in detected_links(source_text):
+        raise ValueError("Choose one article link from the supplied post.")
     if scope != "post" and canonical_url(destination) == identity:
         raise ValueError("Choose an article distinct from the post permalink.")
     now = datetime.now(timezone.utc).isoformat()

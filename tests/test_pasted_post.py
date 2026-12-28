@@ -73,3 +73,23 @@ class PastedPostTest(unittest.TestCase):
             self.assertIn(f"/sources/{version}#passage-{version}", body)
             self.assertIn(descriptor, self.request("/?status=ready")[1])
             self.assertIn(descriptor, self.request(f"/items/{item}/reader")[1].replace(r"\u00b7", "·"))
+
+    def test_only_a_distinct_detected_link_can_be_an_article(self):
+        for url in ("https://unrelated.example/", self.fields["permalink"], ""):
+            status, body, _ = self.request("/capture/post", data=dict(
+                self.fields, scope="both", destination=url))
+            self.assertEqual(status, 400)
+            self.assertIn(self.post, body)
+        self.assertEqual(self.request("/items/1")[0], 404)
+
+    def test_preview_offers_explicit_scope_and_distinct_destinations(self):
+        status, body, _ = self.request("/capture", data=dict(
+            intent="review", url=self.post, note="PRIVATE-42"))
+        self.assertEqual(status, 200)
+        for choice in ("article", "post", "both"):
+            self.assertIn(f'name="scope" value="{choice}"', body)
+        self.assertIn('name="permalink"', body)
+        self.assertIn('name="destination"', body)
+        for url in (self.article, "https://other.example/a"):
+            self.assertIn(f'<option value="{url}"', body)
+        self.assertEqual(self.request("/items/1")[0], 404)

@@ -1,17 +1,22 @@
 """Private capture forms. Editing a rejected submission does not enqueue it."""
+import re
 from html import escape
+
+from .urls import canonical_url
+from .capture import detected_links
 
 
 def link_form(text="", note="", *, retry=False):
     key = "retry-" if retry else ""
-    label = "Correct rejected lines" if retry else "Public URL or multiline batch"
+    label = "Correct rejected lines" if retry else "Public URL, batch or source text"
     return (
         '<form method="post" action="/capture">'
+        '<input type="hidden" name="intent" value="review">'
         f'<label for="{key}url">{label} (one URL per line)</label>'
         f'<textarea id="{key}url" name="url" required rows="3" placeholder="https://publisher.example/article">{escape(text)}</textarea>'
         f'<label for="{key}note">Private note (optional — never sent for analysis)</label>'
         f'<textarea id="{key}note" name="note" rows="2">{escape(note)}</textarea>'
-        '<button type="submit">Capture link(s)</button></form>'
+        '<button type="submit">Send</button></form>'
     )
 
 
@@ -48,9 +53,12 @@ def text_form(text="", note="", *, expanded=False, title="", attribution="", cov
     )
 
 
-def rejected(fields, error, *, supplied=False):
+def rejected(fields, error, *, supplied=False, post=False):
     values = {name: entries[0] for name, entries in fields.items()}
     alert = f'<h1 role="alert">No source items were saved</h1><p class="warning">{escape(str(error))}</p>'
+    if post:
+        text = values.get("source_text", "")
+        return alert + post_form(text, values.get("note", ""), detected_links(text), values=values)
     if supplied:
         return alert + text_form(
             values.get("source_text", ""), values.get("note", ""), expanded=True,
@@ -106,4 +114,76 @@ def post_form(text, note, links, *, values=None):
         f'<textarea id="post-note" name="note">{escape(note)}</textarea>'
         '<button type="submit">Confirm evidence and save</button> <a href="/inbox">Cancel</a>'
         '</form></details>'
+    )
+
+
+def selected_links_form(links, note):
+    choices = "".join(
+        f'<label><input type="checkbox" name="link" value="{escape(url)}"> {escape(url)}</label>'
+        for url in links
+    )
+    return (
+        '<section class="capture-panel"><h2>Detected links</h2>'
+        '<p>Save only selected links. The pasted text will be discarded.</p>'
+        '<form method="post" action="/capture"><input type="hidden" name="intent" value="links">'
+        f'<fieldset><legend>Select one or more links</legend>{choices}</fieldset>'
+        '<label for="links-note">Private note (optional — never sent for analysis)</label>'
+        f'<textarea id="links-note" name="note" rows="2">{escape(note)}</textarea>'
+        '<button type="submit">Save selected links</button></form></section>'
+    )
+
+
+def render_review(connection, text, note):
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    # A single public link is the only input that skips confirmation.
+    if len(lines) == 1:
+        try:
+            canonical_url(lines[0])
+        except ValueError:
+            pass
+        else:
+            return None
+    if any(re.search(r"\s", line) for line in lines):
+        links = detected_links(text)
+        return (
+            '<h1>Review source text</h1>'
+            '<p role="status">No source items were saved. For a batch, enter one URL per line.</p>'
+            '<a href="/inbox">Cancel</a>'
+            + (post_form(text, note, links) if links else "")
+            + (selected_links_form(links, note) if links else "")
+            + text_form(text, note, expanded=True)
+        )
+    if len(lines) > 100:
+        raise ValueError("Submit between 1 and 100 URLs in a batch.")
+    seen = set()
+    rows = []
+    new = duplicate = invalid = 0
+    for url in lines:
+        try:
+            identity = canonical_url(url)
+        except ValueError as error:
+            label = f"Invalid · {error}"
+            invalid += 1
+        else:
+            if identity in seen or connection.execute(
+                "SELECT 1 FROM source_items WHERE canonical_url = ?", (identity,)
+            ).fetchone():
+                duplicate += 1
+                label = "Duplicate · adds capture context"
+            else:
+                new += 1
+                label = "New"
+            seen.add(identity)
+        rows.append(f'<li><strong>{escape(label)}</strong> · {escape(url)}</li>')
+    if not seen:
+        raise ValueError("No valid public HTTP or HTTPS links found.")
+    return (
+        '<h1>Batch preview</h1><section class="capture-panel">'
+        f'<p role="status">{new} new · {duplicate} duplicate · {invalid} invalid</p>'
+        '<p>Nothing saved yet. Invalid lines stay in the report for correction.</p>'
+        f'<ol>{"".join(rows)}</ol><form method="post" action="/capture">'
+        f'<textarea hidden name="url">{escape(text)}</textarea>'
+        '<label for="batch-note">Private note (optional — never sent for analysis)</label>'
+        f'<textarea id="batch-note" name="note" rows="2">{escape(note)}</textarea>'
+        '<button type="submit">Save batch</button> <a href="/inbox">Cancel</a></form></section>'
     )

@@ -87,6 +87,39 @@ class CaptureFlowTest(unittest.TestCase):
         self.assertRegex(body, f'id="retry-url"[^>]*>{rejected}\nbad</textarea>')
         self.assertRegex(body, r'id="retry-note"[^>]*>Try again</textarea>')
 
+    def test_capture_preview_identifies_duplicates_without_saving(self):
+        _, _, location = self.request("/capture", data={"intent": "review", "url": "https://example.com/first"})
+        self.assertTrue(location.endswith("/items/1"))
+        batch = "https://EXAMPLE.com/first#dup\nhttps://example.com/new\nhttps://example.com/new\nbad"
+        status, body, _ = self.request("/capture", data={"intent": "review", "url": batch, "note": "Idea"})
+        self.assertEqual(status, 200)
+        for label in ["Batch preview", "1 new · 2 duplicate · 1 invalid", "Save batch", "Cancel"]:
+            self.assertIn(label, body)
+        self.assertIn("1 waiting job", self.request("/inbox")[1])
+        self.assertNotIn("Idea", self.request("/items/1")[1])
+
+    def test_capture_preview_prose_preserves_text_and_requires_coverage(self):
+        text = "These lines are the entire pasted source.\n\nThis is the ending."
+        status, body, _ = self.request("/capture", data={"intent": "review", "url": text, "note": "Idea"})
+        self.assertEqual(status, 200)
+        self.assertIn("Review source text", body)
+        self.assertIn(f'>{text}</textarea>', body)
+        self.assertIn('<option value="" selected>', body)
+        self.assertIn("0 waiting jobs", self.request("/inbox")[1])
+
+    def test_capture_preview_presents_distinct_public_links_and_saves_selection_only(self):
+        text = "https://example.com/a is here.\nSee (https://example.com/b), https://EXAMPLE.com/a#same and http://localhost/private."
+        status, body, _ = self.request("/capture", data={"intent": "review", "url": text, "note": "Idea"})
+        self.assertEqual(status, 200)
+        self.assertEqual(re.findall(r'name="link" value="([^"]+)"', body), ["https://example.com/a", "https://example.com/b"])
+        self.assertIn(f'>{text}</textarea>', body)
+        self.assertIn("0 waiting jobs", self.request("/inbox")[1])
+        _, item, _ = self.request("/capture", data={"intent": "links", "link": "https://example.com/b", "note": "Idea"})
+        self.assertIn("https://example.com/b", item)
+        self.assertNotIn("https://example.com/a", item)
+        self.assertIn("Idea", item)
+        self.assertIn("1 waiting job", self.request("/inbox")[1])
+
     def test_oversized_form_is_answered_instead_of_reset(self):
         # Far larger than the socket buffers: the server must read and discard
         # the body before answering, or the upload hits a reset/broken pipe
