@@ -87,19 +87,26 @@ def _reader(
                  f'<p>This capture is linked to <a href="/items/{tid}">{esc(ttitle)}</a> ({esc(tstate)}). '
                  'Your original encounter and personal notes remain retained here and on the linked source item.</p></div>')
     latest_provenance = None
+    is_pasted_social = bool(social_context and social_context['resolution_state'] in ('pasted_post_only', 'pasted_post_both'))
     if version:
         coverage, latest_provenance = connection.execute('SELECT coverage, provenance FROM source_versions WHERE id=?', (version[0],)).fetchone()
-        origin_label = (
-            'Origin: Owner-supplied source text · ' if latest_provenance == 'owner-supplied'
-            else 'Origin: Accessible social post · ' if latest_provenance == 'fetched-social-post'
-            else ''
-        )
-        body += f'<p class="hr-notice">{origin_label}Coverage: {esc(coverage)}. Explanations apply only to retained material; partial evidence is not a complete-paper analysis.</p>'
+        if is_pasted_social and latest_provenance == 'owner-supplied':
+            body += (
+                f'<p class="hr-notice">Origin: Owner-supplied social post · Coverage: {esc(coverage)}. '
+                'Only this pasted post was retained and analyzed; any linked article was not read as part of this item.</p>'
+            )
+        else:
+            origin_label = (
+                'Origin: Owner-supplied source text · ' if latest_provenance == 'owner-supplied'
+                else 'Origin: Accessible social post · ' if latest_provenance == 'fetched-social-post'
+                else ''
+            )
+            body += f'<p class="hr-notice">{origin_label}Coverage: {esc(coverage)}. Explanations apply only to retained material; partial evidence is not a complete-paper analysis.</p>'
         body += '<details open><summary>Retained readable content</summary>'
         for pid, text in connection.execute('SELECT id,text FROM passages WHERE version_id=? ORDER BY ordinal', (version[0],)):
             body += f'<p id="retained-passage-{pid}">{esc(text)} <a href="/sources/{version[0]}#passage-{pid}">Exact passage</a></p>'
         body += '</details>'
-    if social_context and social_context['commentary'] and latest_provenance != 'fetched-social-post':
+    if social_context and social_context['commentary'] and latest_provenance != 'fetched-social-post' and not is_pasted_social:
         who = (
             f"{social_context['author']} on {social_context['platform']}"
             if social_context['author']
@@ -115,6 +122,43 @@ def _reader(
             f'<p class="hr-byline">Attributed to the social post; separate from underlying source claims.{cov_note}</p>'
             f'<blockquote>{esc(social_context["commentary"])}</blockquote></section>'
         )
+    if analysis_id is None and not resolved_target:
+        p_articles = source_links.paired_articles(connection, item_id)
+        if p_articles:
+            links_html = ''.join(
+                f'<li><a href="/items/{aid_}">{esc(atitle)}</a> '
+                f'<span class="hr-byline">({esc(astatus.replace("_", " "))})</span></li>'
+                for aid_, atitle, astatus, _aurl in p_articles
+            )
+            body += (
+                '<section class="hr-history"><h2>Linked article (separate source item)</h2>'
+                '<p class="hr-byline">Captured as a separate item with its own retained evidence and citations.</p>'
+                f'<ul>{links_html}</ul></section>'
+            )
+        p_posts = source_links.paired_posts(connection, item_id)
+        if p_posts:
+            posts_html = ''.join(
+                f'<li><a href="/items/{pid_}">{esc(ptitle)}</a> '
+                f'<span class="hr-byline">(supplied post · {esc((pcov or "excerpt").replace("-", " "))} · {esc(pstatus.replace("_", " "))})</span></li>'
+                for pid_, ptitle, pstatus, _purl, pcov in p_posts
+            )
+            body += (
+                '<section class="hr-history"><h2>Related pasted social post (separate source item)</h2>'
+                '<p class="hr-byline">Retained and analyzed separately from this article; post commentary is not article claim evidence.</p>'
+                f'<ul>{posts_html}</ul></section>'
+            )
+        if is_pasted_social and social_context['resolution_state'] == 'pasted_post_only' and social_context.get('candidates'):
+            mentioned_html = ''.join(
+                f'<li><a href="{esc(c["url"])}" rel="noopener noreferrer">{esc(c["url"])}</a></li>'
+                for c in social_context['candidates']
+                if str(c.get('url', '')).startswith(('http://', 'https://'))
+            )
+            if mentioned_html:
+                body += (
+                    '<section class="hr-history"><h2>Links mentioned in this post (not read in this item)</h2>'
+                    '<p class="hr-byline">These links were detected in the pasted text and were not fetched or analyzed.</p>'
+                    f'<ul>{mentioned_html}</ul></section>'
+                )
     if aid:
         body += _analysis(connection, aid, version[0])
     elif not resolved_target and not (social_context and social_context['resolution_state'] == 'needs_selection'):
@@ -212,7 +256,13 @@ def _reader(
                 origin_version = connection.execute(
                     'SELECT title FROM source_versions WHERE item_id=? ORDER BY id DESC LIMIT 1', (origin_id,),
                 ).fetchone()
-                label = (origin_version[0] if origin_version else '') or f'Source item #{origin_id}'
+                origin_ctx = origin_social.get(origin_id)
+                if origin_version and origin_version[0]:
+                    label = origin_version[0]
+                elif origin_ctx and origin_ctx.get('platform'):
+                    label = f"Pasted {origin_ctx['platform']} post (discovery context)"
+                else:
+                    label = f'Source item #{origin_id}'
             origin_labels[origin_id] = label
             for (onote,) in connection.execute("SELECT note FROM captures WHERE item_id=? AND note<>'' ORDER BY id", (origin_id,)):
                 notes.append((onote, (origin_id, label)))
@@ -645,6 +695,28 @@ def reader_payload(connection, item_id):
                 'text': onote, 'origin_id': origin_id, 'origin_label': label or f'Source item #{origin_id}',
             })
 
+    social_context = social.get_context(connection, item_id)
+    social_state = social_context['resolution_state'] if social_context else ''
+    is_pasted_social = social_state in ('pasted_post_only', 'pasted_post_both')
+    scope_notice = ''
+    if is_pasted_social and provenance == 'owner-supplied':
+        scope_notice = (
+            f'Origin: Owner-supplied social post · Coverage: {coverage_label or coverage}. '
+            'Only this pasted post was retained and analyzed; any linked article was not read as part of this item.'
+        )
+    paired_articles = [
+        {'id': aid_, 'title': atitle, 'status': astatus, 'url': f'/items/{aid_}'}
+        for aid_, atitle, astatus, _aurl in source_links.paired_articles(connection, item_id)
+    ]
+    paired_posts = [
+        {'id': pid_, 'title': ptitle, 'status': pstatus, 'coverage': pcov or 'excerpt', 'url': f'/items/{pid_}'}
+        for pid_, ptitle, pstatus, _purl, pcov in source_links.paired_posts(connection, item_id)
+    ]
+    mentioned_links = (
+        [c['url'] for c in (social_context.get('candidates') or ()) if str(c.get('url', '')).startswith(('http://', 'https://'))]
+        if (is_pasted_social and social_state == 'pasted_post_only')
+        else []
+    )
     return {
         'id': item_id,
         'item_url': f'/items/{item_id}',
@@ -666,6 +738,11 @@ def reader_payload(connection, item_id):
         'coverage': coverage,
         'coverage_label': coverage_label,
         'provenance': provenance,
+        'social_context_state': social_state,
+        'scope_notice': scope_notice,
+        'paired_articles': paired_articles,
+        'paired_posts': paired_posts,
+        'mentioned_links': mentioned_links,
         'explanation_depth': depth_label,
         'brief_summary': brief_summary,
         'detailed_summary': detailed_summary,

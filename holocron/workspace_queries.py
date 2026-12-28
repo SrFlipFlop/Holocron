@@ -413,6 +413,7 @@ def source_items(
         notes[item_id].append((note,))
     contexts = social.linked_contexts(connection, context_ids)
     draft_ids = recovery.draft_item_ids(connection, ids)
+    paired_articles_by_post, paired_posts_by_article, paired_platforms = source_links.paired_counts_map(connection, ids)
     targets = {}
     if terminals:
         placeholders = ','.join('?' for _ in set(terminals.values()))
@@ -533,6 +534,15 @@ def source_items(
             notes=notes[i], linked_notes=[note for origin in origins[i] for note in notes[origin]],
             linked_commentary=[contexts[origin]['commentary'] for origin in origins[i]
                                if origin in contexts and contexts[origin]['commentary']],
+            social_context_state=contexts.get(i, {}).get('resolution_state', ''),
+            social_platform=contexts.get(i, {}).get('platform', ''),
+            has_discovery_post=any(origin in contexts for origin in origins[i]),
+            discovery_platform=next(
+                (contexts[origin]['platform'] for origin in origins[i] if origin in contexts and contexts[origin].get('platform')),
+                paired_platforms.get(i, ''),
+            ),
+            paired_article_count=paired_articles_by_post.get(i, 0),
+            paired_post_count=paired_posts_by_article.get(i, 0),
             host=extract_host(url),
             publisher=meta.get('publisher', ''),
             published_at=meta.get('published_at'),
