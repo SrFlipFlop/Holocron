@@ -1,0 +1,3542 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Holocron Reader Prototype #87 — Throwaway Comparison (A / B / C)</title>
+<style>
+  :root {
+    --forest-950: #0c1a14;
+    --forest-900: #11241c;
+    --forest-850: #162e24;
+    --forest-800: #1c3a2e;
+    --forest-700: #274f3f;
+    --forest-border: rgba(242, 236, 222, 0.11);
+    --forest-text: #f3efe6;
+    --forest-muted: #9eb2a7;
+
+    --paper-bg: #f5f1e8;
+    --paper-card: #fffdf8;
+    --paper-subtle: #efe9dc;
+    --paper-inset: #f8f4eb;
+    --ink-900: #18231e;
+    --ink-700: #384740;
+    --ink-500: #627169;
+    --line: #e2d9c8;
+    --line-strong: #cfc3ae;
+
+    --amber-700: #9a5d0c;
+    --amber-600: #bd7412;
+    --amber-500: #d98d24;
+    --amber-400: #e8aa48;
+    --amber-200: #f6dcab;
+    --amber-100: #fcf2dc;
+    --amber-50: #fef9ee;
+
+    --ready-ink: #1b5c42;
+    --ready-bg: #e4f2eb;
+    --ready-line: #b6d8c7;
+
+    --partial-ink: #8a560b;
+    --partial-bg: #fbf0d9;
+    --partial-line: #e7c98f;
+
+    --blocked-ink: #8d2f23;
+    --blocked-bg: #fae9e6;
+    --blocked-line: #e7bdb6;
+
+    --shadow-sm: 0 1px 2px rgba(17, 36, 28, 0.06);
+    --shadow-md: 0 8px 24px rgba(17, 36, 28, 0.09);
+    --shadow-float: 0 14px 36px rgba(12, 26, 20, 0.28);
+
+    --font-serif: "Iowan Old Style", "Palatino Linotype", Palatino, "URW Palladio L", Georgia, "Times New Roman", serif;
+    --font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+
+    --sidebar-w: 272px;
+    --topbar-h: 58px;
+    --radius-sm: 6px;
+    --radius-md: 10px;
+    --radius-lg: 14px;
+  }
+
+  *, *::before, *::after {
+    box-sizing: border-box;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    background: var(--paper-bg);
+    color: var(--ink-900);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+
+  button, input, textarea, select {
+    font: inherit;
+    color: inherit;
+  }
+
+  button {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--amber-500);
+    outline-offset: 2px;
+  }
+
+  /* Shell Layout */
+  .app-shell {
+    display: grid;
+    grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+    height: 100vh;
+    height: 100dvh;
+    width: 100%;
+    overflow: hidden;
+  }
+
+  /* Dark Editorial Green Sidebar */
+  .sidebar {
+    background: linear-gradient(180deg, var(--forest-900) 0%, var(--forest-950) 100%);
+    color: var(--forest-text);
+    border-right: 1px solid var(--forest-border);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    z-index: 30;
+  }
+
+  .sidebar-header {
+    padding: 18px 18px 14px;
+    border-bottom: 1px solid var(--forest-border);
+  }
+
+  .brand-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .brand-lockup {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .brand-mark {
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+    background: linear-gradient(135deg, var(--forest-700), var(--forest-850));
+    border: 1px solid rgba(232, 170, 72, 0.45);
+    display: grid;
+    place-items: center;
+    color: var(--amber-400);
+    flex-shrink: 0;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+
+  .brand-title {
+    font-family: var(--font-serif);
+    font-size: 19px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    line-height: 1.15;
+    color: var(--forest-text);
+  }
+
+  .brand-sub {
+    font-size: 11px;
+    color: var(--forest-muted);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+
+  .throwaway-badge {
+    margin-top: 12px;
+    padding: 7px 10px;
+    border-radius: var(--radius-sm);
+    background: rgba(217, 141, 36, 0.13);
+    border: 1px solid rgba(232, 170, 72, 0.34);
+    color: var(--amber-200);
+    font-size: 11.5px;
+    line-height: 1.35;
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+  }
+
+  .throwaway-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--amber-400);
+    margin-top: 4px;
+    flex-shrink: 0;
+    box-shadow: 0 0 0 3px rgba(232, 170, 72, 0.2);
+  }
+
+  .sidebar-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 14px 12px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+
+  .sidebar-section-title {
+    font-size: 10.5px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    color: var(--forest-muted);
+    padding: 0 8px 6px;
+  }
+
+  .nav-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .nav-item {
+    width: 100%;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--forest-text);
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    text-align: left;
+    font-size: 13.5px;
+    transition: background 140ms ease, border-color 140ms ease;
+    position: relative;
+  }
+
+  .nav-item:hover {
+    background: rgba(255, 255, 255, 0.055);
+  }
+
+  .nav-item.active {
+    background: rgba(232, 170, 72, 0.13);
+    border-color: rgba(232, 170, 72, 0.28);
+    color: #fffaf0;
+    font-weight: 500;
+  }
+
+  .nav-item.active::before {
+    content: "";
+    position: absolute;
+    left: -1px;
+    top: 7px;
+    bottom: 7px;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: var(--amber-400);
+  }
+
+  .nav-item-label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .nav-count {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--forest-muted);
+    flex-shrink: 0;
+  }
+
+  .nav-item.active .nav-count {
+    background: rgba(232, 170, 72, 0.24);
+    color: var(--amber-200);
+  }
+
+  .status-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+  .status-dot.ready { background: #52c08f; }
+  .status-dot.partial { background: var(--amber-400); }
+  .status-dot.blocked { background: #e06b5c; }
+  .status-dot.all { background: #b8cbc0; }
+
+  .sidebar-metrics {
+    margin: 0 4px;
+    padding: 12px;
+    border-radius: var(--radius-md);
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--forest-border);
+  }
+
+  .sidebar-metrics-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    font-size: 12px;
+    color: var(--forest-muted);
+    margin-bottom: 8px;
+  }
+
+  .sidebar-metrics-val {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    color: var(--amber-400);
+    font-weight: 600;
+  }
+
+  .meter-track {
+    height: 6px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.11);
+    overflow: hidden;
+  }
+
+  .meter-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--amber-500), var(--amber-400));
+    transition: width 240ms ease;
+  }
+
+  .sidebar-metrics-sub {
+    margin-top: 8px;
+    font-size: 11.5px;
+    color: var(--forest-muted);
+    line-height: 1.4;
+  }
+
+  .sidebar-footer {
+    padding: 12px 14px;
+    border-top: 1px solid var(--forest-border);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .btn-sidebar-ghost {
+    width: 100%;
+    padding: 7px 10px;
+    border-radius: var(--radius-sm);
+    border: 1px solid rgba(242, 236, 222, 0.16);
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--forest-text);
+    font-size: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    transition: background 140ms ease, border-color 140ms ease;
+  }
+
+  .btn-sidebar-ghost:hover {
+    background: rgba(232, 170, 72, 0.14);
+    border-color: rgba(232, 170, 72, 0.4);
+  }
+
+  .sidebar-close-btn {
+    display: none;
+    border: 1px solid var(--forest-border);
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--forest-text);
+    width: 32px;
+    height: 32px;
+    border-radius: var(--radius-sm);
+    align-items: center;
+    justify-content: center;
+  }
+
+  .sidebar-backdrop {
+    display: none;
+    position: fixed;
+    inset: 0;
+    background: rgba(12, 26, 20, 0.56);
+    backdrop-filter: blur(2px);
+    z-index: 25;
+  }
+
+  /* Workspace Main Area */
+  .workspace-main {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    background: var(--paper-bg);
+  }
+
+  /* Topbar */
+  .topbar {
+    min-height: var(--topbar-h);
+    background: var(--paper-card);
+    border-bottom: 1px solid var(--line);
+    padding: 8px 18px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-shrink: 0;
+  }
+
+  .topbar-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .menu-toggle {
+    display: none;
+    width: 36px;
+    height: 36px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--line-strong);
+    background: var(--paper-bg);
+    color: var(--ink-900);
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .variant-heading {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+
+  .variant-pill {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--forest-900);
+    color: var(--amber-400);
+    border: 1px solid rgba(232, 170, 72, 0.35);
+    flex-shrink: 0;
+  }
+
+  .variant-title-text {
+    font-family: var(--font-serif);
+    font-size: 17px;
+    font-weight: 600;
+    color: var(--ink-900);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .topbar-right {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+  }
+
+  .search-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+
+  .search-input {
+    width: 210px;
+    padding: 6px 10px 6px 30px;
+    border-radius: 999px;
+    border: 1px solid var(--line-strong);
+    background: var(--paper-inset);
+    font-size: 13px;
+    color: var(--ink-900);
+    transition: border-color 140ms ease, background 140ms ease, width 160ms ease;
+  }
+
+  .search-input:focus {
+    background: var(--paper-card);
+    border-color: var(--amber-500);
+    outline: none;
+    box-shadow: 0 0 0 3px rgba(217, 141, 36, 0.16);
+  }
+
+  .search-icon {
+    position: absolute;
+    left: 10px;
+    color: var(--ink-500);
+    pointer-events: none;
+    display: flex;
+  }
+
+  .scroll-telemetry {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--ink-500);
+    padding: 4px 8px;
+    border-radius: var(--radius-sm);
+    background: var(--paper-inset);
+    border: 1px solid var(--line);
+    white-space: nowrap;
+  }
+
+  .scroll-telemetry.restored {
+    color: var(--amber-700);
+    background: var(--amber-100);
+    border-color: var(--amber-200);
+  }
+
+  /* Throwaway Strip */
+  .proto-strip {
+    background: var(--amber-50);
+    border-bottom: 1px solid var(--amber-200);
+    padding: 6px 18px;
+    font-size: 12px;
+    color: var(--amber-700);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-shrink: 0;
+  }
+
+  .proto-strip-text {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+
+  .proto-tag {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: var(--amber-200);
+    color: var(--ink-900);
+  }
+
+  /* Stage */
+  .stage {
+    flex: 1;
+    min-height: 0;
+    position: relative;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* Queue List & Cards */
+  .queue-scroller {
+    height: 100%;
+    overflow-y: auto;
+    padding: 18px 20px 104px;
+    scroll-behavior: auto;
+  }
+
+  .queue-inner {
+    max-width: 880px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .variant-b-grid .queue-inner {
+    max-width: none;
+  }
+
+  .queue-header-bar {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 12px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--line);
+    margin-bottom: 4px;
+  }
+
+  .queue-title {
+    font-family: var(--font-serif);
+    font-size: 22px;
+    font-weight: 600;
+    margin: 0;
+    line-height: 1.2;
+  }
+
+  .queue-subtitle {
+    font-size: 12.5px;
+    color: var(--ink-500);
+    margin-top: 2px;
+  }
+
+  .queue-card {
+    background: var(--paper-card);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-sm);
+    transition: border-color 150ms ease, box-shadow 150ms ease, background 150ms ease;
+    overflow: hidden;
+  }
+
+  .queue-card:hover {
+    border-color: var(--line-strong);
+    box-shadow: var(--shadow-md);
+  }
+
+  .queue-card.active {
+    border-color: var(--amber-500);
+    box-shadow: 0 0 0 1px var(--amber-500), var(--shadow-md);
+  }
+
+  .queue-card.just-returned {
+    animation: returnFlash 2.2s ease;
+  }
+
+  @keyframes returnFlash {
+    0% { box-shadow: 0 0 0 3px var(--amber-400), var(--shadow-md); background: var(--amber-50); }
+    65% { box-shadow: 0 0 0 3px rgba(232, 170, 72, 0.45), var(--shadow-md); background: var(--amber-50); }
+    100% { box-shadow: var(--shadow-sm); background: var(--paper-card); }
+  }
+
+  .queue-card-btn {
+    width: 100%;
+    text-align: left;
+    border: none;
+    background: transparent;
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .card-meta-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .card-source-line {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    color: var(--ink-500);
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+
+  .card-index {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--ink-500);
+  }
+
+  .card-pub {
+    font-weight: 600;
+    color: var(--ink-700);
+  }
+
+  .card-title {
+    font-family: var(--font-serif);
+    font-size: 17.5px;
+    font-weight: 600;
+    line-height: 1.3;
+    color: var(--ink-900);
+    margin: 0;
+  }
+
+  .card-excerpt {
+    font-size: 13.5px;
+    color: var(--ink-700);
+    line-height: 1.48;
+    margin: 0;
+  }
+
+  .card-footer-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding-top: 4px;
+  }
+
+  .card-tags {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    white-space: nowrap;
+  }
+
+  .chip.ready {
+    background: var(--ready-bg);
+    color: var(--ready-ink);
+    border-color: var(--ready-line);
+  }
+
+  .chip.partial {
+    background: var(--partial-bg);
+    color: var(--partial-ink);
+    border-color: var(--partial-line);
+  }
+
+  .chip.blocked {
+    background: var(--blocked-bg);
+    color: var(--blocked-ink);
+    border-color: var(--blocked-line);
+  }
+
+  .chip.neutral {
+    background: var(--paper-subtle);
+    color: var(--ink-700);
+    border-color: var(--line);
+    font-weight: 500;
+  }
+
+  .chip.amber {
+    background: var(--amber-100);
+    color: var(--amber-700);
+    border-color: var(--amber-200);
+  }
+
+  .mini-cov {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--ink-500);
+  }
+
+  .mini-bar {
+    width: 48px;
+    height: 5px;
+    border-radius: 999px;
+    background: var(--line);
+    overflow: hidden;
+  }
+
+  .mini-bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--ready-ink);
+  }
+
+  .mini-bar-fill.partial { background: var(--amber-500); }
+  .mini-bar-fill.blocked { background: var(--blocked-ink); }
+
+  .card-cta-hint {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--amber-700);
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  /* Variant B Persistent Split */
+  .variant-b-grid {
+    display: grid;
+    grid-template-columns: minmax(320px, 39%) minmax(0, 1fr);
+    height: 100%;
+    min-height: 0;
+  }
+
+  .variant-b-queue-pane {
+    border-right: 1px solid var(--line);
+    background: var(--paper-bg);
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .variant-b-reader-pane {
+    background: var(--paper-card);
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* Reader Surface (shared across A, B, and adapted for C inline) */
+  .reader-shell {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    background: var(--paper-card);
+  }
+
+  .reader-toolbar {
+    padding: 10px 20px;
+    border-bottom: 1px solid var(--line);
+    background: var(--paper-inset);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    flex-shrink: 0;
+  }
+
+  .reader-toolbar-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .btn {
+    border: 1px solid var(--line-strong);
+    background: var(--paper-card);
+    color: var(--ink-900);
+    padding: 6px 12px;
+    border-radius: var(--radius-sm);
+    font-size: 12.5px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+  }
+
+  .btn:hover {
+    background: var(--paper-subtle);
+    border-color: var(--ink-500);
+  }
+
+  .btn.primary {
+    background: var(--forest-900);
+    color: #fffdf8;
+    border-color: var(--forest-900);
+  }
+
+  .btn.primary:hover {
+    background: var(--forest-800);
+  }
+
+  .btn.amber {
+    background: var(--amber-500);
+    color: #161108;
+    border-color: var(--amber-600);
+  }
+
+  .btn.amber:hover {
+    background: var(--amber-400);
+  }
+
+  .btn.soft-amber {
+    background: var(--amber-100);
+    color: var(--amber-700);
+    border-color: var(--amber-200);
+  }
+
+  .btn.soft-amber:hover {
+    background: var(--amber-200);
+  }
+
+  .btn.sm {
+    padding: 4px 9px;
+    font-size: 12px;
+  }
+
+  .reader-body-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 22px 24px 110px;
+    min-height: 0;
+  }
+
+  .reader-article-wrap {
+    max-width: 1080px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+
+  .article-hero {
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 16px;
+  }
+
+  .article-kicker {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 12px;
+    color: var(--ink-500);
+    margin-bottom: 8px;
+  }
+
+  .article-title {
+    font-family: var(--font-serif);
+    font-size: clamp(22px, 2.4vw, 31px);
+    font-weight: 600;
+    line-height: 1.22;
+    margin: 0 0 10px;
+    color: var(--ink-900);
+  }
+
+  .article-byline {
+    font-size: 13px;
+    color: var(--ink-500);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    align-items: center;
+  }
+
+  .mono-code {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--ink-500);
+    background: var(--paper-subtle);
+    padding: 2px 6px;
+    border-radius: 4px;
+  }
+
+  /* Coverage Inspector */
+  .coverage-card {
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    background: var(--paper-inset);
+    overflow: hidden;
+  }
+
+  .coverage-summary-btn {
+    width: 100%;
+    border: none;
+    background: transparent;
+    padding: 12px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    text-align: left;
+    flex-wrap: wrap;
+  }
+
+  .coverage-summary-btn:hover {
+    background: rgba(217, 141, 36, 0.06);
+  }
+
+  .coverage-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .coverage-pct {
+    font-family: var(--font-mono);
+    font-size: 16px;
+    font-weight: 700;
+    color: var(--ink-900);
+  }
+
+  .coverage-bar-lg {
+    width: 120px;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--line);
+    overflow: hidden;
+  }
+
+  .coverage-details {
+    border-top: 1px solid var(--line);
+    padding: 14px;
+    background: var(--paper-card);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .coverage-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px;
+  }
+
+  .cov-stat {
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--paper-inset);
+    border: 1px solid var(--line);
+  }
+
+  .cov-stat-label {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--ink-500);
+  }
+
+  .cov-stat-val {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ink-900);
+    margin-top: 2px;
+  }
+
+  .cov-sections-list {
+    display: grid;
+    gap: 6px;
+  }
+
+  .cov-section-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 7px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--paper-inset);
+    font-size: 12.5px;
+    flex-wrap: wrap;
+  }
+
+  .cov-section-name {
+    font-weight: 600;
+    color: var(--ink-900);
+  }
+
+  .cov-section-note {
+    color: var(--ink-500);
+    font-size: 12px;
+  }
+
+  /* Two-Column Editorial Spread (Synthesis + Retained Text) */
+  .reading-spread {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+    gap: 20px;
+    align-items: start;
+  }
+
+  .reading-spread.stacked {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .panel-box {
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    background: var(--paper-card);
+    overflow: hidden;
+  }
+
+  .panel-head {
+    padding: 10px 14px;
+    background: var(--paper-inset);
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .panel-head-title {
+    font-size: 11.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--ink-700);
+  }
+
+  .panel-content {
+    padding: 16px;
+  }
+
+  .summary-prose {
+    font-family: var(--font-serif);
+    font-size: 16px;
+    line-height: 1.62;
+    color: var(--ink-900);
+    margin: 0 0 16px;
+  }
+
+  .claims-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .claim-item {
+    padding: 11px 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--line);
+    background: var(--paper-inset);
+    transition: border-color 150ms ease, background 150ms ease;
+  }
+
+  .claim-item.active-claim {
+    border-color: var(--amber-500);
+    background: var(--amber-50);
+  }
+
+  .claim-text {
+    font-size: 13.5px;
+    line-height: 1.5;
+    color: var(--ink-900);
+    margin: 0 0 8px;
+  }
+
+  .claim-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .cite-btn {
+    border: 1px solid var(--amber-400);
+    background: var(--amber-100);
+    color: var(--amber-700);
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-weight: 700;
+    padding: 3px 9px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    transition: background 140ms ease, transform 100ms ease;
+  }
+
+  .cite-btn:hover {
+    background: var(--amber-200);
+  }
+
+  .cite-btn.active {
+    background: var(--amber-500);
+    color: #161108;
+    border-color: var(--amber-600);
+  }
+
+  .retained-scroll-box {
+    max-height: 540px;
+    overflow-y: auto;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    position: relative;
+  }
+
+  .inline-preview-body .retained-scroll-box {
+    max-height: 320px;
+  }
+
+  .passage {
+    padding: 12px 14px;
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    border-left: 3px solid var(--line-strong);
+    background: var(--paper-inset);
+    transition: background 220ms ease, border-color 220ms ease, box-shadow 220ms ease;
+  }
+
+  .passage.highlighted {
+    background: var(--amber-100);
+    border-color: var(--amber-200);
+    border-left: 4px solid var(--amber-600);
+    box-shadow: 0 4px 16px rgba(217, 141, 36, 0.16);
+    animation: citePulse 1.2s ease;
+  }
+
+  @keyframes citePulse {
+    0% { background: var(--amber-200); }
+    100% { background: var(--amber-100); }
+  }
+
+  .passage-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
+    flex-wrap: wrap;
+  }
+
+  .passage-label {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--ink-500);
+  }
+
+  .passage-body {
+    font-family: var(--font-serif);
+    font-size: 15.5px;
+    line-height: 1.66;
+    color: var(--ink-900);
+    margin: 0;
+  }
+
+  .cite-return-bar {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  /* Blocked Recovery Workspace */
+  .blocked-box {
+    border: 1px solid var(--blocked-line);
+    border-radius: var(--radius-md);
+    background: linear-gradient(180deg, #fff9f7 0%, var(--paper-card) 100%);
+    padding: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .blocked-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  .blocked-title {
+    font-family: var(--font-serif);
+    font-size: 19px;
+    font-weight: 600;
+    margin: 0 0 4px;
+    color: var(--blocked-ink);
+  }
+
+  .blocked-desc {
+    margin: 0;
+    font-size: 13.5px;
+    color: var(--ink-700);
+  }
+
+  .recovery-options {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+    gap: 12px;
+  }
+
+  .recovery-card {
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    background: var(--paper-card);
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .recovery-card-title {
+    font-size: 13.5px;
+    font-weight: 700;
+    color: var(--ink-900);
+    margin: 0;
+  }
+
+  .recovery-card-copy {
+    font-size: 12.5px;
+    color: var(--ink-500);
+    margin: 0;
+    line-height: 1.45;
+  }
+
+  .recovery-textarea {
+    width: 100%;
+    min-height: 108px;
+    resize: vertical;
+    padding: 10px 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--line-strong);
+    background: var(--paper-inset);
+    font-family: var(--font-serif);
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--ink-900);
+  }
+
+  .recovery-textarea:focus {
+    background: var(--paper-card);
+    border-color: var(--amber-500);
+    outline: none;
+    box-shadow: 0 0 0 3px rgba(217, 141, 36, 0.16);
+  }
+
+  .recovery-actions-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .recovery-status-note {
+    font-size: 12px;
+    color: var(--amber-700);
+    font-family: var(--font-mono);
+  }
+
+  /* Variant C Inline Preview Drawer */
+  .inline-preview {
+    border-top: 1px solid var(--amber-200);
+    background: var(--paper-inset);
+    animation: expandIn 180ms ease;
+  }
+
+  @keyframes expandIn {
+    from { opacity: 0.4; transform: translateY(-4px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  .inline-preview-bar {
+    padding: 9px 16px;
+    background: var(--amber-50);
+    border-bottom: 1px solid var(--amber-200);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .inline-preview-body {
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  /* Mobile Reader Tabs (for narrow viewports inside reader) */
+  .reader-mode-tabs {
+    display: none;
+    gap: 6px;
+    padding: 4px;
+    border-radius: var(--radius-sm);
+    background: var(--paper-subtle);
+    border: 1px solid var(--line);
+  }
+
+  .tab-pill {
+    flex: 1;
+    border: none;
+    background: transparent;
+    padding: 6px 10px;
+    border-radius: 5px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--ink-700);
+  }
+
+  .tab-pill.active {
+    background: var(--paper-card);
+    color: var(--ink-900);
+    box-shadow: var(--shadow-sm);
+  }
+
+  /* Floating Variant Switcher */
+  .variant-switcher {
+    position: fixed;
+    right: 20px;
+    bottom: 18px;
+    z-index: 40;
+    background: var(--forest-900);
+    color: var(--forest-text);
+    border: 1px solid rgba(232, 170, 72, 0.4);
+    border-radius: 999px;
+    padding: 6px 8px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    box-shadow: var(--shadow-float);
+  }
+
+  .switcher-nav-btn {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    border: 1px solid rgba(242, 236, 222, 0.16);
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--forest-text);
+    display: grid;
+    place-items: center;
+    transition: background 140ms ease, border-color 140ms ease;
+  }
+
+  .switcher-nav-btn:hover {
+    background: rgba(232, 170, 72, 0.22);
+    border-color: var(--amber-400);
+  }
+
+  .switcher-pills {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    background: rgba(0, 0, 0, 0.24);
+    padding: 3px;
+    border-radius: 999px;
+  }
+
+  .switcher-pill {
+    border: none;
+    background: transparent;
+    color: var(--forest-muted);
+    padding: 5px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    transition: background 140ms ease, color 140ms ease;
+    white-space: nowrap;
+  }
+
+  .switcher-pill:hover {
+    color: var(--forest-text);
+  }
+
+  .switcher-pill.active {
+    background: var(--amber-500);
+    color: #141008;
+  }
+
+  .switcher-hint {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--forest-muted);
+    padding: 0 6px 0 2px;
+    white-space: nowrap;
+  }
+
+  /* Toast */
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: 76px;
+    transform: translateX(-50%) translateY(10px);
+    background: var(--forest-900);
+    color: var(--forest-text);
+    border: 1px solid rgba(232, 170, 72, 0.42);
+    padding: 8px 14px;
+    border-radius: 999px;
+    font-size: 12.5px;
+    box-shadow: var(--shadow-float);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 180ms ease, transform 180ms ease;
+    z-index: 45;
+    max-width: calc(100vw - 32px);
+    text-align: center;
+  }
+
+  .toast.show {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+
+  .empty-state {
+    padding: 42px 24px;
+    text-align: center;
+    color: var(--ink-500);
+    border: 1px dashed var(--line-strong);
+    border-radius: var(--radius-md);
+    background: var(--paper-card);
+  }
+
+  .empty-state h3 {
+    font-family: var(--font-serif);
+    color: var(--ink-900);
+    margin: 0 0 6px;
+  }
+
+  /* Responsive: Tablet & Narrow Desktop */
+  @media (max-width: 1180px) {
+    .reading-spread {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  /* Responsive: Mobile / Compact */
+  @media (max-width: 920px) {
+    .app-shell {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .sidebar {
+      position: fixed;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      width: min(290px, 84vw);
+      transform: translateX(-100%);
+      transition: transform 210ms ease;
+      box-shadow: var(--shadow-float);
+    }
+
+    .sidebar.open {
+      transform: translateX(0);
+    }
+
+    .sidebar-close-btn {
+      display: inline-flex;
+    }
+
+    .sidebar-backdrop.open {
+      display: block;
+    }
+
+    .menu-toggle {
+      display: inline-flex;
+    }
+
+    .topbar {
+      padding: 8px 12px;
+      gap: 8px;
+    }
+
+    .search-input {
+      width: 145px;
+    }
+
+    .scroll-telemetry {
+      display: none;
+    }
+
+    .proto-strip {
+      padding: 6px 12px;
+      font-size: 11.5px;
+    }
+
+    .queue-scroller {
+      padding: 14px 12px 110px;
+    }
+
+    .reader-toolbar {
+      padding: 10px 12px;
+    }
+
+    .reader-body-scroll {
+      padding: 16px 14px 112px;
+    }
+
+    /* Variant B mobile switches cleanly between queue and reader while preserving scroll */
+    .variant-b-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .variant-b-grid[data-mobile-view="queue"] .variant-b-reader-pane {
+      display: none;
+    }
+
+    .variant-b-grid[data-mobile-view="reader"] .variant-b-queue-pane {
+      display: none;
+    }
+
+    .variant-b-queue-pane {
+      border-right: none;
+    }
+
+    .reader-mode-tabs {
+      display: flex;
+    }
+
+    .spread-col.mobile-hidden {
+      display: none;
+    }
+
+    .variant-switcher {
+      left: 50%;
+      right: auto;
+      transform: translateX(-50%);
+      bottom: 12px;
+      max-width: calc(100vw - 20px);
+    }
+
+    .switcher-hint {
+      display: none;
+    }
+
+    .switcher-pill-name {
+      display: none;
+    }
+  }
+
+  @media (max-width: 520px) {
+    .variant-title-text {
+      font-size: 15px;
+      max-width: 130px;
+    }
+    .search-input {
+      width: 115px;
+    }
+  }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+(function () {
+  'use strict';
+
+  /* =========================================================================
+     1. Representative Synthetic Dataset (Memory-Only, Shared Across A / B / C)
+     ========================================================================= */
+  const VARIANTS = [
+    { id: 'A', name: 'Full-Page Reader', short: 'Full-Page', desc: 'Queue transitions into a dedicated reading page and restores exact queue scroll on return.' },
+    { id: 'B', name: 'Persistent Split View', short: 'Split View', desc: 'Queue stays anchored beside the reader on desktop; adapts with scroll-preserving return on mobile.' },
+    { id: 'C', name: 'Expandable Inline Preview', short: 'Inline Preview', desc: 'Sources unfold directly inside the queue with inline coverage, citations, and recovery.' }
+  ];
+
+  function createInitialSources() {
+    return [
+      {
+        id: 'src-01',
+        index: 1,
+        title: 'Thermal Storage in Municipal District Heating: Five-Year Pilot Audit',
+        publication: 'Meridian Civic Review',
+        author: 'Nadia Lindholm & T. Okonkwo',
+        published: '2026-11-18',
+        collection: 'Grid & Energy',
+        urlLabel: 'meridian.example/district-thermal-pilot',
+        status: 'ready',
+        readTime: '7 min',
+        summary: 'A five-winter audit of four mid-sized northern municipalities shows sand-bed and pressurized-water thermal batteries trimmed peak gas peaker dispatch by 38% while keeping heat-loss rates below 2.1% per week.',
+        coverage: {
+          percent: 96,
+          label: 'Full Retention',
+          capturedWords: 2410,
+          estimatedWords: 2510,
+          captureMethod: 'Direct HTML · Clean Readability',
+          capturedAt: 'Today, 09:14',
+          hash: 'holo-4a9c·81e2',
+          sections: [
+            { name: 'Executive prose & methodology', status: 'retained', note: 'All 14 sections retained verbatim' },
+            { name: 'Municipal cost tables', status: 'retained', note: 'Converted to structured rows' },
+            { name: 'Endnotes & bibliography', status: 'retained', note: '22 references indexed' },
+            { name: 'Interactive map widget', status: 'omitted', note: 'Canvas layer replaced with caption' }
+          ]
+        },
+        claims: [
+          { id: 'c1', citationNum: 1, passageId: 'p2', text: 'Peak winter natural-gas boiler dispatch declined 38% across the four pilot districts once off-peak wind charging was automated.' },
+          { id: 'c2', citationNum: 2, passageId: 'p3', text: 'Standing thermal losses averaged 1.8% per week in subterranean insulated tanks, outperforming the 3.0% design envelope.' },
+          { id: 'c3', citationNum: 3, passageId: 'p4', text: 'Municipal payback periods shortened to 6.4 years when negative-priced overnight wind curtailment was factored in.' }
+        ],
+        passages: [
+          { id: 'p1', label: 'Section 1 · Pilot Scope', text: 'Between November 2021 and April 2026, four municipal utilities serving 118,000 apartments retrofitted existing district heating loops with modular thermal storage silos. Each facility paired resistive electric heaters with existing heat-exchange manifolds.' },
+          { id: 'p2', label: 'Section 2 · Peak Shaving Results', text: 'Dispatch telemetry recorded over 910 heating days demonstrates a 38% reduction in peak winter natural-gas boiler starts. Automated tariff controllers drew surplus coastal wind power between 01:00 and 05:00, storing heat at 460°C before morning demand ramps.' },
+          { id: 'p3', label: 'Section 3 · Insulation & Heat Loss', text: 'Contrary to early skepticism about cold-soil conductivity, standing thermal losses averaged just 1.8% per week across the buried basalt-wool vessels—comfortably inside the 3.0% engineering envelope specified at procurement.' },
+          { id: 'p4', label: 'Section 4 · Capital Payback', text: 'When auditors included revenue from grid-balancing curtailment absorption during negative-price overnight intervals, simple payback fell from 9.2 years to 6.4 years, making thermal storage competitive with new substation feeders.' }
+        ]
+      },
+      {
+        id: 'src-02',
+        index: 2,
+        title: 'Why Regional Rail Signaling Upgrades Stall Between Procurement and Cutover',
+        publication: 'Cascadia Transit Quarterly',
+        author: 'Henrik Solberg',
+        published: '2026-11-11',
+        collection: 'Civic Infrastructure',
+        urlLabel: 'cascadia.example/rail-signaling-cutover',
+        status: 'partial',
+        readTime: '9 min',
+        summary: 'Field interviews across six corridor modernizations identify wayside interlocking validation—not onboard train hardware—as the primary schedule bottleneck, adding 14 to 22 months of weekend possession windows.',
+        coverage: {
+          percent: 72,
+          label: 'Partial Coverage',
+          capturedWords: 1940,
+          estimatedWords: 2690,
+          captureMethod: 'PDF Text Layer · Appendix Truncated',
+          capturedAt: 'Today, 08:47',
+          hash: 'holo-7c12·55b0',
+          sections: [
+            { name: 'Main narrative & case studies', status: 'retained', note: 'All 6 corridor profiles retained' },
+            { name: 'Interlocking timeline chart', status: 'partial', note: 'Labels captured; Gantt bars omitted' },
+            { name: 'Appendix B procurement clauses', status: 'omitted', note: 'Scanned image pages lacked OCR layer' }
+          ]
+        },
+        claims: [
+          { id: 'c1', citationNum: 1, passageId: 'p2', text: 'Wayside relay-to-digital interlocking verification accounts for nearly 60% of post-installation delay across surveyed corridors.' },
+          { id: 'c2', citationNum: 2, passageId: 'p3', text: 'Corridors that ran shadow-mode simulation trains for 90 days cut live cutover incidents by two-thirds.' }
+        ],
+        passages: [
+          { id: 'p1', label: 'Section 1 · Corridor Sample', text: 'The review examined six regional passenger lines upgrading from fixed-block track circuits to moving-block communications-based signaling between 2019 and 2026.' },
+          { id: 'p2', label: 'Section 2 · Interlocking Bottlenecks', text: 'Project schedules rarely slipped during cab-radio installation. Instead, 58% of total delay accrued during wayside interlocking regression testing, where legacy grade-crossing controllers required bespoke safety proofs before weekend cutovers.' },
+          { id: 'p3', label: 'Section 3 · Shadow-Mode Verification', text: 'Operators that deployed non-revenue shadow-mode telemetry overlays for 90 consecutive days discovered 84% of balise-mapping anomalies prior to live switchover, reducing first-month timetable disruptions by two-thirds.' }
+        ]
+      },
+      {
+        id: 'src-03',
+        index: 3,
+        title: 'Sodium-Ion Substation Buffers Under Sub-Zero Cycling Regimes',
+        publication: 'Northsea Engineering Notes',
+        author: 'Dr. Mei-Ling Chen',
+        published: '2026-12-03',
+        collection: 'Grid & Energy',
+        urlLabel: 'northsea.example/sodium-ion-cold-cycle',
+        status: 'blocked',
+        readTime: '6 min',
+        blockInfo: {
+          code: 'HTTP 403',
+          reason: 'Automated Fetch Blocked (Publisher Bot Challenge)',
+          detail: 'Origin returned an anti-automation interstitial instead of article markup. Zero body paragraphs were retained.',
+          attemptedAt: 'Today, 09:02'
+        },
+        summary: 'Blocked during automated ingestion. Recover via archive mirror or paste a reader snapshot to unlock coverage checks and citations.',
+        coverage: {
+          percent: 0,
+          label: 'Blocked (0%)',
+          capturedWords: 0,
+          estimatedWords: 1820,
+          captureMethod: 'HTTP 403 · Bot Challenge Wall',
+          capturedAt: 'Failed · 09:02',
+          hash: 'holo-0000·blk3',
+          sections: [
+            { name: 'Article prose', status: 'blocked', note: 'Replaced by challenge HTML' },
+            { name: 'Cold-chamber discharge tables', status: 'blocked', note: 'Not fetched' },
+            { name: 'Citations & notes', status: 'blocked', note: 'Not fetched' }
+          ]
+        },
+        claims: [],
+        passages: [],
+        recoveryTemplate: {
+          summary: 'Sub-zero chamber tests at -25°C confirm layered-oxide sodium-ion packs retain 86% nominal discharge capacity without active cabin pre-heating, reducing auxiliary parasitic draw at rural substations.',
+          samplePaste: 'Cold-chamber benchmarking of 400 kWh sodium-ion substation racks at -25°C demonstrated 86% usable discharge capacity with zero active enclosure heating.\n\nCompared against lithium-iron-phosphate reference racks in the same arctic bay, parasitic thermal-management energy dropped by 71% over a 60-day winter hold.\n\nOperators noted slightly lower volumetric density, requiring 18% additional cabinet footprint inside existing concrete relay houses, a trade-off easily absorbed at rural distribution nodes.',
+          coverage: {
+            percent: 93,
+            label: 'Full Retention (Recovered)',
+            capturedWords: 1710,
+            estimatedWords: 1820,
+            captureMethod: 'Archive Mirror · Verified Snapshot',
+            capturedAt: 'Just now (memory)',
+            hash: 'holo-3e8a·rec1',
+            sections: [
+              { name: 'Article prose', status: 'retained', note: 'Recovered cleanly from mirror' },
+              { name: 'Cold-chamber discharge tables', status: 'retained', note: 'Numeric values verified' },
+              { name: 'Citations & notes', status: 'partial', note: '11 of 13 links resolved' }
+            ]
+          },
+          claims: [
+            { id: 'c1', citationNum: 1, passageId: 'p1', text: 'At -25°C without enclosure heaters, sodium-ion racks retained 86% of nominal discharge capacity.' },
+            { id: 'c2', citationNum: 2, passageId: 'p2', text: 'Parasitic thermal-management load fell 71% relative to co-located LFP reference racks.' }
+          ],
+          passages: [
+            { id: 'p1', label: 'Section 1 · Arctic Chamber Results', text: 'Cold-chamber benchmarking of 400 kWh sodium-ion substation racks at -25°C demonstrated 86% usable discharge capacity with zero active enclosure heating, enabling instant black-start frequency support.' },
+            { id: 'p2', label: 'Section 2 · Parasitic Load Comparison', text: 'Compared against lithium-iron-phosphate reference racks in the same arctic bay, parasitic thermal-management energy dropped by 71% over a 60-day winter hold.' },
+            { id: 'p3', label: 'Section 3 · Footprint Trade-offs', text: 'Operators noted lower volumetric energy density, requiring 18% additional cabinet footprint inside existing concrete relay houses—an acceptable trade-off at rural distribution nodes.' }
+          ]
+        }
+      },
+      {
+        id: 'src-04',
+        index: 4,
+        title: 'Archival Microfilm vs. High-Bitrate Multispectral Capture for Fragile Ledgers',
+        publication: 'Alder Field Journal',
+        author: 'Beatrice Vane',
+        published: '2026-10-29',
+        collection: 'Archival Craft',
+        urlLabel: 'alder.example/multispectral-ledgers',
+        status: 'ready',
+        readTime: '8 min',
+        summary: 'A preservation lab comparison of 19th-century iron-gall municipal ledgers finds narrow-band ultraviolet and near-infrared capture recovers 94% of faded margin annotations while minimizing cradle handling time.',
+        coverage: {
+          percent: 100,
+          label: 'Full Retention',
+          capturedWords: 2180,
+          estimatedWords: 2180,
+          captureMethod: 'Direct HTML · Archival Text Mode',
+          capturedAt: 'Yesterday, 18:30',
+          hash: 'holo-9d21·a04c',
+          sections: [
+            { name: 'Full editorial text', status: 'retained', note: '100% character match' },
+            { name: 'Spectral band comparison table', status: 'retained', note: 'All wavelengths preserved' },
+            { name: 'Curator footnotes', status: 'retained', note: '17 notes linked' }
+          ]
+        },
+        claims: [
+          { id: 'c1', citationNum: 1, passageId: 'p2', text: 'Near-infrared pass imaging recovered 94% of iron-gall marginalia previously illegible on 1970s silver-halide microfilm.' },
+          { id: 'c2', citationNum: 2, passageId: 'p3', text: 'Using a 110-degree V-cradle cut spine stress events to zero across 420 fragile bound folios.' }
+        ],
+        passages: [
+          { id: 'p1', label: 'Section 1 · Iron-Gall Degradation', text: 'Municipal tax and waterworks ledgers written between 1840 and 1895 suffer severe iron-gall ink migration, turning marginal audit notes into faint brown halos on high-contrast microfilm.' },
+          { id: 'p2', label: 'Section 2 · Multispectral Recovery', text: 'Paired 365nm ultraviolet fluorescence and 850nm near-infrared captures restored legibility to 94% of faded marginalia across the test corpus, outperforming legacy 1970s silver-halide reels by more than 40 percentage points.' },
+          { id: 'p3', label: 'Section 3 · Conservation Handling', text: 'Deploying a pneumatic 110-degree V-cradle eliminated flat-platen spine cracking entirely across 420 bound folios while maintaining an average capture cadence of 185 leaves per hour.' }
+        ]
+      },
+      {
+        id: 'src-05',
+        index: 5,
+        title: 'Street-Level Microclimate Cooling from Permeable Limestone Pavers',
+        publication: 'Civic Ecology Letters',
+        author: 'S. Ramakrishnan',
+        published: '2026-10-14',
+        collection: 'Civic Infrastructure',
+        urlLabel: 'civicecology.example/permeable-pavers',
+        status: 'ready',
+        readTime: '5 min',
+        summary: 'Instrumented courtyard blocks show high-albedo permeable limestone combined with cistern sub-bases lowers peak July surface temperatures by 6.2°C compared with dark asphalt resurfacing.',
+        coverage: {
+          percent: 91,
+          label: 'Full Retention',
+          capturedWords: 1580,
+          estimatedWords: 1730,
+          captureMethod: 'Direct HTML · Clean Readability',
+          capturedAt: 'Yesterday, 14:12',
+          hash: 'holo-5b77·f12a',
+          sections: [
+            { name: 'Study findings & sensor log', status: 'retained', note: 'Complete prose retained' },
+            { name: 'Diurnal curve diagram', status: 'omitted', note: 'SVG chart replaced with summary values' }
+          ]
+        },
+        claims: [
+          { id: 'c1', citationNum: 1, passageId: 'p2', text: 'Evaporative cooling from moisture held in the crushed-stone sub-base lowered midday surface temperatures by 6.2°C.' },
+          { id: 'c2', citationNum: 2, passageId: 'p3', text: 'Vacuum sweeping twice per autumn preserved 89% of original infiltration capacity after four years.' }
+        ],
+        passages: [
+          { id: 'p1', label: 'Section 1 · Courtyard Instrumentation', text: 'Twelve downtown pedestrian alleys were fitted with embedded thermistors and infiltration rings following repaving in spring 2022.' },
+          { id: 'p2', label: 'Section 2 · Thermal Telemetry', text: 'During three consecutive July heatwaves, permeable pale limestone blocks over damp aggregate sub-bases peaked 6.2°C cooler than adjacent dark asphalt lanes, cutting nighttime radiant heat release by 31%.' },
+          { id: 'p3', label: 'Section 3 · Maintenance Cadence', text: 'Concerns over pore clogging proved manageable: biannual regenerative-air sweeping each autumn retained 89% of baseline stormwater infiltration through year four.' }
+        ]
+      },
+      {
+        id: 'src-06',
+        index: 6,
+        title: 'Long-Term Format Risk in Born-Digital Planning Submissions',
+        publication: 'Alder Field Journal',
+        author: 'Maren Lindqvist',
+        published: '2026-10-05',
+        collection: 'Archival Craft',
+        urlLabel: 'alder.example/born-digital-planning',
+        status: 'ready',
+        readTime: '6 min',
+        summary: 'Auditing 18,000 municipal zoning packets from 2004–2024 reveals that proprietary CAD attachments fail verification 11x more often than plain PDF/A-2b and GeoJSON bundles.',
+        coverage: {
+          percent: 98,
+          label: 'Full Retention',
+          capturedWords: 1860,
+          estimatedWords: 1900,
+          captureMethod: 'Direct HTML · Clean Readability',
+          capturedAt: '2 days ago',
+          hash: 'holo-1e4f·88c9',
+          sections: [
+            { name: 'Audit narrative', status: 'retained', note: 'Complete text retained' },
+            { name: 'Failure rate matrix', status: 'retained', note: 'All 9 format families captured' }
+          ]
+        },
+        claims: [
+          { id: 'c1', citationNum: 1, passageId: 'p2', text: 'Proprietary CAD binary exports exhibited an 11x higher rendering-failure rate after 10 years than open GeoJSON and PDF/A-2b packages.' },
+          { id: 'c2', citationNum: 2, passageId: 'p3', text: 'Requiring plain-text checksum manifests at intake caught 97% of truncated uploads before archival commit.' }
+        ],
+        passages: [
+          { id: 'p1', label: 'Section 1 · Corpus Overview', text: 'Archivists sampled 18,000 zoning and environmental impact submissions deposited across three regional planning authorities over twenty years.' },
+          { id: 'p2', label: 'Section 2 · Format Decay Rates', text: 'While 98.4% of PDF/A-2b and GeoJSON files opened cleanly without font or projection loss, proprietary CAD binaries suffered an 11x higher rendering-failure rate after a single decade.' },
+          { id: 'p3', label: 'Section 3 · Intake Guardrails', text: 'Authorities that mandated SHA-256 checksum manifests at portal submission rejected 97% of silent file truncations before records entered cold storage.' }
+        ]
+      },
+      {
+        id: 'src-07',
+        index: 7,
+        title: 'Estuary Surge Barrier Hydraulics: Lessons from the Severn & Elbe Gates',
+        publication: 'Coastal Infrastructure Dispatch',
+        author: 'Pieter van Dijk',
+        published: '2026-11-24',
+        collection: 'Civic Infrastructure',
+        urlLabel: 'coastal.example/estuary-surge-gates',
+        status: 'blocked',
+        readTime: '11 min',
+        blockInfo: {
+          code: 'PAYWALL',
+          reason: 'Metered Subscriber Wall (Only Lede Exposed)',
+          detail: 'Capture stopped after paragraph 1 because the remaining 14 sections require subscriber authentication.',
+          attemptedAt: '2 days ago'
+        },
+        summary: 'Blocked behind a metered paywall. Recover from an authorized mirror or paste your retained reader clip to inspect coverage and citations.',
+        coverage: {
+          percent: 0,
+          label: 'Blocked (0%)',
+          capturedWords: 0,
+          estimatedWords: 3120,
+          captureMethod: 'Metered Paywall · Aborted Capture',
+          capturedAt: 'Failed · 2d ago',
+          hash: 'holo-0000·blk7',
+          sections: [
+            { name: 'Hydraulic model analysis', status: 'blocked', note: 'Gated behind subscriber wall' },
+            { name: 'Sedimentation appendix', status: 'blocked', note: 'Gated behind subscriber wall' }
+          ]
+        },
+        claims: [],
+        passages: [],
+        recoveryTemplate: {
+          summary: 'Comparative sluice telemetry shows staggered partial gate closures cut upstream surge peaks by 1.4 meters while avoiding the tidal-flat silt trapping seen in full-drop barriers.',
+          samplePaste: 'Telemetry from 34 winter storm surges shows staggered partial-drop sluice schedules lowered upstream peak water levels by 1.4 meters without triggering abrupt hydraulic bore waves.\n\nMaintaining a 22% bottom-flow aperture during moderate surges preserved natural brackish sediment flushing, reducing annual dredging volume by 410,000 cubic meters.',
+          coverage: {
+            percent: 89,
+            label: 'Full Retention (Recovered)',
+            capturedWords: 2780,
+            estimatedWords: 3120,
+            captureMethod: 'Archive Mirror · Clean Snapshot',
+            capturedAt: 'Just now (memory)',
+            hash: 'holo-77b2·rec2',
+            sections: [
+              { name: 'Hydraulic model analysis', status: 'retained', note: 'All 4 storm case studies recovered' },
+              { name: 'Sedimentation appendix', status: 'partial', note: 'Summary table retained; raw CSV omitted' }
+            ]
+          },
+          claims: [
+            { id: 'c1', citationNum: 1, passageId: 'p1', text: 'Staggered partial-drop sluice closures reduced upstream storm surge peaks by 1.4 meters without creating reflective bore waves.' },
+            { id: 'c2', citationNum: 2, passageId: 'p2', text: 'Preserving a 22% bottom-flow aperture trimmed annual channel dredging by 410,000 cubic meters.' }
+          ],
+          passages: [
+            { id: 'p1', label: 'Section 1 · Staggered Sluice Telemetry', text: 'Telemetry from 34 winter storm surges shows staggered partial-drop sluice schedules lowered upstream peak water levels by 1.4 meters while avoiding the reflective bore waves triggered by rapid full closure.' },
+            { id: 'p2', label: 'Section 2 · Sediment Flushing', text: 'Maintaining a 22% bottom-flow aperture during moderate surges preserved natural brackish sediment flushing, reducing annual dredging volume by 410,000 cubic meters across the inner basin.' }
+          ]
+        }
+      },
+      {
+        id: 'src-08',
+        index: 8,
+        title: 'Grid-Forming Inverters on Islanded Microgrids: Field Fault-Ride-Through',
+        publication: 'Northsea Engineering Notes',
+        author: 'K. Al-Mansoor',
+        published: '2026-09-28',
+        collection: 'Grid & Energy',
+        urlLabel: 'northsea.example/grid-forming-inverters',
+        status: 'ready',
+        readTime: '10 min',
+        summary: 'Twelve-month fault logs from three Scottish island microgrids verify that virtual synchronous machine firmware kept frequency deviations within ±0.18 Hz during diesel generator trips.',
+        coverage: {
+          percent: 94,
+          label: 'Full Retention',
+          capturedWords: 2640,
+          estimatedWords: 2810,
+          captureMethod: 'Direct HTML · Clean Readability',
+          capturedAt: '3 days ago',
+          hash: 'holo-8f30·d91b',
+          sections: [
+            { name: 'Fault-event narrative', status: 'retained', note: 'All 19 fault events captured' },
+            { name: 'Oscilloscope traces', status: 'partial', note: 'Peak values transcribed; PNGs skipped' },
+            { name: 'Protection relay settings', status: 'retained', note: 'Full parameter table retained' }
+          ]
+        },
+        claims: [
+          { id: 'c1', citationNum: 1, passageId: 'p2', text: 'Virtual synchronous machine firmware held island frequency within ±0.18 Hz across 19 unscheduled diesel trips.' },
+          { id: 'c2', citationNum: 2, passageId: 'p3', text: 'Overcurrent headroom of 1.35x nominal rating proved sufficient to trip legacy electromechanical feeder fuses cleanly.' }
+        ],
+        passages: [
+          { id: 'p1', label: 'Section 1 · Island Testbeds', text: 'Three wind-and-battery island grids serving 6,400 residents replaced grid-following inverter firmware with virtual synchronous machine controls in autumn 2025.' },
+          { id: 'p2', label: 'Section 2 · Frequency Stability', text: 'Across 19 unscheduled trips of backup synchronous diesel units, grid-forming inverters injected synthetic inertia within 6 milliseconds, holding island frequency within ±0.18 Hz without shedding residential feeders.' },
+          { id: 'p3', label: 'Section 3 · Protection Coordination', text: 'Sizing inverter silicon-carbide stages for 1.35x short-time overcurrent headroom allowed existing electromechanical feeder fuses to clear phase faults predictably without wholesale relay replacement.' }
+        ]
+      },
+      {
+        id: 'src-09',
+        index: 9,
+        title: 'Cataloging Oral Histories With Deterministic Timecode Anchors',
+        publication: 'Alder Field Journal',
+        author: 'Clara Osei',
+        published: '2026-09-19',
+        collection: 'Archival Craft',
+        urlLabel: 'alder.example/oral-history-anchors',
+        status: 'partial',
+        readTime: '6 min',
+        summary: 'Regional sound archives adopting immutable millisecond-offset transcript anchors reduced broken scholarly citations from 29% to under 1% across transcript revisions.',
+        coverage: {
+          percent: 68,
+          label: 'Partial Coverage',
+          capturedWords: 1320,
+          estimatedWords: 1940,
+          captureMethod: 'Direct HTML · Embedded Audio Skipped',
+          capturedAt: '4 days ago',
+          hash: 'holo-2a08·66e1',
+          sections: [
+            { name: 'Editorial guide & schema', status: 'retained', note: 'Core text retained' },
+            { name: 'Sample JSON-LD manifest', status: 'retained', note: 'Code blocks intact' },
+            { name: 'Audio clip excerpts', status: 'omitted', note: 'Binary audio streams not retained' },
+            { name: 'Reader comment thread', status: 'omitted', note: 'Excluded by capture policy' }
+          ]
+        },
+        claims: [
+          { id: 'c1', citationNum: 1, passageId: 'p2', text: 'Anchoring citations to canonical audio millisecond spans cut broken references from 29% to 0.6% after transcript cleanups.' },
+          { id: 'c2', citationNum: 2, passageId: 'p3', text: 'Dual-hash verification of both the master WAV and cue-sheet prevents silent drift during format migration.' }
+        ],
+        passages: [
+          { id: 'p1', label: 'Section 1 · Fragile Line-Number Citations', text: 'When archives correct punctuation or speaker attribution in plain-text transcripts, traditional page-and-line references silently drift out of alignment.' },
+          { id: 'p2', label: 'Section 2 · Millisecond Span Anchors', text: 'By anchoring scholarly citations to immutable millisecond spans in the canonical PCM master, participating archives cut broken citation links from 29% to 0.6% across three rounds of transcript edits.' },
+          { id: 'p3', label: 'Section 3 · Dual-Hash Verification', text: 'Pairing a waveform digest with a cue-sheet manifest guarantees that future lossless transcoding preserves exact frame boundaries.' }
+        ]
+      },
+      {
+        id: 'src-10',
+        index: 10,
+        title: 'Cargo Bike Micro-Hubs in Dense Historic Cores: Curbside Throughput Study',
+        publication: 'Meridian Civic Review',
+        author: 'Lukas Brenner',
+        published: '2026-09-08',
+        collection: 'Civic Infrastructure',
+        urlLabel: 'meridian.example/cargo-microhubs',
+        status: 'ready',
+        readTime: '7 min',
+        summary: 'Converting four underused parking bays into consolidated e-cargo transfer hubs removed 62% of morning delivery van dwell time on narrow medieval shopping streets.',
+        coverage: {
+          percent: 95,
+          label: 'Full Retention',
+          capturedWords: 2040,
+          estimatedWords: 2150,
+          captureMethod: 'Direct HTML · Clean Readability',
+          capturedAt: '5 days ago',
+          hash: 'holo-6c51·11a4',
+          sections: [
+            { name: 'Full article & methodology', status: 'retained', note: 'Complete prose retained' },
+            { name: 'Curbside dwell tables', status: 'retained', note: 'All 4 districts captured' }
+          ]
+        },
+        claims: [
+          { id: 'c1', citationNum: 1, passageId: 'p2', text: 'Consolidated micro-hub transfers reduced morning delivery van curbside dwell hours by 62% inside the pedestrian ring.' },
+          { id: 'c2', citationNum: 2, passageId: 'p3', text: 'Parcel carriers achieved 19% more stops per courier hour once double-parking queues disappeared.' }
+        ],
+        passages: [
+          { id: 'p1', label: 'Section 1 · Pilot Corridor', text: 'Four peripheral parking bays bordering a 14-block historic retail zone were leased to a neutral parcel consolidation operator for twelve months.' },
+          { id: 'p2', label: 'Section 2 · Curbside Dwell Reduction', text: 'Automated license-plate cameras logged a 62% decline in morning delivery van dwell hours between 07:00 and 11:00, clearing chronic double-parking pinch points along tram tracks.' },
+          { id: 'p3', label: 'Section 3 · Carrier Productivity', text: 'Electric assist cargo trikes averaged 19% more completed drops per courier hour than vans navigating one-way bollards, offsetting the micro-hub handoff fee.' }
+        ]
+      },
+      {
+        id: 'src-11',
+        index: 11,
+        title: 'Dynamic Line Rating Sensors on 132 kV Coastal Transmission Corridors',
+        publication: 'Northsea Engineering Notes',
+        author: 'Ingrid Halvorsen',
+        published: '2026-08-30',
+        collection: 'Grid & Energy',
+        urlLabel: 'northsea.example/dynamic-line-rating',
+        status: 'blocked',
+        readTime: '8 min',
+        blockInfo: {
+          code: 'JS-SHELL',
+          reason: 'Client-Side JS Shell (Empty Static DOM)',
+          detail: 'Static capture retrieved only an empty root container requiring client-side script execution.',
+          attemptedAt: '5 days ago'
+        },
+        summary: 'Blocked because the origin serves an empty client-side shell. Recover via mirror snapshot or manual paste to read and verify citations.',
+        coverage: {
+          percent: 0,
+          label: 'Blocked (0%)',
+          capturedWords: 0,
+          estimatedWords: 2290,
+          captureMethod: 'Static Fetch · Empty SPA Shell',
+          capturedAt: 'Failed · 5d ago',
+          hash: 'holo-0000·blk11',
+          sections: [
+            { name: 'Conductor telemetry findings', status: 'blocked', note: 'Unrendered client-side bundle' },
+            { name: 'Wind-cooling correlation table', status: 'blocked', note: 'Not fetched' }
+          ]
+        },
+        claims: [],
+        passages: [],
+        recoveryTemplate: {
+          summary: 'Span-mounted sag and wind-cooling sensors unlocked 21% additional winter ampacity on congested 132 kV coastal lines without reconductoring a single tower.',
+          samplePaste: 'Forty-eight span-mounted conductor temperature and sag sensors along two 132 kV coastal feeders revealed that prevailing crosswinds provided 21% extra thermal headroom during peak winter wind output.\n\nIntegrating dynamic line ratings directly into the regional dispatch desk deferred an estimated €19M tower-reconductoring project by at least six years.',
+          coverage: {
+            percent: 92,
+            label: 'Full Retention (Recovered)',
+            capturedWords: 2110,
+            estimatedWords: 2290,
+            captureMethod: 'Archive Mirror · Hydrated Capture',
+            capturedAt: 'Just now (memory)',
+            hash: 'holo-11d9·rec3',
+            sections: [
+              { name: 'Conductor telemetry findings', status: 'retained', note: 'Hydrated snapshot retained' },
+              { name: 'Wind-cooling correlation table', status: 'retained', note: 'All seasonal bins verified' }
+            ]
+          },
+          claims: [
+            { id: 'c1', citationNum: 1, passageId: 'p1', text: 'Real-time convective wind cooling unlocked 21% higher winter ampacity on existing 132 kV spans.' },
+            { id: 'c2', citationNum: 2, passageId: 'p2', text: 'Dynamic ratings deferred a €19M reconductoring upgrade by at least six years.' }
+          ],
+          passages: [
+            { id: 'p1', label: 'Section 1 · Convective Cooling Headroom', text: 'Forty-eight span-mounted conductor temperature and sag sensors along two 132 kV coastal feeders revealed that prevailing crosswinds provided 21% extra thermal headroom during peak winter wind output.' },
+            { id: 'p2', label: 'Section 2 · Capital Deferral', text: 'Integrating dynamic line ratings directly into the regional dispatch desk cut wind curtailment by 34 GWh annually and deferred an estimated €19M tower-reconductoring project by at least six years.' }
+          ]
+        }
+      },
+      {
+        id: 'src-12',
+        index: 12,
+        title: 'Repairable Paper Bindings for High-Circulation Reference Reading Rooms',
+        publication: 'Alder Field Journal',
+        author: 'Tomasz Zielinski',
+        published: '2026-08-19',
+        collection: 'Archival Craft',
+        urlLabel: 'alder.example/repairable-bindings',
+        status: 'ready',
+        readTime: '6 min',
+        summary: 'Library binderies shifting from hot-melt adhesive spines back to sewn linen-tape signatures cut per-volume lifecycle repair costs by 44% over an eight-year circulation tracking window.',
+        coverage: {
+          percent: 97,
+          label: 'Full Retention',
+          capturedWords: 1740,
+          estimatedWords: 1790,
+          captureMethod: 'Direct HTML · Clean Readability',
+          capturedAt: '6 days ago',
+          hash: 'holo-3b19·c44d',
+          sections: [
+            { name: 'Bindery cost study', status: 'retained', note: 'All 6 library sites retained' },
+            { name: 'Sewing stitch diagrams', status: 'partial', note: 'Alt descriptions retained' }
+          ]
+        },
+        claims: [
+          { id: 'c1', citationNum: 1, passageId: 'p2', text: 'Sewn linen-tape bindings lowered eight-year lifecycle maintenance costs by 44% compared to adhesive-bound reference volumes.' },
+          { id: 'c2', citationNum: 2, passageId: 'p3', text: 'Flat-opening sewn spines reduced photocopy-gutter tears by 78% in municipal map atlases.' }
+        ],
+        passages: [
+          { id: 'p1', label: 'Section 1 · Reference Room Wear', text: 'High-circulation technical handbooks and municipal directories undergo frequent flat scanning, causing brittle EVA adhesive spines to split within eighteen months.' },
+          { id: 'p2', label: 'Section 2 · Eight-Year Lifecycle Cost', text: 'Although sewn linen-tape bindings carried a 26% higher upfront bindery fee, total eight-year repair and replacement spending dropped 44% across six participating reference libraries.' },
+          { id: 'p3', label: 'Section 3 · Gutter Preservation', text: 'Because sewn signatures open cleanly to 180 degrees without forcing the joint, photocopy-gutter tears in oversized map atlases fell by 78%.' }
+        ]
+      },
+      {
+        id: 'src-13',
+        index: 13,
+        title: 'Urban Tree Canopy Survival in Structural Soil Trenches: Ten-Year Census',
+        publication: 'Civic Ecology Letters',
+        author: 'Amina Diallo',
+        published: '2026-08-04',
+        collection: 'Civic Infrastructure',
+        urlLabel: 'civicecology.example/structural-soil-trees',
+        status: 'ready',
+        readTime: '8 min',
+        summary: 'A ten-year census of 1,400 street trees shows continuous structural-soil trenches double trunk caliper growth and raise decade survival from 54% to 88% relative to isolated sidewalk pits.',
+        coverage: {
+          percent: 93,
+          label: 'Full Retention',
+          capturedWords: 2260,
+          estimatedWords: 2430,
+          captureMethod: 'Direct HTML · Clean Readability',
+          capturedAt: '1 week ago',
+          hash: 'holo-90f4·e21c',
+          sections: [
+            { name: 'Ten-year census methodology', status: 'retained', note: 'Full prose retained' },
+            { name: 'Species survival table', status: 'retained', note: '12 species rows preserved' },
+            { name: 'Root-radar cross-sections', status: 'omitted', note: 'Bitmap figures skipped' }
+          ]
+        },
+        claims: [
+          { id: 'c1', citationNum: 1, passageId: 'p2', text: 'Trees planted in continuous structural-soil trenches achieved an 88% ten-year survival rate versus 54% in isolated cutout pits.' },
+          { id: 'c2', citationNum: 2, passageId: 'p3', text: 'Sidewalk heave repairs declined 69% because deeper aerated root channels eliminated shallow surface girdling.' }
+        ],
+        passages: [
+          { id: 'p1', label: 'Section 1 · Census Design', text: 'Urban foresters tracked 1,400 street trees across twelve arterial avenues planted between 2015 and 2016 in either standard 1.2-meter sidewalk pits or connected stone-matrix trenches.' },
+          { id: 'p2', label: 'Section 2 · Survival & Caliper Growth', text: 'At the ten-year mark, trench-planted trees posted an 88% survival rate and 2.1x greater average trunk caliper growth compared with 54% survival in isolated cutouts.' },
+          { id: 'p3', label: 'Section 3 · Sidewalk Heave', text: 'Ground-penetrating radar confirmed roots followed the aerated sub-base downward rather than wedging beneath concrete slabs, cutting sidewalk trip-hazard repairs by 69%.' }
+        ]
+      },
+      {
+        id: 'src-14',
+        index: 14,
+        title: 'Closed-Loop Brine Heat Recovery in Coastal Desalination Retrofits',
+        publication: 'Meridian Civic Review',
+        author: 'R. Castellanos',
+        published: '2026-07-22',
+        collection: 'Grid & Energy',
+        urlLabel: 'meridian.example/brine-heat-recovery',
+        status: 'blocked',
+        readTime: '7 min',
+        blockInfo: {
+          code: 'HTTP 429',
+          reason: 'Origin Rate Limit During Batch Sync',
+          detail: 'Publisher throttled automated sync requests with Retry-After header; no content body was stored.',
+          attemptedAt: '1 week ago'
+        },
+        summary: 'Blocked by a transient HTTP 429 rate limit during batch ingest. Recover via mirror retry or manual text capture right from the bottom of the queue.',
+        coverage: {
+          percent: 0,
+          label: 'Blocked (0%)',
+          capturedWords: 0,
+          estimatedWords: 1960,
+          captureMethod: 'HTTP 429 · Rate Limited',
+          capturedAt: 'Failed · 1w ago',
+          hash: 'holo-0000·blk14',
+          sections: [
+            { name: 'Retrofit engineering report', status: 'blocked', note: 'Throttled before body download' },
+            { name: 'Energy intensity table', status: 'blocked', note: 'Not fetched' }
+          ]
+        },
+        claims: [],
+        passages: [],
+        recoveryTemplate: {
+          summary: 'Titanium plate heat exchangers paired with pressure-exchanger retrofits cut specific electricity intensity by 14% while cooling outfall brine within 0.6°C of ambient seawater.',
+          samplePaste: 'Installing titanium plate heat exchangers ahead of the brine diffuser cooled discharge plumes to within 0.6°C of ambient coastal water while pre-warming incoming cold winter feedwater.\n\nCombined with isobaric pressure-exchanger upgrades, specific energy consumption dropped from 3.4 to 2.92 kWh per cubic meter of potable water.',
+          coverage: {
+            percent: 95,
+            label: 'Full Retention (Recovered)',
+            capturedWords: 1860,
+            estimatedWords: 1960,
+            captureMethod: 'Archive Mirror · Retry Succeeded',
+            capturedAt: 'Just now (memory)',
+            hash: 'holo-14f8·rec4',
+            sections: [
+              { name: 'Retrofit engineering report', status: 'retained', note: 'Complete report recovered' },
+              { name: 'Energy intensity table', status: 'retained', note: 'All plant KPIs retained' }
+            ]
+          },
+          claims: [
+            { id: 'c1', citationNum: 1, passageId: 'p1', text: 'Titanium plate exchangers brought discharge brine within 0.6°C of ambient seawater temperatures.' },
+            { id: 'c2', citationNum: 2, passageId: 'p2', text: 'Plant energy intensity fell from 3.40 to 2.92 kWh/m³ following the combined heat-and-pressure retrofit.' }
+          ],
+          passages: [
+            { id: 'p1', label: 'Section 1 · Thermal Plume Mitigation', text: 'Installing titanium plate heat exchangers ahead of the brine diffuser cooled discharge plumes to within 0.6°C of ambient coastal water while pre-warming incoming cold winter feedwater.' },
+            { id: 'p2', label: 'Section 2 · Specific Energy Savings', text: 'Combined with isobaric pressure-exchanger upgrades, specific energy consumption dropped from 3.40 to 2.92 kWh per cubic meter of potable water, shaving 14% off annual plant electricity demand.' }
+          ]
+        }
+      }
+    ];
+  }
+
+  /* =========================================================================
+     2. In-Memory State (No localStorage / sessionStorage / cookies)
+     ========================================================================= */
+  function readVariantFromUrl() {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const v = (params.get('variant') || 'A').trim().toUpperCase();
+      if (v === 'A' || v === 'B' || v === 'C') return v;
+    } catch (_) {}
+    return 'A';
+  }
+
+  function writeVariantToUrl(variant) {
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('variant', variant);
+      window.history.replaceState(null, '', url.toString());
+    } catch (_) {}
+  }
+
+  const state = {
+    variant: readVariantFromUrl(),
+    sources: createInitialSources(),
+    filterStatus: 'all',      // 'all' | 'ready' | 'partial' | 'blocked' | 'recovered'
+    filterCollection: 'all',  // 'all' | collection name
+    searchQuery: '',
+    activeId: 'src-01',       // Selected item in B, or currently opened in A/C
+    variantAOpen: false,      // In Variant A: true = full-page reader, false = queue
+    variantBMobileView: 'queue', // On mobile in Variant B: 'queue' | 'reader'
+    variantCExpandedId: null, // In Variant C: currently expanded inline item id
+    coverageOpenById: {},     // { [sourceId]: boolean }
+    activeCitation: null,     // { sourceId, passageId, citationNum, claimId }
+    mobileReaderTab: 'brief', // 'brief' | 'retained' on narrow viewports
+    sidebarOpen: false,
+    queueScroll: 0,           // Live tracked scrollTop of queue
+    savedQueueScroll: 0,      // Scroll anchor captured before opening an item
+    justReturnedId: null,     // Highlights returned queue item
+    scrollRestoredBadge: false,
+    recoveringId: null,       // Shows brief simulated recovery progress
+    pasteDraftById: {},       // In-memory textarea drafts per blocked source
+    toastText: '',
+    toastTimer: null
+  };
+
+  /* =========================================================================
+     3. Safe DOM Helpers (Zero innerHTML Anywhere)
+     ========================================================================= */
+  function el(tag, attrs, ...children) {
+    const node = document.createElement(tag);
+    if (attrs) {
+      for (const [k, v] of Object.entries(attrs)) {
+        if (v === undefined || v === null || v === false) continue;
+        if (k === 'className') node.className = v;
+        else if (k === 'text') node.textContent = String(v);
+        else if (k.startsWith('on') && typeof v === 'function') {
+          node.addEventListener(k.slice(2).toLowerCase(), v);
+        } else if (k === 'dataset' && typeof v === 'object') {
+          for (const [dk, dv] of Object.entries(v)) {
+            if (dv !== undefined && dv !== null) node.dataset[dk] = String(dv);
+          }
+        } else if (v === true) {
+          node.setAttribute(k, '');
+        } else {
+          node.setAttribute(k, String(v));
+        }
+      }
+    }
+    for (const child of children) {
+      if (child === undefined || child === null || child === false) continue;
+      if (Array.isArray(child)) {
+        for (const c of child) {
+          if (c !== undefined && c !== null && c !== false) {
+            node.append(typeof c === 'string' ? document.createTextNode(c) : c);
+          }
+        }
+      } else {
+        node.append(typeof child === 'string' ? document.createTextNode(child) : child);
+      }
+    }
+    return node;
+  }
+
+  function svgIcon(paths, size = 16) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('width', String(size));
+    svg.setAttribute('height', String(size));
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    for (const d of paths) {
+      const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      p.setAttribute('d', d);
+      svg.appendChild(p);
+    }
+    return svg;
+  }
+
+  const ICONS = {
+    holocron: () => svgIcon(['M12 2L3 7v10l9 5 9-5V7l-9-5z', 'M12 22V12', 'M21 7l-9 5-9-5'], 18),
+    menu: () => svgIcon(['M4 6h16', 'M4 12h16', 'M4 18h16'], 18),
+    close: () => svgIcon(['M18 6L6 18', 'M6 6l12 12'], 16),
+    search: () => svgIcon(['M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16z', 'M21 21l-4.35-4.35'], 14),
+    back: () => svgIcon(['M19 12H5', 'M12 19l-7-7 7-7'], 15),
+    chevLeft: () => svgIcon(['M15 18l-6-6 6-6'], 15),
+    chevRight: () => svgIcon(['M9 18l6-6-6-6'], 15),
+    chevDown: () => svgIcon(['M6 9l6 6 6-6'], 15),
+    chevUp: () => svgIcon(['M18 15l-6-6-6 6'], 15),
+    shield: () => svgIcon(['M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z'], 15),
+    refresh: () => svgIcon(['M23 4v6h-6', 'M1 20v-6h6', 'M3.51 9a9 9 0 0 1 14.85-3.36L23 10', 'M20.49 15a9 9 0 0 1-14.85 3.36L1 14'], 14),
+    book: () => svgIcon(['M4 19.5A2.5 2.5 0 0 1 6.5 17H20', 'M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z'], 14),
+    alert: () => svgIcon(['M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z', 'M12 9v4', 'M12 17h.01'], 15),
+    link: () => svgIcon(['M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71', 'M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71'], 13)
+  };
+
+  function isMobileLayout() {
+    return window.matchMedia('(max-width: 920px)').matches;
+  }
+
+  function showToast(msg) {
+    state.toastText = msg;
+    const toastNode = document.getElementById('proto-toast');
+    if (toastNode) {
+      toastNode.textContent = msg;
+      toastNode.classList.add('show');
+    }
+    if (state.toastTimer) clearTimeout(state.toastTimer);
+    state.toastTimer = setTimeout(() => {
+      const t = document.getElementById('proto-toast');
+      if (t) t.classList.remove('show');
+    }, 2400);
+  }
+
+  function scrollWithinContainer(container, target) {
+    if (!container || !target) return;
+    const cRect = container.getBoundingClientRect();
+    const tRect = target.getBoundingClientRect();
+    const relativeTop = tRect.top - cRect.top + container.scrollTop;
+    const desired = Math.max(0, relativeTop - Math.max(16, (container.clientHeight - tRect.height) * 0.25));
+    container.scrollTo({ top: desired, behavior: 'smooth' });
+  }
+
+  /* =========================================================================
+     4. Filtering, Metrics & Actions
+     ========================================================================= */
+  function getFilteredSources() {
+    const q = state.searchQuery.trim().toLowerCase();
+    return state.sources.filter((s) => {
+      if (state.filterStatus === 'ready' && s.status !== 'ready') return false;
+      if (state.filterStatus === 'partial' && s.status !== 'partial') return false;
+      if (state.filterStatus === 'blocked' && s.status !== 'blocked') return false;
+      if (state.filterStatus === 'recovered' && !s.recovered) return false;
+      if (state.filterCollection !== 'all' && s.collection !== state.filterCollection) return false;
+      if (q) {
+        const hay = [s.title, s.publication, s.author, s.collection, s.summary, s.status].join(' ').toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  function getSourceById(id) {
+    return state.sources.find((s) => s.id === id) || null;
+  }
+
+  function captureLiveQueueScroll() {
+    const scroller = document.getElementById('queue-scroller');
+    if (scroller) {
+      state.queueScroll = Math.round(scroller.scrollTop);
+    }
+    return state.queueScroll;
+  }
+
+  function updateScrollTelemetryDom() {
+    const badge = document.getElementById('scroll-telemetry');
+    if (!badge) return;
+    if (state.scrollRestoredBadge) {
+      badge.textContent = 'Queue scroll: ' + state.queueScroll + 'px · Restored';
+      badge.className = 'scroll-telemetry restored';
+    } else {
+      badge.textContent = 'Queue scroll: ' + state.queueScroll + 'px';
+      badge.className = 'scroll-telemetry';
+    }
+  }
+
+  function openSource(id) {
+    const currentScroll = captureLiveQueueScroll();
+    state.scrollRestoredBadge = false;
+    state.justReturnedId = null;
+
+    if (state.variant === 'A') {
+      state.savedQueueScroll = currentScroll;
+      state.activeId = id;
+      state.variantAOpen = true;
+      state.mobileReaderTab = 'brief';
+      state.activeCitation = null;
+      render();
+      const readerScroll = document.getElementById('reader-body-scroll');
+      if (readerScroll) readerScroll.scrollTop = 0;
+      return;
+    }
+
+    if (state.variant === 'B') {
+      state.savedQueueScroll = currentScroll;
+      state.activeId = id;
+      state.activeCitation = null;
+      state.mobileReaderTab = 'brief';
+      if (isMobileLayout()) {
+        state.variantBMobileView = 'reader';
+      }
+      render({ preserveQueueScroll: currentScroll });
+      const readerScroll = document.getElementById('reader-body-scroll');
+      if (readerScroll) readerScroll.scrollTop = 0;
+      return;
+    }
+
+    if (state.variant === 'C') {
+      if (state.variantCExpandedId === id) {
+        returnToQueueFromInline(id);
+        return;
+      }
+      if (!state.variantCExpandedId) {
+        state.savedQueueScroll = currentScroll;
+      }
+      state.activeId = id;
+      state.variantCExpandedId = id;
+      state.activeCitation = null;
+      state.mobileReaderTab = 'brief';
+      render({ preserveQueueScroll: currentScroll });
+      return;
+    }
+  }
+
+  function returnToQueue(sourceId) {
+    const targetScroll = state.savedQueueScroll;
+    state.justReturnedId = sourceId || state.activeId;
+    state.scrollRestoredBadge = true;
+
+    if (state.variant === 'A') {
+      state.variantAOpen = false;
+      render({ preserveQueueScroll: targetScroll });
+      showToast('Returned to queue · scroll restored to ' + targetScroll + 'px');
+      return;
+    }
+
+    if (state.variant === 'B') {
+      if (isMobileLayout()) {
+        state.variantBMobileView = 'queue';
+        render({ preserveQueueScroll: targetScroll });
+        showToast('Returned to queue · scroll restored to ' + targetScroll + 'px');
+      } else {
+        const scroller = document.getElementById('queue-scroller');
+        const liveScroll = scroller ? Math.round(scroller.scrollTop) : targetScroll;
+        state.queueScroll = liveScroll;
+        render({ preserveQueueScroll: liveScroll });
+        showToast('Queue anchored at ' + liveScroll + 'px');
+      }
+      return;
+    }
+
+    if (state.variant === 'C') {
+      returnToQueueFromInline(sourceId || state.variantCExpandedId);
+    }
+  }
+
+  function returnToQueueFromInline(id) {
+    const targetScroll = state.savedQueueScroll;
+    state.variantCExpandedId = null;
+    state.justReturnedId = id || state.activeId;
+    state.scrollRestoredBadge = true;
+    render({ preserveQueueScroll: targetScroll });
+    showToast('Inline preview collapsed · queue restored to ' + targetScroll + 'px');
+  }
+
+  function setVariant(nextVariant, announce = true) {
+    if (nextVariant !== 'A' && nextVariant !== 'B' && nextVariant !== 'C') return;
+    if (nextVariant === state.variant) return;
+    const currentScroll = captureLiveQueueScroll();
+    state.savedQueueScroll = currentScroll;
+    state.variant = nextVariant;
+    state.justReturnedId = null;
+    state.scrollRestoredBadge = false;
+
+    if (nextVariant === 'C' && state.activeId && (state.variantAOpen || state.variantBMobileView === 'reader')) {
+      state.variantCExpandedId = state.activeId;
+    }
+    if (nextVariant === 'B' && !state.activeId && state.sources.length) {
+      state.activeId = state.sources[0].id;
+    }
+
+    writeVariantToUrl(nextVariant);
+    render({ preserveQueueScroll: currentScroll });
+
+    if (announce) {
+      const meta = VARIANTS.find((v) => v.id === nextVariant);
+      showToast('Variant ' + meta.id + ': ' + meta.name);
+    }
+  }
+
+  function cycleVariant(delta) {
+    const idx = VARIANTS.findIndex((v) => v.id === state.variant);
+    const next = VARIANTS[(idx + delta + VARIANTS.length) % VARIANTS.length];
+    setVariant(next.id, true);
+  }
+
+  function followCitation(sourceId, claim) {
+    const liveQueueScroll = captureLiveQueueScroll();
+    state.activeCitation = {
+      sourceId,
+      passageId: claim.passageId,
+      citationNum: claim.citationNum,
+      claimId: claim.id
+    };
+    if (isMobileLayout()) {
+      state.mobileReaderTab = 'retained';
+    }
+    render({ preserveQueueScroll: liveQueueScroll });
+
+    requestAnimationFrame(() => {
+      const passageEl = document.querySelector('[data-passage-key="' + sourceId + ':' + claim.passageId + '"]');
+      const retainedBox = document.querySelector('[data-retained-scroll="' + sourceId + '"]');
+      if (passageEl && retainedBox && retainedBox.scrollHeight > retainedBox.clientHeight + 4) {
+        scrollWithinContainer(retainedBox, passageEl);
+      } else if (passageEl) {
+        const readerScroll = document.getElementById('reader-body-scroll');
+        if (readerScroll) {
+          scrollWithinContainer(readerScroll, passageEl);
+        }
+      }
+    });
+    showToast('Followed citation [' + claim.citationNum + '] to retained passage');
+  }
+
+  function jumpBackToClaim(sourceId, claimId) {
+    const liveQueueScroll = captureLiveQueueScroll();
+    if (isMobileLayout()) {
+      state.mobileReaderTab = 'brief';
+    }
+    render({ preserveQueueScroll: liveQueueScroll });
+    requestAnimationFrame(() => {
+      const claimEl = document.querySelector('[data-claim-key="' + sourceId + ':' + claimId + '"]');
+      const readerScroll = document.getElementById('reader-body-scroll');
+      if (claimEl && readerScroll) {
+        scrollWithinContainer(readerScroll, claimEl);
+      }
+    });
+  }
+
+  function recoverViaMirror(sourceId) {
+    const src = getSourceById(sourceId);
+    if (!src || !src.recoveryTemplate) return;
+    const liveScroll = captureLiveQueueScroll();
+    state.recoveringId = sourceId;
+    render({ preserveQueueScroll: liveScroll });
+
+    setTimeout(() => {
+      const target = getSourceById(sourceId);
+      if (!target || !target.recoveryTemplate) return;
+      const tpl = target.recoveryTemplate;
+      target._originalBlocked = target._originalBlocked || {
+        status: target.status,
+        summary: target.summary,
+        coverage: JSON.parse(JSON.stringify(target.coverage))
+      };
+      target.status = 'ready';
+      target.recovered = true;
+      target.summary = tpl.summary;
+      target.coverage = JSON.parse(JSON.stringify(tpl.coverage));
+      target.claims = JSON.parse(JSON.stringify(tpl.claims));
+      target.passages = JSON.parse(JSON.stringify(tpl.passages));
+      state.recoveringId = null;
+      state.coverageOpenById[sourceId] = true;
+      render({ preserveQueueScroll: captureLiveQueueScroll() });
+      showToast('Recovered via mirror · Coverage ' + target.coverage.percent + '%');
+    }, 420);
+  }
+
+  function recoverViaPaste(sourceId) {
+    const src = getSourceById(sourceId);
+    if (!src) return;
+    const raw = (state.pasteDraftById[sourceId] || '').trim();
+    if (raw.length < 24) {
+      showToast('Paste at least a sentence (or click "Fill sample clip")');
+      return;
+    }
+    const paragraphs = raw.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
+    const usable = paragraphs.length ? paragraphs : [raw];
+    const words = raw.split(/\s+/).filter(Boolean).length;
+    const est = Math.max(words, src.coverage.estimatedWords || 1200);
+    const pct = Math.min(99, Math.max(62, Math.round((words / Math.min(est, Math.max(words, 240))) * 94)));
+
+    src._originalBlocked = src._originalBlocked || {
+      status: src.status,
+      summary: src.summary,
+      coverage: JSON.parse(JSON.stringify(src.coverage))
+    };
+
+    const newPassages = usable.map((text, idx) => ({
+      id: 'p' + (idx + 1),
+      label: 'Retained Clip · Passage ' + (idx + 1),
+      text
+    }));
+
+    const newClaims = newPassages.slice(0, 3).map((p, idx) => {
+      const firstSentence = p.text.split(/(?<=[.!?])\s+/)[0] || p.text;
+      const clipped = firstSentence.length > 155 ? firstSentence.slice(0, 152) + '…' : firstSentence;
+      return {
+        id: 'c' + (idx + 1),
+        citationNum: idx + 1,
+        passageId: p.id,
+        text: clipped
+      };
+    });
+
+    src.status = pct >= 85 ? 'ready' : 'partial';
+    src.recovered = true;
+    src.summary = 'Recovered from pasted reader snapshot (' + words + ' words retained across ' + newPassages.length + ' passage' + (newPassages.length === 1 ? '' : 's') + '). Follow any citation below to inspect the exact retained text.';
+    src.passages = newPassages;
+    src.claims = newClaims;
+    src.coverage = {
+      percent: pct,
+      label: pct >= 85 ? 'Full Retention (Pasted)' : 'Partial Coverage (Pasted)',
+      capturedWords: words,
+      estimatedWords: est,
+      captureMethod: 'Manual Paste · Memory-Only Snapshot',
+      capturedAt: 'Just now (memory)',
+      hash: 'holo-pst·' + String(words).padStart(4, '0'),
+      sections: [
+        { name: 'Pasted primary prose', status: 'retained', note: newPassages.length + ' passage(s) indexed for citation jump' },
+        { name: 'Original tables & figures', status: 'omitted', note: 'Not included in plain-text paste' }
+      ]
+    };
+
+    state.coverageOpenById[sourceId] = true;
+    render({ preserveQueueScroll: captureLiveQueueScroll() });
+    showToast('Ingested pasted snapshot · ' + words + ' words retained');
+  }
+
+  function revertRecoveredSource(sourceId) {
+    const src = getSourceById(sourceId);
+    if (!src || !src._originalBlocked) return;
+    src.status = src._originalBlocked.status;
+    src.summary = src._originalBlocked.summary;
+    src.coverage = JSON.parse(JSON.stringify(src._originalBlocked.coverage));
+    src.claims = [];
+    src.passages = [];
+    src.recovered = false;
+    state.activeCitation = null;
+    render({ preserveQueueScroll: captureLiveQueueScroll() });
+    showToast('Reverted source to Blocked for re-testing');
+  }
+
+  function resetPrototypeState() {
+    state.sources = createInitialSources();
+    state.filterStatus = 'all';
+    state.filterCollection = 'all';
+    state.searchQuery = '';
+    state.activeId = 'src-01';
+    state.variantAOpen = false;
+    state.variantBMobileView = 'queue';
+    state.variantCExpandedId = null;
+    state.coverageOpenById = {};
+    state.activeCitation = null;
+    state.queueScroll = 0;
+    state.savedQueueScroll = 0;
+    state.justReturnedId = null;
+    state.scrollRestoredBadge = false;
+    state.pasteDraftById = {};
+    state.recoveringId = null;
+    render({ preserveQueueScroll: 0 });
+    showToast('Prototype state reset (memory-only)');
+  }
+
+  /* =========================================================================
+     5. UI Builders
+     ========================================================================= */
+  function statusChip(source) {
+    if (source.status === 'blocked') {
+      return el('span', { className: 'chip blocked' }, 'Blocked · 0%');
+    }
+    if (source.status === 'partial') {
+      return el('span', { className: 'chip partial' }, 'Ready · Partial ' + source.coverage.percent + '%');
+    }
+    return el('span', { className: 'chip ready' }, (source.recovered ? 'Recovered · ' : 'Ready · ') + source.coverage.percent + '%');
+  }
+
+  function buildSidebar() {
+    const counts = {
+      all: state.sources.length,
+      ready: state.sources.filter((s) => s.status === 'ready').length,
+      partial: state.sources.filter((s) => s.status === 'partial').length,
+      blocked: state.sources.filter((s) => s.status === 'blocked').length,
+      recovered: state.sources.filter((s) => s.recovered).length
+    };
+    const avgCov = Math.round(state.sources.reduce((acc, s) => acc + s.coverage.percent, 0) / state.sources.length);
+
+    const statusItems = [
+      { id: 'all', label: 'All Queue Items', count: counts.all, dot: 'all' },
+      { id: 'ready', label: 'Ready (Full)', count: counts.ready, dot: 'ready' },
+      { id: 'partial', label: 'Ready (Partial)', count: counts.partial, dot: 'partial' },
+      { id: 'blocked', label: 'Blocked Sources', count: counts.blocked, dot: 'blocked' },
+      { id: 'recovered', label: 'Recovered in Session', count: counts.recovered, dot: 'partial' }
+    ];
+
+    const collections = ['all', 'Grid & Energy', 'Civic Infrastructure', 'Archival Craft'];
+
+    return el('aside', {
+      className: 'sidebar' + (state.sidebarOpen ? ' open' : ''),
+      'aria-label': 'Workspace navigation'
+    },
+      el('div', { className: 'sidebar-header' },
+        el('div', { className: 'brand-row' },
+          el('div', { className: 'brand-lockup' },
+            el('div', { className: 'brand-mark' }, ICONS.holocron()),
+            el('div', null,
+              el('div', { className: 'brand-title', text: 'Holocron' }),
+              el('div', { className: 'brand-sub', text: 'Editorial Reader Lab' })
+            )
+          ),
+          el('button', {
+            type: 'button',
+            className: 'sidebar-close-btn',
+            'aria-label': 'Close workspace sidebar',
+            onClick: () => { state.sidebarOpen = false; render({ preserveQueueScroll: captureLiveQueueScroll() }); }
+          }, ICONS.close())
+        ),
+        el('div', { className: 'throwaway-badge' },
+          el('span', { className: 'throwaway-dot' }),
+          el('span', { text: 'Throwaway Prototype #87 · Synthetic sources · Memory-only state.' })
+        )
+      ),
+
+      el('div', { className: 'sidebar-scroll' },
+        el('div', null,
+          el('div', { className: 'sidebar-section-title', text: 'Reading Queue' }),
+          el('nav', { className: 'nav-list', 'aria-label': 'Status filters' },
+            statusItems.map((item) =>
+              el('button', {
+                type: 'button',
+                className: 'nav-item' + (state.filterStatus === item.id ? ' active' : ''),
+                onClick: () => {
+                  state.filterStatus = item.id;
+                  state.sidebarOpen = false;
+                  state.variantAOpen = false;
+                  state.variantBMobileView = 'queue';
+                  render({ preserveQueueScroll: 0 });
+                }
+              },
+                el('span', { className: 'nav-item-label' },
+                  el('span', { className: 'status-dot ' + item.dot }),
+                  el('span', { text: item.label })
+                ),
+                el('span', { className: 'nav-count', text: String(item.count) })
+              )
+            )
+          )
+        ),
+
+        el('div', null,
+          el('div', { className: 'sidebar-section-title', text: 'Synthetic Collections' }),
+          el('nav', { className: 'nav-list', 'aria-label': 'Collection filters' },
+            collections.map((col) => {
+              const count = col === 'all'
+                ? state.sources.length
+                : state.sources.filter((s) => s.collection === col).length;
+              return el('button', {
+                type: 'button',
+                className: 'nav-item' + (state.filterCollection === col ? ' active' : ''),
+                onClick: () => {
+                  state.filterCollection = col;
+                  state.sidebarOpen = false;
+                  state.variantAOpen = false;
+                  state.variantBMobileView = 'queue';
+                  render({ preserveQueueScroll: 0 });
+                }
+              },
+                el('span', { className: 'nav-item-label', text: col === 'all' ? 'All Collections' : col }),
+                el('span', { className: 'nav-count', text: String(count) })
+              );
+            })
+          )
+        ),
+
+        el('div', { className: 'sidebar-metrics' },
+          el('div', { className: 'sidebar-metrics-head' },
+            el('span', { text: 'Queue Coverage Mean' }),
+            el('span', { className: 'sidebar-metrics-val', text: avgCov + '%' })
+          ),
+          el('div', { className: 'meter-track' },
+            el('div', { className: 'meter-fill', style: 'width:' + avgCov + '%' })
+          ),
+          el('div', {
+            className: 'sidebar-metrics-sub',
+            text: counts.blocked > 0
+              ? counts.blocked + ' blocked source' + (counts.blocked === 1 ? '' : 's') + ' awaiting recovery.'
+              : 'All synthetic sources recovered and readable.'
+          })
+        )
+      ),
+
+      el('div', { className: 'sidebar-footer' },
+        el('button', {
+          type: 'button',
+          className: 'btn-sidebar-ghost',
+          onClick: resetPrototypeState
+        }, ICONS.refresh(), 'Reset Memory State')
+      )
+    );
+  }
+
+  function buildTopbar() {
+    const vMeta = VARIANTS.find((v) => v.id === state.variant);
+    const searchInput = el('input', {
+      type: 'search',
+      id: 'queue-search-input',
+      className: 'search-input',
+      placeholder: 'Filter queue…',
+      value: state.searchQuery,
+      'aria-label': 'Filter synthetic sources',
+      onInput: (e) => {
+        state.searchQuery = e.target.value;
+        const pos = e.target.selectionStart;
+        render({ preserveQueueScroll: 0, refocusSearchPos: pos });
+      }
+    });
+
+    return el('header', { className: 'topbar' },
+      el('div', { className: 'topbar-left' },
+        el('button', {
+          type: 'button',
+          className: 'menu-toggle',
+          'aria-label': 'Open workspace sidebar',
+          onClick: () => { state.sidebarOpen = true; render({ preserveQueueScroll: captureLiveQueueScroll() }); }
+        }, ICONS.menu()),
+        el('div', { className: 'variant-heading' },
+          el('span', { className: 'variant-pill', text: 'VARIANT ' + vMeta.id }),
+          el('span', { className: 'variant-title-text', text: vMeta.name })
+        )
+      ),
+      el('div', { className: 'topbar-right' },
+        el('div', { className: 'search-wrap' },
+          el('span', { className: 'search-icon' }, ICONS.search()),
+          searchInput
+        ),
+        el('div', {
+          id: 'scroll-telemetry',
+          className: 'scroll-telemetry' + (state.scrollRestoredBadge ? ' restored' : ''),
+          text: 'Queue scroll: ' + state.queueScroll + 'px' + (state.scrollRestoredBadge ? ' · Restored' : '')
+        })
+      )
+    );
+  }
+
+  function buildProtoStrip() {
+    const vMeta = VARIANTS.find((v) => v.id === state.variant);
+    return el('div', { className: 'proto-strip', role: 'note' },
+      el('div', { className: 'proto-strip-text' },
+        el('span', { className: 'proto-tag', text: 'Throwaway #87' }),
+        el('span', { text: vMeta.desc })
+      ),
+      el('span', { className: 'mono-code', text: '?variant=' + state.variant })
+    );
+  }
+
+  /* Coverage Inspector Component */
+  function buildCoverageInspector(source) {
+    const isOpen = Boolean(state.coverageOpenById[source.id]);
+    const cov = source.coverage;
+    const fillClass = source.status === 'blocked' ? 'blocked' : source.status === 'partial' ? 'partial' : '';
+
+    return el('section', { className: 'coverage-card', 'aria-label': 'Source coverage audit' },
+      el('button', {
+        type: 'button',
+        className: 'coverage-summary-btn',
+        'aria-expanded': String(isOpen),
+        onClick: () => {
+          const liveScroll = captureLiveQueueScroll();
+          state.coverageOpenById[source.id] = !isOpen;
+          render({ preserveQueueScroll: liveScroll });
+        }
+      },
+        el('div', { className: 'coverage-left' },
+          ICONS.shield(),
+          el('strong', { text: 'Coverage' }),
+          el('span', { className: 'coverage-pct', text: cov.percent + '%' }),
+          el('div', { className: 'coverage-bar-lg' },
+            el('div', { className: 'mini-bar-fill ' + fillClass, style: 'width:' + cov.percent + '%' })
+          ),
+          el('span', {
+            className: 'chip ' + (source.status === 'blocked' ? 'blocked' : source.status === 'partial' ? 'partial' : 'ready'),
+            text: cov.label
+          })
+        ),
+        el('span', { className: 'card-cta-hint' },
+          isOpen ? 'Hide coverage breakdown' : 'Check coverage breakdown',
+          isOpen ? ICONS.chevUp() : ICONS.chevDown()
+        )
+      ),
+      isOpen ? el('div', { className: 'coverage-details' },
+        el('div', { className: 'coverage-grid' },
+          el('div', { className: 'cov-stat' },
+            el('div', { className: 'cov-stat-label', text: 'Retained Words' }),
+            el('div', { className: 'cov-stat-val', text: cov.capturedWords.toLocaleString() + ' / ' + cov.estimatedWords.toLocaleString() })
+          ),
+          el('div', { className: 'cov-stat' },
+            el('div', { className: 'cov-stat-label', text: 'Capture Pipeline' }),
+            el('div', { className: 'cov-stat-val', text: cov.captureMethod })
+          ),
+          el('div', { className: 'cov-stat' },
+            el('div', { className: 'cov-stat-label', text: 'Snapshot Digest' }),
+            el('div', { className: 'cov-stat-val', text: cov.hash })
+          )
+        ),
+        el('div', { className: 'cov-sections-list' },
+          cov.sections.map((sec) => {
+            const chipCls = sec.status === 'retained' ? 'ready' : sec.status === 'partial' ? 'partial' : sec.status === 'blocked' ? 'blocked' : 'neutral';
+            return el('div', { className: 'cov-section-row' },
+              el('div', null,
+                el('span', { className: 'cov-section-name', text: sec.name }),
+                ' · ',
+                el('span', { className: 'cov-section-note', text: sec.note })
+              ),
+              el('span', { className: 'chip ' + chipCls, text: sec.status.toUpperCase() })
+            );
+          })
+        )
+      ) : null
+    );
+  }
+
+  /* Blocked Recovery Workspace Component */
+  function buildBlockedRecovery(source) {
+    const isRecovering = state.recoveringId === source.id;
+    const draft = state.pasteDraftById[source.id] || '';
+    const textarea = el('textarea', {
+      className: 'recovery-textarea',
+      placeholder: 'Paste retained article paragraphs here (arrow keys stay safely inside this field)…',
+      'aria-label': 'Manual snapshot text for ' + source.title,
+      value: draft,
+      onInput: (e) => {
+        state.pasteDraftById[source.id] = e.target.value;
+      }
+    });
+    textarea.value = draft;
+
+    return el('section', { className: 'blocked-box', 'aria-label': 'Blocked source recovery' },
+      el('div', { className: 'blocked-head' },
+        el('div', null,
+          el('h3', { className: 'blocked-title', text: 'Source Capture Blocked (' + source.blockInfo.code + ')' }),
+          el('p', { className: 'blocked-desc', text: source.blockInfo.reason + ' — ' + source.blockInfo.detail })
+        ),
+        el('span', { className: 'chip blocked', text: 'Attempted: ' + source.blockInfo.attemptedAt })
+      ),
+
+      el('div', { className: 'recovery-options' },
+        el('div', { className: 'recovery-card' },
+          el('h4', { className: 'recovery-card-title', text: 'Option 1 · Archive Mirror Capture' }),
+          el('p', { className: 'recovery-card-copy', text: 'Simulate an automated fallback fetch from a clean archival mirror (memory-only). Restores structured passages, coverage metrics, and working citations.' }),
+          el('div', { className: 'recovery-actions-row' },
+            el('button', {
+              type: 'button',
+              className: 'btn amber',
+              disabled: isRecovering,
+              onClick: () => recoverViaMirror(source.id)
+            }, ICONS.refresh(), isRecovering ? 'Fetching mirror snapshot…' : 'Recover via Archive Mirror'),
+            isRecovering ? el('span', { className: 'recovery-status-note', text: 'Verifying digest…' }) : null
+          )
+        ),
+
+        el('div', { className: 'recovery-card' },
+          el('h4', { className: 'recovery-card-title', text: 'Option 2 · Paste Reader Snapshot' }),
+          el('p', { className: 'recovery-card-copy', text: 'Paste or edit retained text directly to generate verifiable citations and coverage without external network access.' }),
+          textarea,
+          el('div', { className: 'recovery-actions-row' },
+            el('button', {
+              type: 'button',
+              className: 'btn primary',
+              onClick: () => recoverViaPaste(source.id)
+            }, 'Ingest Pasted Text'),
+            el('button', {
+              type: 'button',
+              className: 'btn sm',
+              onClick: () => {
+                const sample = source.recoveryTemplate ? source.recoveryTemplate.samplePaste : '';
+                state.pasteDraftById[source.id] = sample;
+                render({ preserveQueueScroll: captureLiveQueueScroll() });
+                showToast('Loaded sample snapshot into text box');
+              }
+            }, 'Fill Sample Clip')
+          )
+        )
+      )
+    );
+  }
+
+  /* Reader Content (Used in A, B, and Inline C) */
+  function buildReaderContent(source, mode) {
+    const isInline = mode === 'inline';
+    const isActiveCiteForSource = state.activeCitation && state.activeCitation.sourceId === source.id;
+    const narrowSpread = isInline || (state.variant === 'B' && window.innerWidth < 1380);
+    const showMobileTabs = isMobileLayout() && source.status !== 'blocked';
+
+    const hero = isInline ? null : el('div', { className: 'article-hero' },
+      el('div', { className: 'article-kicker' },
+        statusChip(source),
+        el('span', { className: 'chip neutral', text: source.collection }),
+        el('span', { text: source.publication }),
+        el('span', { text: '· ' + source.published }),
+        el('span', { text: '· ' + source.readTime + ' read' })
+      ),
+      el('h1', { className: 'article-title', text: source.title }),
+      el('div', { className: 'article-byline' },
+        el('span', { text: 'By ' + source.author }),
+        el('span', { className: 'mono-code', text: source.urlLabel }),
+        source.recovered ? el('button', {
+          type: 'button',
+          className: 'btn sm soft-amber',
+          onClick: () => revertRecoveredSource(source.id)
+        }, 'Revert to Blocked') : null
+      )
+    );
+
+    const coverageBlock = buildCoverageInspector(source);
+
+    if (source.status === 'blocked') {
+      return el('div', { className: isInline ? '' : 'reader-article-wrap' },
+        hero,
+        coverageBlock,
+        buildBlockedRecovery(source)
+      );
+    }
+
+    const mobileTabs = showMobileTabs ? el('div', { className: 'reader-mode-tabs', role: 'tablist' },
+      el('button', {
+        type: 'button',
+        role: 'tab',
+        'aria-selected': String(state.mobileReaderTab === 'brief'),
+        className: 'tab-pill' + (state.mobileReaderTab === 'brief' ? ' active' : ''),
+        onClick: () => { state.mobileReaderTab = 'brief'; render({ preserveQueueScroll: captureLiveQueueScroll() }); }
+      }, 'Brief & Citations (' + source.claims.length + ')'),
+      el('button', {
+        type: 'button',
+        role: 'tab',
+        'aria-selected': String(state.mobileReaderTab === 'retained'),
+        className: 'tab-pill' + (state.mobileReaderTab === 'retained' ? ' active' : ''),
+        onClick: () => { state.mobileReaderTab = 'retained'; render({ preserveQueueScroll: captureLiveQueueScroll() }); }
+      }, 'Retained Text (' + source.passages.length + ')')
+    ) : null;
+
+    const briefCol = el('div', {
+      className: 'panel-box spread-col' + (showMobileTabs && state.mobileReaderTab !== 'brief' ? ' mobile-hidden' : '')
+    },
+      el('div', { className: 'panel-head' },
+        el('span', { className: 'panel-head-title', text: 'Editorial Brief & Grounded Claims' }),
+        el('span', { className: 'mono-code', text: source.claims.length + ' citations' })
+      ),
+      el('div', { className: 'panel-content' },
+        el('p', { className: 'summary-prose', text: source.summary }),
+        el('div', { className: 'claims-list' },
+          source.claims.map((claim) => {
+            const isActive = isActiveCiteForSource && state.activeCitation.claimId === claim.id;
+            return el('div', {
+              className: 'claim-item' + (isActive ? ' active-claim' : ''),
+              dataset: { claimKey: source.id + ':' + claim.id }
+            },
+              el('p', { className: 'claim-text', text: claim.text }),
+              el('div', { className: 'claim-actions' },
+                el('button', {
+                  type: 'button',
+                  className: 'cite-btn' + (isActive ? ' active' : ''),
+                  onClick: () => followCitation(source.id, claim)
+                }, ICONS.link(), 'Follow [' + claim.citationNum + '] to retained text'),
+                el('span', { className: 'mono-code', text: '→ ' + claim.passageId.toUpperCase() })
+              )
+            );
+          })
+        )
+      )
+    );
+
+    const retainedCol = el('div', {
+      className: 'panel-box spread-col' + (showMobileTabs && state.mobileReaderTab !== 'retained' ? ' mobile-hidden' : '')
+    },
+      el('div', { className: 'panel-head' },
+        el('span', { className: 'panel-head-title', text: 'Retained Primary Text' }),
+        el('span', { className: 'mono-code', text: source.coverage.capturedWords.toLocaleString() + ' words' })
+      ),
+      el('div', {
+        className: 'retained-scroll-box',
+        dataset: { retainedScroll: source.id }
+      },
+        source.passages.map((p) => {
+          const isHighlighted = isActiveCiteForSource && state.activeCitation.passageId === p.id;
+          const matchingClaim = source.claims.find((c) => c.passageId === p.id);
+          return el('article', {
+            className: 'passage' + (isHighlighted ? ' highlighted' : ''),
+            dataset: { passageKey: source.id + ':' + p.id }
+          },
+            el('div', { className: 'passage-head' },
+              el('span', { className: 'passage-label', text: p.label }),
+              el('div', { className: 'cite-return-bar' },
+                matchingClaim ? el('span', {
+                  className: 'chip ' + (isHighlighted ? 'amber' : 'neutral'),
+                  text: 'Cited [' + matchingClaim.citationNum + ']'
+                }) : null,
+                isHighlighted && matchingClaim ? el('button', {
+                  type: 'button',
+                  className: 'btn sm soft-amber',
+                  onClick: () => jumpBackToClaim(source.id, matchingClaim.id)
+                }, '↑ Back to Claim [' + matchingClaim.citationNum + ']') : null
+              )
+            ),
+            el('p', { className: 'passage-body', text: p.text })
+          );
+        })
+      )
+    );
+
+    const spread = el('div', { className: 'reading-spread' + (narrowSpread ? ' stacked' : '') },
+      briefCol,
+      retainedCol
+    );
+
+    return el('div', { className: isInline ? '' : 'reader-article-wrap' },
+      hero,
+      isInline && source.recovered ? el('div', { className: 'recovery-actions-row' },
+        el('span', { className: 'chip ready', text: 'Recovered in memory' }),
+        el('button', {
+          type: 'button',
+          className: 'btn sm soft-amber',
+          onClick: () => revertRecoveredSource(source.id)
+        }, 'Revert to Blocked')
+      ) : null,
+      coverageBlock,
+      mobileTabs,
+      spread
+    );
+  }
+
+  /* Queue Card Component */
+  function buildQueueCard(source) {
+    const isExpandedC = state.variant === 'C' && state.variantCExpandedId === source.id;
+    const isSelectedB = state.variant === 'B' && state.activeId === source.id;
+    const isReturned = state.justReturnedId === source.id;
+    const fillClass = source.status === 'blocked' ? 'blocked' : source.status === 'partial' ? 'partial' : '';
+
+    let ctaLabel = source.status === 'blocked' ? 'Inspect & Recover →' : 'Open Reader →';
+    if (state.variant === 'B') {
+      ctaLabel = isSelectedB ? 'Open in split pane' : (source.status === 'blocked' ? 'Select to recover' : 'Read in split');
+    } else if (state.variant === 'C') {
+      ctaLabel = isExpandedC ? 'Collapse preview' : (source.status === 'blocked' ? 'Expand recovery ↓' : 'Expand inline ↓');
+    }
+
+    const card = el('article', {
+      className: 'queue-card'
+        + (isSelectedB || isExpandedC ? ' active' : '')
+        + (isReturned ? ' just-returned' : ''),
+      dataset: { sourceId: source.id }
+    },
+      el('button', {
+        type: 'button',
+        className: 'queue-card-btn',
+        'aria-expanded': state.variant === 'C' ? String(isExpandedC) : undefined,
+        onClick: () => openSource(source.id)
+      },
+        el('div', { className: 'card-meta-top' },
+          el('div', { className: 'card-source-line' },
+            el('span', { className: 'card-index', text: '#' + String(source.index).padStart(2, '0') }),
+            el('span', { className: 'card-pub', text: source.publication }),
+            el('span', { text: '· ' + source.published }),
+            el('span', { text: '· ' + source.collection })
+          ),
+          statusChip(source)
+        ),
+        el('h2', { className: 'card-title', text: source.title }),
+        el('p', { className: 'card-excerpt', text: source.summary }),
+        el('div', { className: 'card-footer-row' },
+          el('div', { className: 'card-tags' },
+            el('span', { className: 'mini-cov' },
+              el('span', { className: 'mini-bar' },
+                el('span', { className: 'mini-bar-fill ' + fillClass, style: 'width:' + source.coverage.percent + '%' })
+              ),
+              el('span', { text: 'Cov ' + source.coverage.percent + '%' })
+            ),
+            source.claims.length > 0 ? el('span', { className: 'chip neutral', text: source.claims.length + ' citations' }) : null,
+            isReturned ? el('span', { className: 'chip amber', text: 'Returned to position' }) : null
+          ),
+          el('span', { className: 'card-cta-hint', text: ctaLabel })
+        )
+      ),
+      isExpandedC ? el('div', { className: 'inline-preview' },
+        el('div', { className: 'inline-preview-bar' },
+          el('span', { className: 'mono-code', text: 'Inline Preview · ' + source.urlLabel }),
+          el('button', {
+            type: 'button',
+            className: 'btn sm soft-amber',
+            onClick: () => returnToQueueFromInline(source.id)
+          }, ICONS.back(), 'Collapse & Return to Queue (' + state.savedQueueScroll + 'px)')
+        ),
+        el('div', { className: 'inline-preview-body' },
+          buildReaderContent(source, 'inline')
+        )
+      ) : null
+    );
+
+    return card;
+  }
+
+  /* Queue List Container */
+  function buildQueueScroller(filtered) {
+    const filterTitle = state.filterStatus === 'all'
+      ? (state.filterCollection === 'all' ? 'All Captured Sources' : state.filterCollection)
+      : state.filterStatus.charAt(0).toUpperCase() + state.filterStatus.slice(1) + ' Sources';
+
+    const scroller = el('div', {
+      id: 'queue-scroller',
+      className: 'queue-scroller',
+      onScroll: (e) => {
+        state.queueScroll = Math.round(e.target.scrollTop);
+        if (state.scrollRestoredBadge && Math.abs(state.queueScroll - state.savedQueueScroll) > 12) {
+          state.scrollRestoredBadge = false;
+        }
+        updateScrollTelemetryDom();
+      }
+    },
+      el('div', { className: 'queue-inner' },
+        el('div', { className: 'queue-header-bar' },
+          el('div', null,
+            el('h1', { className: 'queue-title', text: filterTitle }),
+            el('div', {
+              className: 'queue-subtitle',
+              text: filtered.length + ' of ' + state.sources.length + ' synthetic items · Scroll down to test queue position return'
+            })
+          ),
+          state.variant === 'C' && state.variantCExpandedId ? el('button', {
+            type: 'button',
+            className: 'btn sm soft-amber',
+            onClick: () => returnToQueueFromInline(state.variantCExpandedId)
+          }, 'Collapse open preview') : null
+        ),
+        filtered.length > 0
+          ? filtered.map(buildQueueCard)
+          : el('div', { className: 'empty-state' },
+              el('h3', { text: 'No matching synthetic sources' }),
+              el('p', { text: 'Adjust your sidebar filter or search query to view the queue.' }),
+              el('button', {
+                type: 'button',
+                className: 'btn primary',
+                onClick: () => {
+                  state.filterStatus = 'all';
+                  state.filterCollection = 'all';
+                  state.searchQuery = '';
+                  render({ preserveQueueScroll: 0 });
+                }
+              }, 'Clear Filters')
+            )
+      )
+    );
+
+    return scroller;
+  }
+
+  /* Reader Pane Shell (Variant A & Variant B) */
+  function buildReaderShell(source, variantId) {
+    if (!source) {
+      return el('div', { className: 'reader-shell' },
+        el('div', { className: 'reader-body-scroll' },
+          el('div', { className: 'empty-state' },
+            el('h3', { text: 'Select a source from the queue' }),
+            el('p', { text: 'Choose any Ready, Partial, or Blocked item to inspect coverage, citations, or recovery.' })
+          )
+        )
+      );
+    }
+
+    const returnLabel = variantId === 'A'
+      ? 'Back to Queue (' + state.savedQueueScroll + 'px)'
+      : (isMobileLayout() ? 'Back to Queue (' + state.savedQueueScroll + 'px)' : 'Queue Anchored (' + state.queueScroll + 'px)');
+
+    return el('div', { className: 'reader-shell' },
+      el('div', { className: 'reader-toolbar' },
+        el('div', { className: 'reader-toolbar-group' },
+          el('button', {
+            type: 'button',
+            className: 'btn primary',
+            onClick: () => returnToQueue(source.id)
+          }, ICONS.back(), returnLabel),
+          el('span', { className: 'mono-code', text: '#' + String(source.index).padStart(2, '0') + ' · ' + source.publication })
+        ),
+        el('div', { className: 'reader-toolbar-group' },
+          el('button', {
+            type: 'button',
+            className: 'btn sm' + (state.coverageOpenById[source.id] ? ' soft-amber' : ''),
+            onClick: () => {
+              const liveScroll = captureLiveQueueScroll();
+              state.coverageOpenById[source.id] = !state.coverageOpenById[source.id];
+              render({ preserveQueueScroll: liveScroll });
+            }
+          }, ICONS.shield(), 'Coverage ' + source.coverage.percent + '%')
+        )
+      ),
+      el('div', { id: 'reader-body-scroll', className: 'reader-body-scroll' },
+        buildReaderContent(source, variantId === 'A' ? 'full' : 'split')
+      )
+    );
+  }
+
+  /* Stage Builder for Variants A, B, C */
+  function buildStage() {
+    const filtered = getFilteredSources();
+    const activeSource = getSourceById(state.activeId) || filtered[0] || state.sources[0];
+
+    if (state.variant === 'A') {
+      return el('main', { className: 'stage', id: 'main-stage' },
+        state.variantAOpen
+          ? buildReaderShell(activeSource, 'A')
+          : buildQueueScroller(filtered)
+      );
+    }
+
+    if (state.variant === 'B') {
+      return el('main', { className: 'stage', id: 'main-stage' },
+        el('div', {
+          className: 'variant-b-grid',
+          dataset: { mobileView: state.variantBMobileView }
+        },
+          el('div', { className: 'variant-b-queue-pane' }, buildQueueScroller(filtered)),
+          el('div', { className: 'variant-b-reader-pane' }, buildReaderShell(activeSource, 'B'))
+        )
+      );
+    }
+
+    // Variant C: Expandable Inline Preview
+    return el('main', { className: 'stage', id: 'main-stage' },
+      buildQueueScroller(filtered)
+    );
+  }
+
+  /* Floating Variant Switcher */
+  function buildFloatingSwitcher() {
+    return el('nav', {
+      className: 'variant-switcher',
+      'aria-label': 'Prototype variant switcher'
+    },
+      el('button', {
+        type: 'button',
+        className: 'switcher-nav-btn',
+        'aria-label': 'Previous variant',
+        title: 'Previous variant (Left Arrow)',
+        onClick: () => cycleVariant(-1)
+      }, ICONS.chevLeft()),
+      el('div', { className: 'switcher-pills' },
+        VARIANTS.map((v) =>
+          el('button', {
+            type: 'button',
+            className: 'switcher-pill' + (state.variant === v.id ? ' active' : ''),
+            'aria-pressed': String(state.variant === v.id),
+            onClick: () => setVariant(v.id, true)
+          },
+            el('span', { text: v.id }),
+            el('span', { className: 'switcher-pill-name', text: '· ' + v.short })
+          )
+        )
+      ),
+      el('button', {
+        type: 'button',
+        className: 'switcher-nav-btn',
+        'aria-label': 'Next variant',
+        title: 'Next variant (Right Arrow)',
+        onClick: () => cycleVariant(1)
+      }, ICONS.chevRight()),
+      el('span', { className: 'switcher-hint', text: '← / →' })
+    );
+  }
+
+  /* =========================================================================
+     6. Render Cycle & Scroll Restoration
+     ========================================================================= */
+  function render(opts = {}) {
+    const app = document.getElementById('app');
+    const readerScrollEl = document.getElementById('reader-body-scroll');
+    const prevReaderScroll = readerScrollEl ? readerScrollEl.scrollTop : null;
+
+    const backdrop = el('div', {
+      className: 'sidebar-backdrop' + (state.sidebarOpen ? ' open' : ''),
+      onClick: () => {
+        state.sidebarOpen = false;
+        render({ preserveQueueScroll: captureLiveQueueScroll() });
+      }
+    });
+
+    const shell = el('div', { className: 'app-shell' },
+      buildSidebar(),
+      el('div', { className: 'workspace-main' },
+        buildTopbar(),
+        buildProtoStrip(),
+        buildStage()
+      )
+    );
+
+    const toast = el('div', {
+      id: 'proto-toast',
+      className: 'toast',
+      role: 'status',
+      'aria-live': 'polite',
+      text: state.toastText || ''
+    });
+
+    app.replaceChildren(backdrop, shell, buildFloatingSwitcher(), toast);
+
+    // Restore queue scroll position synchronously + after paint
+    if (typeof opts.preserveQueueScroll === 'number') {
+      const targetY = opts.preserveQueueScroll;
+      state.queueScroll = targetY;
+      const scroller = document.getElementById('queue-scroller');
+      if (scroller) {
+        scroller.scrollTop = targetY;
+        requestAnimationFrame(() => {
+          const s2 = document.getElementById('queue-scroller');
+          if (s2) {
+            s2.scrollTop = targetY;
+            state.queueScroll = Math.round(s2.scrollTop);
+            updateScrollTelemetryDom();
+          }
+        });
+      }
+    }
+
+    // Preserve reader vertical position during internal toggles (coverage/citation)
+    if (prevReaderScroll !== null && !opts.resetReaderScroll) {
+      const nextReader = document.getElementById('reader-body-scroll');
+      if (nextReader) nextReader.scrollTop = prevReaderScroll;
+    }
+
+    // Keep search input focused seamlessly when filtering
+    if (typeof opts.refocusSearchPos === 'number') {
+      const input = document.getElementById('queue-search-input');
+      if (input) {
+        input.focus();
+        try { input.setSelectionRange(opts.refocusSearchPos, opts.refocusSearchPos); } catch (_) {}
+      }
+    }
+  }
+
+  /* =========================================================================
+     7. Keyboard Handling (ArrowLeft/Right Except Inputs) & Resize Sync
+     ========================================================================= */
+  function isEditableTarget(node) {
+    if (!node || node.nodeType !== 1) return false;
+    const tag = node.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    if (node.isContentEditable) return true;
+    return Boolean(node.closest && node.closest('input, textarea, select, [contenteditable="true"]'));
+  }
+
+  window.addEventListener('keydown', (e) => {
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) return;
+
+    if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      cycleVariant(1);
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      cycleVariant(-1);
+    } else if (e.key === 'Escape') {
+      if (state.sidebarOpen) {
+        state.sidebarOpen = false;
+        render({ preserveQueueScroll: captureLiveQueueScroll() });
+      } else if (state.variant === 'A' && state.variantAOpen) {
+        returnToQueue(state.activeId);
+      } else if (state.variant === 'B' && isMobileLayout() && state.variantBMobileView === 'reader') {
+        returnToQueue(state.activeId);
+      } else if (state.variant === 'C' && state.variantCExpandedId) {
+        returnToQueueFromInline(state.variantCExpandedId);
+      }
+    }
+  });
+
+  window.addEventListener('popstate', () => {
+    const v = readVariantFromUrl();
+    if (v !== state.variant) {
+      state.variant = v;
+      render({ preserveQueueScroll: state.queueScroll });
+    }
+  });
+
+  let lastMobile = isMobileLayout();
+  window.addEventListener('resize', () => {
+    const nowMobile = isMobileLayout();
+    if (nowMobile !== lastMobile) {
+      lastMobile = nowMobile;
+      render({ preserveQueueScroll: captureLiveQueueScroll() });
+    }
+  });
+
+  // Initial URL normalization & render
+  writeVariantToUrl(state.variant);
+  render({ preserveQueueScroll: 0 });
+})();
+</script>
+</body>
+</html>
