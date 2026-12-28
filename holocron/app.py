@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import compilation, consultation, exercises, priorities, ratings, reading, draft_review, learning, recall, revisits, acquisition_policy, mcp, processing_actions, topics, review, discovery, kev, source_links, activity, workspace, reader_ui, runtime, recovery_http, recovery_ui
 from .workspace import page
+from . import capture_ui
 from .supervisor import Supervisor
 from .db import connect, initialize
 from .schema import CORE_SCHEMA as SCHEMA
@@ -955,6 +956,12 @@ class CaptureHandler(BaseHTTPRequestHandler):
             if self.path in ("/topics/change", "/topics/compile", "/topics/review"):
                 self.respond(400, page("Topic change", f'<p role="alert">{html.escape(str(error))}</p>'
                                        '<a href="/topics">Back to topics</a>'))
+                return
+            if self.path in ("/capture", "/capture/text"):
+                with connect(self.server.database) as connection:
+                    shell = workspace.shell_context(connection, "/inbox", credentials=self.server.credentials)
+                body = capture_ui.rejected(fields, error, supplied=capture_text_post)
+                self.respond(400, page("Invalid capture", body, active="/inbox", shell=shell))
                 return
             self.respond(400, page("Invalid capture", f'<p>{html.escape(str(error))}</p><p><a href="/">Back to inbox</a></p>'))
             return
