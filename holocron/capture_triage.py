@@ -67,18 +67,26 @@ class CaptureClassification:
 
 
 def _trim_url_token(token: str) -> str:
-    value = token
-    while value:
-        last = value[-1]
+    """Trim trailing inline punctuation and unmatched closing delimiters in O(n)."""
+    if not token:
+        return ""
+    counts = {"(": 0, ")": 0, "[": 0, "]": 0, "{": 0, "}": 0}
+    for ch in token:
+        if ch in counts:
+            counts[ch] += 1
+    end = len(token)
+    while end > 0:
+        last = token[end - 1]
         if last in _TRAILING_PUNCT:
-            value = value[:-1]
+            end -= 1
             continue
         opener = _PAIRED_CLOSERS.get(last)
-        if opener is not None and value.count(last) > value.count(opener):
-            value = value[:-1]
+        if opener is not None and counts[last] > counts[opener]:
+            counts[last] -= 1
+            end -= 1
             continue
         break
-    return value
+    return token[:end]
 
 
 def is_social_permalink(url_or_parts) -> bool:
@@ -88,7 +96,7 @@ def is_social_permalink(url_or_parts) -> bool:
     path = (parts.path or "").lower()
     if host in ("linkedin.com", "www.linkedin.com"):
         return path.startswith(("/posts/", "/feed/update/"))
-    if host in ("x.com", "www.x.com", "mobile.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com"):
+    if social_document.platform_name(host) == "X":
         return bool(re.match(r"^/[^/]+/status/\d+", path))
     return False
 

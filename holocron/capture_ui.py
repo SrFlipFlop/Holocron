@@ -228,12 +228,10 @@ def render_preview_panel(payload: dict, *, raw_text: str, note: str = "") -> str
         embedded_html = ""
         if payload["embedded_urls"]:
             outbound = [u for u in payload["embedded_urls"] if not u["is_social_permalink"]]
-            choices = outbound or payload["embedded_urls"]
+            choices = outbound
             items = []
             for idx, u in enumerate(choices, 1):
                 tags = []
-                if u["is_social_permalink"]:
-                    tags.append('<span class="pill neutral">Social post permalink</span>')
                 if u["is_shortener"]:
                     tags.append('<span class="pill neutral">Shortened link</span>')
                 if u["existing_item_id"] is not None:
@@ -246,18 +244,25 @@ def render_preview_panel(payload: dict, *, raw_text: str, note: str = "") -> str
                     f'<input type="radio" name="selected_url" value="{_esc(u["canonical"])}"{" checked" if idx == 1 else ""}> '
                     f'<code>{_esc(u["canonical"])}</code>{tag_str}</label></li>'
                 )
+            default_mode_article = " checked" if choices else ""
+            default_mode_post = "" if choices else " checked"
+            dest_body = (
+                f'<ul class="capture-link-list">{"".join(items)}</ul>'
+                if choices
+                else '<p class="meta">No outbound article link was detected separate from the post permalink. Choose Post itself only to analyze this post.</p>'
+            )
             embedded_html = (
                 '<form method="post" action="/capture/social" class="capture-social-fallback">'
                 '<fieldset><legend>Choose what to analyze</legend>'
-                '<label class="capture-link-choice"><input type="radio" name="mode" value="article_only" checked> '
+                f'<label class="capture-link-choice"><input type="radio" name="mode" value="article_only"{default_mode_article}> '
                 '<strong>Linked article only</strong> — retains post as discovery context only</label>'
-                '<label class="capture-link-choice"><input type="radio" name="mode" value="post_only"> '
+                f'<label class="capture-link-choice"><input type="radio" name="mode" value="post_only"{default_mode_post}> '
                 '<strong>Post itself only</strong> — analyzes pasted post with confirmed coverage; does not read the linked article</label>'
                 '<label class="capture-link-choice"><input type="radio" name="mode" value="both"> '
                 '<strong>Both (separate items)</strong> — creates or reuses distinct post and article items with separate evidence and citations</label>'
                 '</fieldset>'
                 '<fieldset><legend>Outbound destination link</legend>'
-                f'<ul class="capture-link-list">{"".join(items)}</ul></fieldset>'
+                f'{dest_body}</fieldset>'
                 '<label for="preview-post-permalink">Post permalink (optional — kept separate from outbound links)</label>'
                 f'<input id="preview-post-permalink" name="post_permalink" type="url" maxlength="2048" value="{_esc(payload["suggested_reference_url"])}">'
                 '<label for="preview-social-title">Title or heading (optional)</label>'

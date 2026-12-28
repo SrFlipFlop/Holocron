@@ -805,6 +805,11 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 if set(fields) - allowed_fields or any(len(values) != 1 for values in fields.values()):
                     raise ValueError("Submit each pasted social post field once.")
                 raw_source_text = fields.get("source_text", [""])[0]
+                if len(raw_source_text) > capture_triage.MAX_CAPTURE_TEXT_LENGTH:
+                    raise ValueError(
+                        f"Pasted post text is {len(raw_source_text):,} characters, which exceeds the "
+                        f"{capture_triage.MAX_CAPTURE_TEXT_LENGTH:,}-character limit. Nothing was clipped or saved."
+                    )
                 detected_links = capture_triage.extract_embedded_urls(raw_source_text)
                 result = capture_pasted_social_post(
                     self.server.database,
@@ -1066,8 +1071,13 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 offer_text_paste = bool(
                     not is_form_too_large
                     and classification is not None
-                    and classification.kind in ("prose_with_urls", "prose_plain", "all_invalid", "invalid_single")
-                    and len(raw_url_field.strip()) >= 20
+                    and (
+                        classification.kind in ("prose_with_urls", "prose_plain")
+                        or (
+                            classification.kind in ("all_invalid", "invalid_single")
+                            and len(raw_url_field.strip()) >= 20
+                        )
+                    )
                 )
                 display_message = (
                     "Form is too large. Your submission exceeded the request size limit "

@@ -106,25 +106,28 @@
   }
 
   function trimUrlToken(token) {
-    var value = token;
-    while (value.length > 0) {
-      var last = value.charAt(value.length - 1);
+    if (!token) return "";
+    var counts = { "(": 0, ")": 0, "[": 0, "]": 0, "{": 0, "}": 0 };
+    for (var i = 0; i < token.length; i += 1) {
+      var c = token.charAt(i);
+      if (counts[c] !== undefined) counts[c] += 1;
+    }
+    var end = token.length;
+    while (end > 0) {
+      var last = token.charAt(end - 1);
       if (TRAILING_PUNCT.indexOf(last) !== -1) {
-        value = value.slice(0, -1);
+        end -= 1;
         continue;
       }
       var opener = PAIRED_CLOSERS[last];
-      if (opener) {
-        var closes = value.split(last).length - 1;
-        var opens = value.split(opener).length - 1;
-        if (closes > opens) {
-          value = value.slice(0, -1);
-          continue;
-        }
+      if (opener && counts[last] > counts[opener]) {
+        counts[last] -= 1;
+        end -= 1;
+        continue;
       }
       break;
     }
-    return value;
+    return token.slice(0, end);
   }
 
   function isSocialPermalink(urlStr) {
@@ -382,12 +385,13 @@
     originalInput: "",
     privateNote: "",
     sourceForm: null,
-    selectedLinks: {},
-    mode: "links",
     title: "",
     attribution: "",
     referenceUrl: "",
-    coverage: "excerpt"
+    coverage: "excerpt",
+    socialMode: "article_only",
+    selectedArticleUrl: "",
+    postPermalink: ""
   };
 
   function showBaseSheet() {
@@ -576,7 +580,7 @@
     return box;
   }
 
-  function buildSourceTextForm(preview, includeBack) {
+  function buildSourceTextForm(preview) {
     var form = document.createElement("form");
     form.method = "post";
     form.action = "/capture/text";
@@ -675,10 +679,6 @@
     cancelBtn.addEventListener("click", closeSheet);
     actions.appendChild(cancelBtn);
 
-    if (includeBack) {
-      // Nothing extra needed; mode tabs live above.
-    }
-
     var submitBtn = el("button", "btn primary", "Save source text for analysis");
     submitBtn.type = "submit";
     actions.appendChild(submitBtn);
@@ -713,13 +713,16 @@
 
     var embedded = preview.embedded_urls || [];
     var outbound = embedded.filter(function (u) { return !u.is_social_permalink; });
-    var linkChoices = outbound.length ? outbound : embedded;
+    var linkChoices = outbound;
 
     if (!sheetState.selectedArticleUrl && linkChoices.length) {
       sheetState.selectedArticleUrl = linkChoices[0].canonical;
     }
     if (!sheetState.postPermalink && preview.suggested_reference_url) {
       sheetState.postPermalink = preview.suggested_reference_url;
+    }
+    if (!linkChoices.length && preview.suggested_reference_url && sheetState.socialMode === "article_only") {
+      sheetState.socialMode = "post_only";
     }
 
     var modeInput = document.createElement("input");
@@ -780,6 +783,15 @@
       li.appendChild(label);
       destList.appendChild(li);
       destRadios.push(rb);
+    }
+    if (!linkChoices.length) {
+      destFieldset.appendChild(
+        el(
+          "p",
+          "meta",
+          "No outbound article link was detected separate from the post permalink. Choose Post itself only to analyze this post."
+        )
+      );
     }
     destFieldset.appendChild(destList);
     form.appendChild(destFieldset);
@@ -970,7 +982,7 @@
     } else if (preview.kind === "prose_plain") {
       if (titleEl) titleEl.textContent = "Review pasted source text";
       if (subtitleEl) subtitleEl.textContent = "Confirm title, attribution, and coverage before saving.";
-      previewContainer.appendChild(buildSourceTextForm(preview, false));
+      previewContainer.appendChild(buildSourceTextForm(preview));
     } else {
       if (titleEl) titleEl.textContent = "No source items were saved";
       if (subtitleEl) subtitleEl.textContent = "Use one public HTTP or HTTPS URL per line, or switch to Paste source text.";
@@ -979,9 +991,9 @@
       }));
     }
     openSheet();
-    var firstHeading = previewContainer.querySelector("button, textarea, input, select");
-    if (firstHeading && typeof firstHeading.focus === "function") {
-      firstHeading.focus();
+    var firstControl = previewContainer.querySelector("button, textarea, input, select");
+    if (firstControl && typeof firstControl.focus === "function") {
+      firstControl.focus();
     }
   }
 
@@ -1018,8 +1030,6 @@
     sheetState.attribution = "";
     sheetState.referenceUrl = "";
     sheetState.coverage = "excerpt";
-    sheetState.selectedLinks = {};
-    sheetState.mode = "links";
     sheetState.socialMode = "article_only";
     sheetState.selectedArticleUrl = "";
     sheetState.postPermalink = "";
@@ -1054,12 +1064,21 @@
       }
       if ((local.kind === "url_batch" || local.kind === "mixed_batch") && !hasConnectSrc() && allowServerBatchPreview) {
         event.preventDefault();
-        var prevAction = form.action;
-        form.action = "/capture/preview";
+        var previewBtn = form.querySelector('button[formaction="/capture/preview"]');
+        if (!previewBtn) {
+          previewBtn = document.createElement("button");
+          previewBtn.type = "submit";
+          previewBtn.setAttribute("formaction", "/capture/preview");
+          previewBtn.hidden = true;
+          form.appendChild(previewBtn);
+        }
         bypassOnce = true;
-        if (typeof form.requestSubmit === "function") form.requestSubmit();
-        else form.submit();
-        form.action = prevAction;
+        if (typeof form.requestSubmit === "function") {
+          form.requestSubmit(previewBtn);
+        } else {
+          form.action = "/capture/preview";
+          form.submit();
+        }
         return;
       }
       event.preventDefault();

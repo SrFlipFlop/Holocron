@@ -90,7 +90,7 @@
   }
 
   function isSafeLocalUrl(url) {
-    return typeof url === "string" && url.charAt(0) === "/" && url.charAt(1) !== "/";
+    return typeof url === "string" && url.charAt(0) === "/" && url.charAt(1) !== "/" && url.charAt(1) !== "\\";
   }
 
   function clear(node) {
@@ -304,6 +304,25 @@
     primary.appendChild(panelHost);
     activateTab(state.activeTab);
 
+    function buildPairedLinksSection(heading, entries) {
+      if (!entries || !entries.length) {
+        return null;
+      }
+      var wrap = el("section", "hr-history reader-paired-links");
+      wrap.appendChild(el("div", "reader-section-label", heading));
+      for (var i = 0; i < entries.length; i += 1) {
+        var entry = entries[i];
+        if (isSafeLocalUrl(entry.url)) {
+          var p = el("p", "");
+          var a = el("a", "", entry.title || ("Source item #" + entry.id));
+          a.href = entry.url;
+          p.appendChild(a);
+          wrap.appendChild(p);
+        }
+      }
+      return wrap;
+    }
+
     var notesSection = buildNotesSection(data.personal_notes);
     if (notesSection) {
       primary.appendChild(notesSection);
@@ -312,35 +331,32 @@
       var scopeCard = el("p", "hr-notice reader-scope-notice", data.scope_notice);
       primary.insertBefore(scopeCard, primary.firstChild);
     }
-    if (data.paired_articles && data.paired_articles.length) {
-      var paWrap = el("section", "hr-history reader-paired-links");
-      paWrap.appendChild(el("div", "reader-section-label", "Linked article (separate source item)"));
-      for (var pa = 0; pa < data.paired_articles.length; pa += 1) {
-        var paEntry = data.paired_articles[pa];
-        if (isSafeLocalUrl(paEntry.url)) {
-          var paP = el("p", "");
-          var paA = el("a", "", paEntry.title || ("Source item #" + paEntry.id));
-          paA.href = paEntry.url;
-          paP.appendChild(paA);
-          paWrap.appendChild(paP);
-        }
-      }
-      primary.appendChild(paWrap);
+    var pairedArtSection = buildPairedLinksSection("Linked article (separate source item)", data.paired_articles);
+    if (pairedArtSection) {
+      primary.appendChild(pairedArtSection);
     }
-    if (data.paired_posts && data.paired_posts.length) {
-      var ppWrap = el("section", "hr-history reader-paired-links");
-      ppWrap.appendChild(el("div", "reader-section-label", "Related pasted social post (separate source item)"));
-      for (var pp = 0; pp < data.paired_posts.length; pp += 1) {
-        var ppEntry = data.paired_posts[pp];
-        if (isSafeLocalUrl(ppEntry.url)) {
-          var ppP = el("p", "");
-          var ppA = el("a", "", ppEntry.title || ("Source item #" + ppEntry.id));
-          ppA.href = ppEntry.url;
-          ppP.appendChild(ppA);
-          ppWrap.appendChild(ppP);
+    var pairedPostSection = buildPairedLinksSection("Related pasted social post (separate source item)", data.paired_posts);
+    if (pairedPostSection) {
+      primary.appendChild(pairedPostSection);
+    }
+    if (data.mentioned_links && data.mentioned_links.length) {
+      var mWrap = el("section", "hr-history reader-mentioned-links");
+      mWrap.appendChild(el("div", "reader-section-label", "Links mentioned in this post (not read in this item)"));
+      var mList = el("ul", "");
+      for (var ml = 0; ml < data.mentioned_links.length; ml += 1) {
+        var mUrl = data.mentioned_links[ml];
+        if (isSafeHttpUrl(mUrl)) {
+          var mLi = el("li", "");
+          var mA = el("a", "", mUrl);
+          mA.href = mUrl;
+          mA.target = "_blank";
+          mA.rel = "noopener noreferrer";
+          mLi.appendChild(mA);
+          mList.appendChild(mLi);
         }
       }
-      primary.appendChild(ppWrap);
+      mWrap.appendChild(mList);
+      primary.appendChild(mWrap);
     }
 
     secondary.appendChild(el("div", "reader-section-label", "Key takeaways & evidence"));

@@ -209,21 +209,53 @@ def run_mobile(browser, viewport) -> None:
             assert "MOBILE-PRIVATE-NOTE-88" in page.inner_text("main")
             assert_layout_and_controls(page, viewport, "mobile:saved-item")
 
-            # 2. Mixed batch via mobile sheet previews then submits -> #capture-outcome visible at top
+            # 2. Plain prose via mobile sheet opens prefilled source-text review & Cancel queues nothing
             page.goto(base + "/")
             page.click("#mob-capture-fab")
             page.wait_for_selector("#capture-sheet:not([hidden])")
-            page.fill("#mobile-capture-url", "https://example.com/mob-one\nhttp://localhost/bad-mob")
+            mob_plain = "Mobile plain prose line one\nSecond line with no external links at all."
+            page.fill("#mobile-capture-url", mob_plain)
+            page.click('#capture-sheet button[type="submit"]')
+            page.wait_for_selector("#capture-sheet-preview:not([hidden])")
+            assert page.input_value("#sheet-text-source") == mob_plain
+            assert_layout_and_controls(page, viewport, "mobile:plain-prose-review")
+            page.click('#capture-sheet-preview button:has-text("Cancel")')
+            assert _item_count(database) == 1
+
+            # 3. Mixed batch (with duplicate + invalid) via mobile sheet previews then submits -> #capture-outcome visible at top
+            page.goto(base + "/")
+            page.click("#mob-capture-fab")
+            page.wait_for_selector("#capture-sheet:not([hidden])")
+            page.fill(
+                "#mobile-capture-url",
+                "https://example.com/mob-one\nhttps://example.com/mob-one#dup\nhttp://localhost/bad-mob",
+            )
             page.click('#capture-sheet button[type="submit"]')
             page.wait_for_selector("#capture-preview, #capture-sheet-preview:not([hidden])")
             preview_sel = "#capture-preview" if page.locator("#capture-preview").count() else "#capture-sheet-preview"
-            assert "1 new · 0 duplicate · 1 invalid" in page.inner_text(preview_sel)
+            assert "1 new · 1 duplicate · 1 invalid" in page.inner_text(preview_sel)
             assert_layout_and_controls(page, viewport, "mobile:batch-preview")
             page.click(f'{preview_sel} button[type="submit"].primary')
             page.wait_for_url("**/inbox?batch=*")
             assert "Batch capture summary" in page.inner_text("#capture-outcome")
             assert "Fix rejected lines" in page.inner_text("#capture-outcome")
             assert_layout_and_controls(page, viewport, "mobile:batch-outcome")
+
+            # 4. Restart server on mobile and verify saved item persists
+            ctx.close()
+            stop_loopback_server(server, thread)
+            server, thread, base = start_loopback_server(database, password)
+            ctx = browser.new_context(
+                viewport=viewport,
+                http_credentials={"username": "owner", "password": password},
+            )
+            page = ctx.new_page()
+            page.set_default_timeout(10000)
+            attach_error_listeners(page, errors)
+            page.goto(base + "/items/1")
+            assert "Origin: Owner-supplied social post" in page.inner_text("main")
+            assert "MOBILE-PRIVATE-NOTE-88" in page.inner_text("main")
+            assert_layout_and_controls(page, viewport, "mobile:after-restart")
 
             assert not errors, f"Mobile capture UX errors: {errors}"
             ctx.close()

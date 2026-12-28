@@ -136,8 +136,6 @@ def record_reference_link(connection, post_item_id, article_item_id, *, note, no
     retains its own source version, analysis, evidence passages, and citations.
     """
     article_item_id = terminal_item(connection, article_item_id, forbidden=(post_item_id,))
-    if post_item_id == article_item_id:
-        raise ValueError("Post and linked article must be separate source items.")
     existing = connection.execute(
         "SELECT relation FROM source_associations WHERE origin_item_id = ? AND target_item_id = ?",
         (post_item_id, article_item_id),
@@ -187,7 +185,7 @@ def paired_counts_map(connection, item_ids):
     """Batch fetch paired article/post counts for Ready cards."""
     ids = [int(i) for i in item_ids]
     if not ids:
-        return {}, {}
+        return {}, {}, {}
     placeholders = ",".join("?" for _ in ids)
     articles_by_post = {}
     for origin_id, count in connection.execute(

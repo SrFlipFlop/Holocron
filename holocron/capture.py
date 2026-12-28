@@ -366,6 +366,32 @@ def supply_source_text(
 
 
 VALID_SOCIAL_CAPTURE_MODES = ("article_only", "post_only", "both")
+MAX_PLATFORM_LENGTH = 40
+MAX_CANDIDATE_LABEL_LENGTH = 200
+
+
+def _ensure_article_item(connection, url_canon, url_raw, *, capture_provenance, note, now):
+    """Create or reuse a canonical article item and ensure one personal acquisition job."""
+    connection.execute(
+        "INSERT OR IGNORE INTO source_items (canonical_url, original_url, created_at) VALUES (?, ?, ?)",
+        (url_canon, url_raw, now),
+    )
+    raw_article_id = connection.execute(
+        "SELECT id FROM source_items WHERE canonical_url = ?",
+        (url_canon,),
+    ).fetchone()[0]
+    article_id = source_links.terminal_item(connection, raw_article_id)
+    connection.execute(
+        "INSERT INTO captures (item_id, original_url, note, provenance, captured_at) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (article_id, url_raw, note, capture_provenance, now),
+    )
+    source_links.ensure_acquisition_job(connection, article_id, "personal", now=now)
+    connection.execute(
+        "UPDATE source_items SET status = 'captured' WHERE id = ? AND status = 'discovered'",
+        (article_id,),
+    )
+    return article_id
 
 
 def _clean_outbound_candidates(outbound_links, *, exclude_canonical=None):
@@ -382,8 +408,10 @@ def _clean_outbound_candidates(outbound_links, *, exclude_canonical=None):
         if canon in seen:
             continue
         seen.add(canon)
-        label = raw.get("label", canon) if isinstance(raw, dict) else canon
-        cleaned.append({"url": canon, "label": str(label)[:200]})
+        label = str(raw.get("label", canon) if isinstance(raw, dict) else canon)
+        if len(label) > MAX_CANDIDATE_LABEL_LENGTH:
+            raise ValueError(f"Link label must be {MAX_CANDIDATE_LABEL_LENGTH} characters or fewer.")
+        cleaned.append({"url": canon, "label": label})
     return cleaned
 
 
@@ -447,10 +475,12 @@ def capture_pasted_social_post(
                 f"{source_versions.MAX_SOURCE_TEXT_LENGTH:,}-character limit. Nothing was clipped or saved."
             )
 
+    if not isinstance(platform, str) or len(platform.strip()) > MAX_PLATFORM_LENGTH:
+        raise ValueError(f"Platform name must be {MAX_PLATFORM_LENGTH} characters or fewer.")
     resolved_platform = (
         social.platform_name(permalink_canon)
         if permalink_canon and social.is_social_host(permalink_canon)
-        else ((platform or "").strip()[:40] or "Social")
+        else (platform.strip() or "Social")
     )
     cleaned_candidates = _clean_outbound_candidates(outbound_links, exclude_canonical=permalink_canon)
     if selected_canon and not any(c["url"] == selected_canon for c in cleaned_candidates):
@@ -461,15 +491,14 @@ def capture_pasted_social_post(
         connection.execute("BEGIN IMMEDIATE")
 
         if mode == "article_only":
-            connection.execute(
-                "INSERT OR IGNORE INTO source_items (canonical_url, original_url, created_at) VALUES (?, ?, ?)",
-                (selected_canon, selected_clean, now),
+            article_id = _ensure_article_item(
+                connection,
+                selected_canon,
+                selected_clean,
+                capture_provenance="pasted social post (article only)",
+                note=note,
+                now=now,
             )
-            raw_article_id = connection.execute(
-                "SELECT id FROM source_items WHERE canonical_url = ?",
-                (selected_canon,),
-            ).fetchone()[0]
-            article_id = source_links.terminal_item(connection, raw_article_id)
 
             origin_id = None
             if permalink_canon:
@@ -520,16 +549,6 @@ def capture_pasted_social_post(
                 now=now,
             )
             source_links.finalize_resolved_origin(connection, origin_id, now=now)
-            connection.execute(
-                "INSERT INTO captures (item_id, original_url, note, provenance, captured_at) "
-                "VALUES (?, ?, ?, 'pasted social post (article only)', ?)",
-                (article_id, selected_clean, note, now),
-            )
-            source_links.ensure_acquisition_job(connection, article_id, "personal", now=now)
-            connection.execute(
-                "UPDATE source_items SET status = 'captured' WHERE id = ? AND status = 'discovered'",
-                (article_id,),
-            )
             return {
                 "mode": "article_only",
                 "article_item_id": article_id,
@@ -596,41 +615,32 @@ def capture_pasted_social_post(
             reuse_policy="strict",
         )
         resolution_state = "pasted_post_only" if mode == "post_only" else "pasted_post_both"
-        social.save_context(
-            connection,
-            post_item_id,
-            platform=resolved_platform,
-            author=attribution.strip(),
-            title=title.strip(),
-            commentary=prepared.normalized_text,
-            commentary_coverage=coverage,
-            observed_at=now,
-            resolution_state=resolution_state,
-            candidates=cleaned_candidates,
-        )
+        existing_ctx = social.get_context(connection, post_item_id)
+        if existing_ctx is None or existing_ctx["resolution_state"] in ("pasted_post_only", "pasted_post_both", "needs_selection"):
+            social.save_context(
+                connection,
+                post_item_id,
+                platform=resolved_platform,
+                author=attribution.strip(),
+                title=title.strip(),
+                commentary=prepared.normalized_text,
+                commentary_coverage=coverage,
+                observed_at=now,
+                resolution_state=resolution_state,
+                candidates=cleaned_candidates,
+            )
 
         if mode == "post_only":
             return {"mode": "post_only", "post_item_id": post_item_id}
 
         # mode == 'both': create/reuse separate article item and link with non-resolving pair relation.
-        connection.execute(
-            "INSERT OR IGNORE INTO source_items (canonical_url, original_url, created_at) VALUES (?, ?, ?)",
-            (selected_canon, selected_clean, now),
-        )
-        raw_article_id = connection.execute(
-            "SELECT id FROM source_items WHERE canonical_url = ?",
-            (selected_canon,),
-        ).fetchone()[0]
-        article_id = source_links.terminal_item(connection, raw_article_id)
-        connection.execute(
-            "INSERT INTO captures (item_id, original_url, note, provenance, captured_at) "
-            "VALUES (?, ?, ?, 'pasted social post (linked article)', ?)",
-            (article_id, selected_clean, note, now),
-        )
-        source_links.ensure_acquisition_job(connection, article_id, "personal", now=now)
-        connection.execute(
-            "UPDATE source_items SET status = 'captured' WHERE id = ? AND status = 'discovered'",
-            (article_id,),
+        article_id = _ensure_article_item(
+            connection,
+            selected_canon,
+            selected_clean,
+            capture_provenance="pasted social post (linked article)",
+            note=note,
+            now=now,
         )
         source_links.record_reference_link(connection, post_item_id, article_id, note=note, now=now)
         return {

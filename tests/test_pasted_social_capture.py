@@ -427,6 +427,72 @@ class PastedSocialCaptureTest(unittest.TestCase):
         _, target_html, _ = self.request(f"/items/{resolved_id}")
         self.assertIn("RECOVERED-ARTICLE-89", target_html)
 
+    def test_review_fix_regressions_security_and_contracts(self):
+        import time
+
+        # 1. paired_counts_map returns 3-tuple when item_ids is empty
+        with app.connect(self.database) as conn:
+            self.assertEqual(source_links.paired_counts_map(conn, []), ({}, {}, {}))
+
+        # 2. O(n) URL trimming with 40,000 closing parens completes quickly
+        start = time.monotonic()
+        trimmed = capture_triage.extract_embedded_urls("https://example.com/" + ")" * 40_000)
+        elapsed = time.monotonic() - start
+        self.assertLess(elapsed, 0.5)
+        self.assertEqual([u.canonical for u in trimmed], ["https://example.com/"])
+
+        # 3. Over-length platform (> 40 chars) is rejected instead of silently clipped
+        st, _, body = self._post(
+            "/capture/social",
+            {
+                "mode": "post_only",
+                "source_text": "Valid synthetic post text with enough characters to pass minimum.",
+                "coverage": "excerpt",
+                "platform": "P" * 45,
+            },
+        )
+        self.assertEqual(st, 400)
+        self.assertIn("40 characters or fewer", body)
+
+        # 4. /capture/social rejects > 40,000 char source_text cleanly before link extraction
+        big_paren_text = "https://example.com/" + ")" * 40_050
+        st, _, body = self._post(
+            "/capture/social",
+            {
+                "mode": "post_only",
+                "source_text": big_paren_text,
+                "coverage": "excerpt",
+            },
+        )
+        self.assertEqual(st, 400)
+        self.assertIn("40,000", body)
+
+        # 5. Permalink-only paste does NOT prefill selected_url with post_permalink in HTML preview
+        permalink_only = "Sharing my thread https://www.linkedin.com/posts/alice-only-permalink-89"
+        st, _, html_body = self._post(
+            "/capture/preview",
+            {"url": permalink_only, "note": ""},
+        )
+        self.assertEqual(st, 200)
+        self.assertNotIn('name="selected_url" value="https://www.linkedin.com/posts/alice-only-permalink-89"', html_body)
+        self.assertIn("No outbound article link was detected separate from the post permalink", html_body)
+
+        # 6. workspace_reader.js rejects /\ prefix and renders mentioned_links
+        st, _, js = self._get_js("/assets/workspace-reader.js")
+        self.assertEqual(st, 200)
+        self.assertIn('url.charAt(1) !== "\\\\"', js)
+        self.assertIn("data.mentioned_links", js)
+
+    def _get_js(self, path):
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=10)
+        try:
+            token = base64.b64encode(b"owner:test-secret").decode("ascii")
+            conn.request("GET", path, headers={"Authorization": f"Basic {token}"})
+            resp = conn.getresponse()
+            return resp.status, dict(resp.getheaders()), resp.read().decode("utf-8", errors="replace")
+        finally:
+            conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()
