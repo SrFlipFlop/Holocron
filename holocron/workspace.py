@@ -77,10 +77,11 @@ _ICONS = {
 }
 
 
-def _holocron_mark(spinning=False):
+def _holocron_mark(spinning=False, *, slot=''):
     cls = 'holo-mark spin' if spinning else 'holo-mark'
+    slot_attr = f' data-holo-mark="{_esc(slot)}"' if slot else ''
     return (
-        f'<span class="{cls}" aria-hidden="true">'
+        f'<span class="{cls}"{slot_attr} aria-hidden="true">'
         '<svg width="24" height="24" viewBox="0 0 24 24" fill="none">'
         '<g class="hm-outer"><polygon points="12,2 21,7 21,17 12,22 3,17 3,7" '
         'stroke="#4cc9f0" stroke-width="1.5" fill="rgba(76,201,240,0.08)"/></g>'
@@ -326,7 +327,9 @@ def engine_status(ctx):
     else:
         usage_line = 'Idle'
 
-    return {
+    waiting = ctx["waiting_count"]
+    running = ctx["running_count"]
+    payload = {
         **info,
         "usage_line": usage_line,
         "auth": f"Provider authentication pause: {auth}. Reconnect or resolve eligibility, then retry the job in Queue." if auth else "",
@@ -336,12 +339,20 @@ def engine_status(ctx):
             "Background analysis is paused. Links and notes are saved. Queued background work "
             "will resume when analysis is enabled. An active analysis may finish."
         ),
+        "total_items": ctx["total_items"],
         "ready": ctx["ready_count"], "blocked": ctx["blocked_count"], "working": ctx["working_count"],
-        "jobs": f'{ctx["waiting_count"]} waiting · {ctx["running_count"]} running',
+        "waiting": waiting, "running": running,
+        "sources": ctx["sources_count"], "priorities": ctx["priorities_count"],
+        "waiting_label": f'{waiting} waiting {"job" if waiting == 1 else "jobs"}',
+        "spinning": bool(info["is_live"] and (running or waiting)),
+        "mob_spinning": bool(info["is_live"] and running),
+        "active_work": bool(ctx["working_count"] or running or waiting),
+        "jobs": f'{waiting} waiting · {running} running',
         "model": ctx["model"], "credentials": cred_label,
         "measured": measured_text, "estimated": estimated_text, "unavailable": unavailable_text,
         "local": _attempt_word(usage["no_inference_attempts"]),
     }
+    return payload
 
 
 def _render_engine_drawer(ctx, status_info):
@@ -552,7 +563,7 @@ def _render_first_run_setup(credentials_present, model):
     )
 
 
-def page(title, body, active='', *, shell=None, include_script=True, include_reader=False):
+def page(title, body, active='', *, shell=None, include_script=True, include_reader=False, live_route='', live_item_id=None, live_version=''):
     """Wrap server-rendered content in the responsive dark Holocron workspace shell."""
     active = active or {
         'Home': '/',
@@ -587,8 +598,8 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
     eng_active = active == '/backlog'
     blocked_count = ctx['blocked_count']
     blocked_badge = (
-        f'<span class="pill blocked side-count">{blocked_count}</span>'
-        if blocked_count else '<span class="muted side-count">0</span>'
+        f'<span class="pill blocked side-count" data-live-count="blocked_count">{blocked_count}</span>'
+        if blocked_count else '<span class="muted side-count" data-live-count="blocked_count">0</span>'
     )
     topics_html = ''.join(
         f'<a class="side-btn{" active" if topic_filter == tname else ""}" '
@@ -602,7 +613,7 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
     sidebar = (
         '<aside class="sidebar desktop-only" aria-label="Workspace">'
         '<div class="brand-row">'
-        f'<a class="brand-link" href="/">{_holocron_mark(is_live and bool(ctx["running_count"] or ctx["waiting_count"]))}'
+        f'<a class="brand-link" href="/">{_holocron_mark(is_live and bool(ctx["running_count"] or ctx["waiting_count"]), slot="desktop")}'
         '<span class="brand-name side-label">Holocron</span></a>'
         '<button class="collapse-btn" id="sidebar-toggle" type="button" '
         'aria-expanded="true" aria-label="Minimize sidebar" title="Minimize sidebar ([)">«</button>'
@@ -610,16 +621,16 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
         '<nav class="side-nav" aria-label="Primary">'
         f'<a class="side-btn{" active" if home_active else ""}" href="/"{_current_attr(home_active)} title="Home">'
         f'<span class="side-btn-left">{_ICONS["home"]}<span class="side-label">Home</span></span>'
-        f'<span class="muted side-count">{ctx["total_items"]}</span></a>'
+        f'<span class="muted side-count" data-live-count="total_items">{ctx["total_items"]}</span></a>'
         f'<a class="side-btn{" active" if lib_active else ""}" href="/library"{_current_attr(lib_active)} title="Library">'
         f'<span class="side-btn-left">{_ICONS["library"]}<span class="side-label">Library</span></span>'
-        f'<span class="muted side-count">{ctx["ready_count"]}</span></a>'
+        f'<span class="muted side-count" data-live-count="ready_count">{ctx["ready_count"]}</span></a>'
         f'<a class="side-btn{" active" if src_active else ""}" href="/sources"{_current_attr(src_active)} title="Sources">'
         f'<span class="side-btn-left">{_ICONS["sources"]}<span class="side-label">Sources</span></span>'
-        f'<span class="muted side-count">{ctx["sources_count"]}</span></a>'
+        f'<span class="muted side-count" data-live-count="sources_count">{ctx["sources_count"]}</span></a>'
         f'<a class="side-btn{" active" if prio_active else ""}" href="/priorities"{_current_attr(prio_active)} title="Priorities">'
         f'<span class="side-btn-left">{_ICONS["priorities"]}<span class="side-label">Priorities</span></span>'
-        f'<span class="muted side-count">{ctx["priorities_count"]}</span></a>'
+        f'<span class="muted side-count" data-live-count="priorities_count">{ctx["priorities_count"]}</span></a>'
         f'<a class="side-btn{" active" if read_active else ""}" href="/reading"{_current_attr(read_active)} title="Read now">'
         f'<span class="side-btn-left">{_ICONS["reading"]}<span class="side-label">Read now</span></span></a>'
         '<div class="side-group">Status</div>'
@@ -630,11 +641,11 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
         f'<a class="side-btn{" active" if status_filter == "ready" else ""}" '
         f'href="/?status=ready"{_current_attr(status_filter == "ready")} title="Ready ({ctx["ready_count"]})">'
         '<span class="side-btn-left"><span class="dot ready" aria-hidden="true"></span>'
-        f'<span class="side-label">Ready</span></span><span class="muted side-count">{ctx["ready_count"]}</span></a>'
+        f'<span class="side-label">Ready</span></span><span class="muted side-count" data-live-count="ready_count">{ctx["ready_count"]}</span></a>'
         f'<a class="side-btn{" active" if status_filter == "working" else ""}" '
         f'href="/?status=working"{_current_attr(status_filter == "working")} title="Working ({ctx["working_count"]})">'
         '<span class="side-btn-left"><span class="dot working" aria-hidden="true"></span>'
-        f'<span class="side-label">Working</span></span><span class="muted side-count">{ctx["working_count"]}</span></a>'
+        f'<span class="side-label">Working</span></span><span class="muted side-count" data-live-count="working_count">{ctx["working_count"]}</span></a>'
         '<div class="side-group">Topics</div>'
         f'<div class="side-topics">{topics_html}</div>'
         '</nav>'
@@ -650,7 +661,7 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
 
     mob_header = (
         '<header class="mob-header mobile-only">'
-        f'<div class="mob-header-left">{_holocron_mark(is_live and bool(ctx["running_count"]))}'
+        f'<div class="mob-header-left">{_holocron_mark(is_live and bool(ctx["running_count"]), slot="mobile")}'
         f'<strong class="mob-header-title">{_esc(title)}</strong></div>'
         f'<a class="btn sm mob-status-pill" id="mob-engine-pill" href="/backlog" '
         'data-open-engine aria-controls="engine-drawer" aria-expanded="false">'
@@ -682,7 +693,7 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
         '<nav class="mob-tabbar mobile-only" aria-label="Mobile navigation">'
         f'<a class="{"active" if active == "/" else ""}" href="/"{_current_attr(active == "/")}>'
         f'{_ICONS["home"]}<span>Home</span>'
-        f'{("<span class=\"mb-badge\" aria-hidden=\"true\"></span>" if blocked_count else "")}</a>'
+        f'<span class="mb-badge" data-live-blocked-badge aria-hidden="true"{"" if blocked_count else " hidden"}></span></a>'
         f'<a class="{"active" if lib_active else ""}" href="/library"{_current_attr(lib_active)}>'
         f'{_ICONS["library"]}<span>Library</span></a>'
         f'<a class="{"active" if src_active else ""}" href="/sources"{_current_attr(src_active)}>'
@@ -720,7 +731,7 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
         '</div></form></div></div>'
     )
 
-    use_reader = include_script and include_reader and ' data-open-reader="' in body
+    use_reader = include_script and include_reader and (live_route == 'home' or ' data-open-reader="' in body)
     reader_overlay = (
         '<div class="overlay right reader-overlay" id="reader-overlay" hidden '
         'role="dialog" aria-modal="true" aria-labelledby="reader-title">'
@@ -744,13 +755,28 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
     script_tag = '<script src="/assets/workspace-shell.js" defer></script>' if include_script else ''
     if use_reader:
         script_tag += '<script src="/assets/workspace-reader.js" defer></script>'
+    live_attrs = ''
+    if live_route:
+        live_attrs += f' data-live-route="{_esc(live_route)}"'
+        if live_version:
+            live_attrs += f' data-live-version="{_esc(live_version)}"'
+        if live_item_id is not None:
+            live_attrs += f' data-live-item="{int(live_item_id)}"'
+    stale_banner = (
+        '<div class="live-stale-banner" id="workspace-live-stale" role="status" aria-live="polite" hidden>'
+        '<span>Connection lost — showing last known status.</span>'
+        '<button type="button" class="btn ghost sm" data-live-retry>Retry now</button>'
+        '</div>'
+        if live_route
+        else ''
+    )
     return (
         f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">'
         f'<title>{_esc(title)} · Holocron</title><style>{css}</style></head><body>'
         '<a class="skip-link" href="#content">Skip to content</a>'
-        f'<div class="app-layout" id="app-layout">{sidebar}'
-        f'<div class="main-area">{mob_header}{drop_header}'
+        f'<div class="app-layout" id="app-layout"{live_attrs}>{sidebar}'
+        f'<div class="main-area">{mob_header}{drop_header}{stale_banner}'
         f'<main id="content" class="content-pad">{body}</main></div></div>'
         f'{mob_nav}{capture_sheet}{engine_drawer}{reader_overlay}{script_tag}</body></html>'
     )
@@ -928,7 +954,7 @@ def _source_list(items):
                     item['job'], (item['job'] or 'Not queued for analysis').replace('_', ' '))
         if item['job'] == 'running' and item['status'] in ('preparing', 'analyzing'):
             work = state
-        body += (f'<article class="source-row"><span class="source-glyph" aria-hidden="true">▤</span><div>'
+        body += (f'<article class="source-row" data-item-id="{item["id"]}"><span class="source-glyph" aria-hidden="true">▤</span><div>'
                  f'<h3><a href="/items/{item["id"]}">{_esc(item["title"])}</a></h3>'
                  f'<p class="meta">{_esc(state)} · {_esc(work)}</p>')
         if item.get('eligibility'):
@@ -1298,17 +1324,18 @@ def render(connection, path, *, credentials=None, shell=None):
             clear_links = ' <a class="btn ghost sm" href="/">Clear</a>'
         mob_filters = (
             '<div class="mob-filter-bar mobile-only" aria-label="Status filters">'
-            f'<a class="btn sm{" primary" if not status_filter and not topic_filter else ""}" href="/">All ({counts["total_items"]})</a>'
-            f'<a class="btn sm{" primary" if status_filter == "blocked" else ""}" href="/?status=blocked">5s fix ({counts["blocked_count"]})</a>'
-            f'<a class="btn sm{" primary" if status_filter == "ready" else ""}" href="/?status=ready">Ready ({counts["ready_count"]})</a>'
-            f'<a class="btn sm{" primary" if status_filter == "working" else ""}" href="/?status=working">Working ({counts["working_count"]})</a>'
+            f'<a class="btn sm{" primary" if not status_filter and not topic_filter else ""}" href="/">All (<span data-live-filter-count="total_items">{counts["total_items"]}</span>)</a>'
+            f'<a class="btn sm{" primary" if status_filter == "blocked" else ""}" href="/?status=blocked">5s fix (<span data-live-filter-count="blocked_count">{counts["blocked_count"]}</span>)</a>'
+            f'<a class="btn sm{" primary" if status_filter == "ready" else ""}" href="/?status=ready">Ready (<span data-live-filter-count="ready_count">{counts["ready_count"]}</span>)</a>'
+            f'<a class="btn sm{" primary" if status_filter == "working" else ""}" href="/?status=working">Working (<span data-live-filter-count="working_count">{counts["working_count"]}</span>)</a>'
             '</div>'
         )
+        waiting_label = f'{waiting} waiting {"job" if waiting == 1 else "jobs"}'
         body = (
             mob_filters
             + '<div class="section-bar">'
             f'<div class="section-bar-left"><h1>{_esc(heading)}</h1>{clear_links}</div>'
-            f'<p class="meta">{waiting} waiting {"job" if waiting == 1 else "jobs"} · '
+            f'<p class="meta"><span data-engine-value="waiting_label">{waiting_label}</span> · '
             '<a href="/backlog">View work backlog</a> · <a href="/inbox">Inbox</a> · '
             '<a href="/review">Review</a> · <a href="/settings">Settings</a></p>'
             '</div>'
@@ -1324,32 +1351,38 @@ def render(connection, path, *, credentials=None, shell=None):
         )
         if show_first_run:
             body += _render_first_run_setup(credentials_present, snapshot.policy['model'])
-        if not status_filter and not topic_filter:
-            body += reading.home_card(connection)
+        reading_html = reading.home_card(connection) if (not status_filter and not topic_filter) else ''
+        body += f'<div data-live-region="home-reading">{reading_html}</div>'
         show_strip = not topic_filter and status_filter in ('', 'blocked')
-        body += recovery_ui.render_home_unblock_strip(
+        unblock_html = recovery_ui.render_home_unblock_strip(
             connection,
             limit=(PAGE_SIZE if status_filter == 'blocked' else 5) if show_strip else 0,
             offset=start if status_filter == 'blocked' else 0,
             blocked_count=counts['blocked_count'] if not status_filter else 0,
             reader_items=reader_items,
         )
+        body += f'<div data-live-region="home-unblock">{unblock_html}</div>'
+        revisits_html = ''
         if not status_filter and not topic_filter and current_page == 1:
             from . import revisits
-            body += revisits.ready_section(connection, back='home')
-        body += '<h2>Source items</h2>' + _bento_grid(items) + pager
+            revisits_html = revisits.ready_section(connection, back='home')
+        body += f'<div data-live-region="home-revisits">{revisits_html}</div>'
+        body += f'<div data-live-region="home-items"><h2>Source items</h2>{_bento_grid(items)}{pager}</div>'
+        topics_section = ''
         if not status_filter and not topic_filter and (proposals or pages):
-            body += (
+            topics_section = (
                 '<h2>Topics in your archive</h2>'
                 '<p class="meta">Membership comes from proposed topics and your corrections.</p>'
                 + _topic_cards(proposals, pages, overview=False)
             )
+        body += f'<div data-live-region="home-topics">{topics_section}</div>'
         return 'Home', body
 
+    waiting_label = f'{waiting} waiting {"job" if waiting == 1 else "jobs"}'
     body = (
         '<p class="eyebrow">COLLECT → UNDERSTAND → CONNECT</p><h1>Your reading queue</h1>'
         '<p class="lead">Capture what matters. Connect it through retained evidence and your review.</p>'
-        + _capture(expanded=True) + f'<p class="meta">{waiting} waiting {"job" if waiting == 1 else "jobs"} · '
+        + _capture(expanded=True) + f'<p class="meta"><span data-engine-value="waiting_label">{waiting_label}</span> · '
         '<a href="/backlog">View work backlog</a></p>'
         + _text_capture()
     )
@@ -1357,9 +1390,11 @@ def render(connection, path, *, credentials=None, shell=None):
     if batch_param.isdigit():
         body += _batch_report(connection, int(batch_param))
     body += _recent_batches(connection)
+    pause_html = ''
     if not snapshot.policy['analysis_enabled']:
-        body += ('<p class="warning"><strong>Background analysis is paused.</strong> '
-                 'Links and notes are saved. Queued background work will resume when analysis is enabled. '
-                 'An active analysis may finish. '
-                 '<a href="/settings">Enable analysis in Settings</a>.</p>')
-    return 'Source inbox', body + '<h2>Source items</h2>' + _source_list(items) + pager
+        pause_html = ('<p class="warning"><strong>Background analysis is paused.</strong> '
+                      'Links and notes are saved. Queued background work will resume when analysis is enabled. '
+                      'An active analysis may finish. '
+                      '<a href="/settings">Enable analysis in Settings</a>.</p>')
+    body += f'<div data-live-region="inbox-pause">{pause_html}</div>'
+    return 'Source inbox', body + f'<div data-live-region="inbox-items"><h2>Source items</h2>{_source_list(items)}{pager}</div>'

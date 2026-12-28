@@ -22,6 +22,8 @@
     width: readWidth(),
     activeTab: "brief",
     activeData: null,
+    activeItemId: null,
+    lastPayloadJson: null,
     requestSeq: 0,
     trigger: null,
   };
@@ -435,7 +437,97 @@
     return wrap;
   }
 
-  function renderPayload(data) {
+  function hasActiveBorrowedDraft() {
+    if (!borrowedCard || !bodyEl.contains(borrowedCard)) {
+      return false;
+    }
+    if (borrowedCard.querySelector('[data-su-form][data-su-dirty="1"]')) {
+      return true;
+    }
+    if (borrowedCard.contains(document.activeElement)) {
+      return true;
+    }
+    var inputs = borrowedCard.querySelectorAll("input, textarea, select");
+    for (var i = 0; i < inputs.length; i += 1) {
+      var input = inputs[i];
+      if (input.type === "hidden") {
+        continue;
+      }
+      if (input.tagName.toLowerCase() === "select") {
+        for (var j = 0; j < input.options.length; j += 1) {
+          if (input.options[j].selected !== input.options[j].defaultSelected) {
+            return true;
+          }
+        }
+      } else if (input.type === "checkbox" || input.type === "radio") {
+        if (input.checked !== input.defaultChecked) {
+          return true;
+        }
+      } else if (input.value !== input.defaultValue) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function handleAuthFailure(resp) {
+    if (resp.status === 401 || resp.status === 403) {
+      if (typeof window.__holocronHandleSessionLoss === "function") {
+        window.__holocronHandleSessionLoss();
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function captureReaderFocus() {
+    var activeEl = document.activeElement;
+    if (!activeEl || !bodyEl.contains(activeEl) || typeof activeEl.getAttribute !== "function") {
+      return null;
+    }
+    var tabKey = activeEl.getAttribute("data-rtab");
+    if (tabKey) {
+      return { kind: "tab", value: tabKey };
+    }
+    if (activeEl.id) {
+      return { kind: "id", value: activeEl.id };
+    }
+    var href = activeEl.getAttribute("href");
+    if (href) {
+      return { kind: "href", value: href };
+    }
+    return null;
+  }
+
+  function restoreReaderFocus(key) {
+    if (!key) {
+      return;
+    }
+    var target = null;
+    if (key.kind === "tab") {
+      target = bodyEl.querySelector('[data-rtab="' + key.value + '"]');
+    } else if (key.kind === "id") {
+      target = document.getElementById(key.value);
+    } else if (key.kind === "href") {
+      var links = bodyEl.querySelectorAll("a[href]");
+      for (var i = 0; i < links.length; i += 1) {
+        if (links[i].getAttribute("href") === key.value) {
+          target = links[i];
+          break;
+        }
+      }
+    }
+    if (target && typeof target.focus === "function") {
+      try {
+        target.focus({ preventScroll: true });
+      } catch (_err) {
+        target.focus();
+      }
+    }
+  }
+
+  function renderPayload(data, options) {
+    var preservePosition = Boolean(options && options.preservePosition);
     // An older page may still offer personal host approval after a scope change.
     var unblockCard = document.getElementById("smart-unblock-" + data.id);
     var banner = unblockCard && unblockCard.querySelector(".su-approve-banner");
@@ -443,7 +535,16 @@
       banner.remove();
       unblockCard.querySelector(".su-summary").textContent = data.blocker_summary || "Source status changed. Reload for details.";
     }
+    state.lastPayloadJson = JSON.stringify(data);
     state.activeData = data;
+    if (preservePosition && hasActiveBorrowedDraft()) {
+      return;
+    }
+    var savedScroll = preservePosition ? sheet.scrollTop : 0;
+    var focusKey = preservePosition ? captureReaderFocus() : null;
+    if (preservePosition && borrowedCard && bodyEl.contains(borrowedCard)) {
+      restoreCard();
+    }
     clear(bodyEl);
     bodyEl.appendChild(buildMetaRow(data));
     var titleEl = el("h2", "reader-title", data.title || "Source item");
@@ -467,7 +568,12 @@
     } else {
       bodyEl.appendChild(buildNonReadyView(data));
     }
-    sheet.scrollTop = 0;
+    if (preservePosition) {
+      sheet.scrollTop = savedScroll;
+      restoreReaderFocus(focusKey);
+    } else {
+      sheet.scrollTop = 0;
+    }
   }
 
   function renderError(itemId, message) {
@@ -487,6 +593,8 @@
     restoreCard();
     state.trigger = trigger || document.activeElement;
     state.activeTab = "brief";
+    state.activeItemId = String(itemId);
+    state.lastPayloadJson = null;
     state.requestSeq += 1;
     var seq = state.requestSeq;
     applyWidth(state.width);
@@ -511,16 +619,20 @@
 
     fetch("/items/" + encodeURIComponent(String(itemId)) + "/reader", {
       credentials: "same-origin",
-      headers: { Accept: "application/json" },
+      cache: "no-store",
+      headers: { Accept: "application/json", "X-Holocron-Live": "1" },
     })
       .then(function (resp) {
+        if (handleAuthFailure(resp)) {
+          return null;
+        }
         if (!resp.ok) {
           throw new Error("HTTP " + resp.status);
         }
         return resp.json();
       })
       .then(function (data) {
-        if (seq !== state.requestSeq || overlay.hidden) {
+        if (!data || seq !== state.requestSeq || overlay.hidden) {
           return;
         }
         renderPayload(data);
@@ -538,6 +650,8 @@
       return;
     }
     state.requestSeq += 1;
+    state.activeItemId = null;
+    state.lastPayloadJson = null;
     restoreCard();
     overlay.hidden = true;
     document.body.classList.remove("reader-open");
@@ -551,6 +665,63 @@
     }
     state.trigger = null;
   }
+
+  function refreshOpenReader() {
+    if (overlay.hidden || !state.activeItemId) {
+      return Promise.resolve();
+    }
+    var itemId = state.activeItemId;
+    var seq = state.requestSeq;
+    return fetch("/items/" + encodeURIComponent(String(itemId)) + "/reader", {
+      credentials: "same-origin",
+      cache: "no-store",
+      headers: { Accept: "application/json", "X-Holocron-Live": "1" },
+    })
+      .then(function (resp) {
+        if (handleAuthFailure(resp)) {
+          return null;
+        }
+        if (!resp.ok) {
+          return null;
+        }
+        return resp.json();
+      })
+      .then(function (data) {
+        if (!data || seq !== state.requestSeq || overlay.hidden || state.activeItemId !== itemId) {
+          return;
+        }
+        var serialized = JSON.stringify(data);
+        if (serialized === state.lastPayloadJson) {
+          return;
+        }
+        renderPayload(data, { preservePosition: true });
+      })
+      .catch(function () {
+        // Live stale banner is managed by workspace_shell.js.
+      });
+  }
+
+  function clearForSessionLoss() {
+    state.requestSeq += 1;
+    borrowedCard = null;
+    cardSlot = null;
+    clear(bodyEl);
+    state.activeData = null;
+    state.activeItemId = null;
+    state.lastPayloadJson = null;
+    state.trigger = null;
+    overlay.hidden = true;
+    document.body.classList.remove("reader-open");
+    document.body.classList.remove("resizing-sheet");
+  }
+
+  window.__holocronReaderLive = {
+    getOpenItemId: function () {
+      return (!overlay.hidden && state.activeItemId) ? state.activeItemId : null;
+    },
+    refresh: refreshOpenReader,
+    clearForSessionLoss: clearForSessionLoss,
+  };
 
   // Drag-resize on desktop left edge.
   var drag = null;

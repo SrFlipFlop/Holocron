@@ -388,6 +388,7 @@ def render(connection, path, *, now=None):
     )
 
     admitted = connection.execute("SELECT COUNT(*) FROM analysis_admissions WHERE admitted_at > ?", ((now_dt - timedelta(hours=24)).isoformat(),)).fetchone()[0]
+    body += '<div data-live-region="backlog-activity">'
     body += ('<div class="pu-banner">Allowed analysis hours: ' + _esc(rt['hours_start']) + '–' + _esc(rt['hours_end']) + ' ' + _esc(rt['timezone']) +
              ' (equal times: all day). Workload cap: ' + _esc(str(rt['workload_cap']) if rt['workload_cap'] else 'uncapped') +
              ' · ' + str(admitted) + ' analysis admissions in the last rolling 24 hours, including retries. Acquisition and eligibility waits are not inference attempts. '
@@ -431,9 +432,9 @@ def render(connection, path, *, now=None):
             )
     else:
         body += '<p class="meta">No attempt is currently running.</p>'
-    body += "</div>"
+    body += "</div></div>"
 
-    # Observed consumption card
+    # Observed consumption card (keep filter <form> outside live-region updates)
     task_types = [row[0] for row in connection.execute("SELECT DISTINCT task_type FROM processing_attempts ORDER BY task_type")]
     period_options = "".join(
         f'<option value="{val}"{" selected" if period == val else ""}>{label}</option>'
@@ -457,6 +458,7 @@ def render(connection, path, *, now=None):
         f'<label>Time period<select name="period">{period_options}</select></label>'
         f'<label>Task type<select name="task_type">{task_options}</select></label>'
         '<button type="submit">Apply filter</button></form>'
+        '<div data-live-region="backlog-consumption">'
     )
 
     by_task = aggregates(connection, cutoff, task_filter, now_iso, 'task')
@@ -548,10 +550,10 @@ def render(connection, path, *, now=None):
         body += "</tbody></table></div>"
     else:
         body += '<p class="meta">No time-period activity recorded for this filter.</p>'
-    body += "</div>"
+    body += "</div></div>"
 
     # Durable attempt history card
-    body += '<div class="pu-card"><h2>Attempt history</h2>'
+    body += '<div data-live-region="backlog-summary"><div class="pu-card"><h2>Attempt history</h2>'
     if filtered:
         body += (
             '<div class="pu-table-wrap"><table class="pu-table"><thead><tr>'
@@ -595,12 +597,13 @@ def render(connection, path, *, now=None):
     body += "</div>"
 
     body += navigation(location.path, params, history_page, has_more_attempts, key="history_page")
+    body += "</div>"
 
     # Work backlog & existing queue controls card (preserves all /backlog controls & semantics)
     body += (
-        '<div class="pu-card"><h2>Work backlog</h2>'
+        '<div class="pu-card" data-live-region="backlog-jobs"><h2>Work backlog</h2>'
         "<p>Higher priority first, then manual captures, then oldest jobs.</p>"
-        f'<p>{attempted_count} attempted · {completed_count} completed</p>'
+        f'<p data-backlog-counts>{attempted_count} attempted · {completed_count} completed</p>'
     )
     if not jobs_rows:
         body += '<p class="meta">No queued or historical ingestion jobs yet.</p>'
@@ -647,13 +650,17 @@ def render(connection, path, *, now=None):
         else:
             href = "/topics?" + urlencode(dict(name=url))
             label = f"Topic compilation · {url}"
+        stage_suffix = ""
+        if status == "running" and item_status in ("preparing", "analyzing"):
+            stage_label = "Acquiring" if item_status == "preparing" else "Analyzing"
+            stage_suffix = f" · Stage: {stage_label}"
         body += (
-            f'<article class="pu-job"><h3><a href="{_esc(href)}">{_esc(label)}</a></h3>'
-            f'<p>State: {_esc(status)} · Queued since: {_esc(created)} (age {_esc(age)}){latest_link}</p>'
+            f'<article class="pu-job" data-job-id="{jid}"><div class="pu-job-meta"><h3><a href="{_esc(href)}">{_esc(label)}</a></h3>'
+            f'<p>State: {_esc(status)}{stage_suffix} · Queued since: {_esc(created)} (age {_esc(age)}){latest_link}</p>'
             f'<p>Attempts: {attempts_count} · Next eligible: {_esc(eligible)}</p>'
             f'<p>Pause reason: {_esc(reason)} · Lease: {_esc(lease or "none")}</p>'
             + (f'<p>Last observed issue: {_esc(redact_text(error))}</p>' if error else '')
-            + f'<p>Priority: {priority}</p>'
+            + f'<p>Priority: {priority}</p></div>'
             '<div class="pu-controls">'
             f'<form method="post" action="/jobs/{jid}/priority">'
             '<label>Priority (higher first)<input type="number" name="priority" min="-100" max="100" required></label>'

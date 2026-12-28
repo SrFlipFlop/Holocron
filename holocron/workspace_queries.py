@@ -1,6 +1,8 @@
 """Batched source-library metadata and search queries."""
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
+import hashlib
+import json
 from urllib.parse import urlsplit
 from . import activity_queries, recovery, scheduling, social, source_links
 from .redaction import redact_text
@@ -182,6 +184,146 @@ def shell_summary(connection, *, now=None):
         "last_analysis_error": last_error,
         "usage": _usage_rollup(connection, now_iso),
     }
+
+
+def live_state_version(connection, *, item_id=None, status_data=None):
+    """Return an opaque digest representing current workspace and optional item state."""
+    digest = hashlib.sha256()
+
+    def feed(label, value):
+        digest.update(label.encode("utf-8"))
+        digest.update(b":")
+        digest.update(json.dumps(value, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8"))
+        digest.update(b"\n")
+
+    if status_data is not None:
+        feed("status", {k: v for k, v in status_data.items() if k != "state_version"})
+    feed(
+        "item_counts",
+        connection.execute(
+            "SELECT status, COUNT(*), COALESCE(MAX(id), 0) FROM source_items GROUP BY status ORDER BY status"
+        ).fetchall(),
+    )
+    feed(
+        "active_items",
+        connection.execute(
+            "SELECT id, status FROM source_items WHERE status NOT IN ('proposed', 'resolved') "
+            "ORDER BY id DESC LIMIT 200"
+        ).fetchall(),
+    )
+    feed(
+        "job_counts",
+        connection.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(SUM(attempts), 0) FROM jobs"
+        ).fetchone(),
+    )
+    feed(
+        "active_jobs",
+        connection.execute(
+            "SELECT id, item_id, status, attempts, retry_at, lease_until, priority, refresh_requested, "
+            "LENGTH(COALESCE(last_error, '')), COALESCE(blocked_host, '') "
+            "FROM jobs WHERE status NOT IN ('proposed', 'resolved', 'superseded') "
+            "ORDER BY id DESC LIMIT 200"
+        ).fetchall(),
+    )
+    feed(
+        "attempts",
+        connection.execute(
+            "SELECT id, job_id, stage, status, ended_at, total_quantity "
+            "FROM processing_attempts ORDER BY id DESC LIMIT 20"
+        ).fetchall(),
+    )
+    feed(
+        "versions",
+        connection.execute("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM source_versions").fetchone(),
+    )
+    feed(
+        "analyses",
+        connection.execute("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM analyses").fetchone(),
+    )
+    feed(
+        "proposals",
+        connection.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0), "
+            "COALESCE(SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END), 0) FROM proposals"
+        ).fetchone(),
+    )
+    feed(
+        "drafts",
+        connection.execute(
+            "SELECT COUNT(*), COALESCE(SUM(revision), 0), "
+            "COALESCE(SUM(CASE WHEN active=1 THEN 1 ELSE 0 END), 0) FROM recovery_drafts"
+        ).fetchone(),
+    )
+    feed(
+        "associations",
+        connection.execute("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM source_associations").fetchone(),
+    )
+    feed(
+        "topics",
+        connection.execute("SELECT COUNT(*), COUNT(DISTINCT topic) FROM topic_memberships").fetchone(),
+    )
+    feed(
+        "social_select",
+        connection.execute(
+            "SELECT COUNT(*) FROM social_post_contexts WHERE resolution_state='needs_selection'"
+        ).fetchone(),
+    )
+    if isinstance(item_id, int) and 0 < item_id <= 2**63 - 1:
+        feed(
+            "item_row",
+            connection.execute("SELECT status FROM source_items WHERE id=?", (item_id,)).fetchone(),
+        )
+        feed(
+            "item_job",
+            connection.execute(
+                "SELECT status, attempts, retry_at, lease_until, priority, refresh_requested, "
+                "LENGTH(COALESCE(last_error, '')), COALESCE(blocked_host, '') "
+                "FROM jobs WHERE item_id=?",
+                (item_id,),
+            ).fetchone(),
+        )
+        feed(
+            "item_version",
+            connection.execute(
+                "SELECT id FROM source_versions WHERE item_id=? ORDER BY id DESC LIMIT 1",
+                (item_id,),
+            ).fetchone(),
+        )
+        feed(
+            "item_analysis",
+            connection.execute(
+                "SELECT a.id FROM analyses a JOIN source_versions v ON v.id=a.version_id "
+                "WHERE v.item_id=? ORDER BY a.id DESC LIMIT 1",
+                (item_id,),
+            ).fetchone(),
+        )
+        feed(
+            "item_attempt",
+            connection.execute(
+                "SELECT id, stage, status, ended_at FROM processing_attempts "
+                "WHERE item_id=? ORDER BY id DESC LIMIT 1",
+                (item_id,),
+            ).fetchone(),
+        )
+        feed(
+            "item_draft",
+            connection.execute(
+                "SELECT revision FROM recovery_drafts WHERE item_id=? AND active=1",
+                (item_id,),
+            ).fetchone(),
+        )
+        feed(
+            "item_proposals",
+            connection.execute(
+                "SELECT p.id, p.status FROM proposals p "
+                "JOIN analyses a ON a.id=p.analysis_id "
+                "JOIN source_versions v ON v.id=a.version_id "
+                "WHERE v.item_id=? ORDER BY p.id DESC LIMIT 20",
+                (item_id,),
+            ).fetchall(),
+        )
+    return digest.hexdigest()[:24]
 
 
 def matching_source_ids(connection, query, *, limit=None, offset=0):

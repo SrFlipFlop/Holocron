@@ -675,12 +675,12 @@ class SmartUnblockTest(unittest.TestCase):
             self.assertIsNotNone(recovery.get_draft(connection, item_id))
 
     def test_home_unblock_strip_and_csp_and_batched_host_summaries(self):
-        # Empty Home has no strip, no smart-unblock.js, and no connect-src.
+        # Empty Home has no strip and no smart-unblock.js; it uses live interactive CSP.
         st, hdrs, body = self._raw_get("/")
         self.assertEqual(st, 200)
         self.assertNotIn('class="inline-unblock-strip"', body)
         self.assertNotIn("/assets/smart-unblock.js", body)
-        self.assertNotIn("connect-src", hdrs.get("Content-Security-Policy", ""))
+        self.assertIn("connect-src 'self'", hdrs.get("Content-Security-Policy", ""))
 
         # Seed multiple blocked acquisition items + one inference-only failure with version.
         social_id = self._seed_blocked_item(
@@ -1141,7 +1141,14 @@ async function waitFor(pred, label, timeoutMs = 4000) {
 
     def test_csp_note(self):
         app.capture(self.database, "https://safe.example/", "/assets/smart-unblock.js")
-        _, headers, body = self._raw_get("/inbox")
+        with app.connect(self.database) as connection:
+            connection.execute(
+                "INSERT INTO discovery_sources (name, url, terms_url, interval, keywords, approved_at, next_poll) "
+                "VALUES (?, ?, ?, 3600, '', ?, ?)",
+                ("/assets/smart-unblock.js", "https://feed.example/rss", "https://feed.example/terms",
+                 "2026-12-20T00:00:00+00:00", "2026-12-20T00:00:00+00:00"),
+            )
+        _, headers, body = self._raw_get("/sources")
         self.assertIn("/assets/smart-unblock.js", body)
         self.assertNotIn("connect-src", headers["Content-Security-Policy"])
         self.assertEqual(self._raw_get("/assets/smart-unblock.js", password=None)[1]["Content-Security-Policy"],
