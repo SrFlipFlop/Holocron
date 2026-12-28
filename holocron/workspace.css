@@ -461,6 +461,36 @@ small, .meta, .muted { color: var(--ink-3); font-size: 12.5px; }
 .capture-panel form { margin: 14px 0 0; }
 .capture-panel summary { color: var(--kyber); font-weight: 600; }
 
+.capture-outcome { border-width: 1px; border-style: solid; scroll-margin-top: 72px; }
+.capture-outcome h2 { margin: 0 0 8px; font-size: 18px; }
+.capture-outcome-error {
+  background: var(--danger-soft, rgba(239, 68, 68, 0.12));
+  border-color: var(--danger-ring, rgba(248, 113, 113, 0.45));
+}
+.capture-outcome-warn {
+  background: rgba(245, 158, 11, 0.10);
+  border-color: rgba(245, 158, 11, 0.45);
+}
+.capture-outcome-ok {
+  background: rgba(16, 185, 129, 0.10);
+  border-color: rgba(16, 185, 129, 0.40);
+}
+.capture-outcome-lead { margin: 0 0 8px; font-weight: 500; overflow-wrap: anywhere; }
+.capture-outcome-counts { margin: 0 0 10px; font-size: 14px; }
+.capture-outcome-list { margin: 10px 0 0; padding-left: 20px; display: grid; gap: 6px; }
+.capture-outcome-list li { overflow-wrap: anywhere; }
+.capture-outcome-url { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; overflow-wrap: anywhere; }
+.capture-detected-links { margin: 10px 0 0; }
+.capture-detected-links ul { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 4px; }
+.capture-detected-links code { font-size: 12px; overflow-wrap: anywhere; word-break: break-word; }
+.capture-outcome-actions { margin: 12px 0 0; }
+.capture-retry-box {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.capture-retry-box h3 { margin: 0 0 6px; font-size: 15px; }
+
 .source-list { display: grid; gap: 12px; }
 
 /* Full-width Bento source grid (Home & Library) */

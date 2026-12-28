@@ -5,7 +5,7 @@ from pathlib import Path
 from functools import lru_cache
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from . import compilation, draft_review, explanation_depth, learning, reading, recovery_ui, relationships, retrieval, runtime, scheduling, social, topics
+from . import capture_ui, compilation, draft_review, explanation_depth, learning, reading, recovery_ui, relationships, retrieval, runtime, scheduling, social, topics
 from .redaction import redact_text
 from .pagination import PAGE_SIZE, page_number, navigation
 from .workspace_queries import (
@@ -756,62 +756,16 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
     )
 
 
-def _capture(expanded=False):
-    return (f'<details class="capture-panel"{" open" if expanded else ""}><summary>Capture a link or batch</summary>'
-            '<form method="post" action="/capture"><label for="url">Public URL or multiline batch (one URL per line; all valid entries are saved without interest filtering)</label>'
-            '<textarea id="url" name="url" required rows="3" placeholder="https://publisher.example/article&#10;https://arxiv.org/abs/2612.02443v1"></textarea>'
-            '<label for="note">Private note (optional — stored separately and never sent for analysis)</label><textarea id="note" name="note" maxlength="4096" rows="2"></textarea>'
-            '<button type="submit">Capture link(s)</button></form></details>')
+def _capture(expanded=False, *, url_value='', note_value=''):
+    return capture_ui.render_capture_form(expanded=expanded, url_value=url_value, note_value=note_value)
 
 
-def _text_capture():
-    return ('<details class="capture-panel text-capture-panel"><summary>Paste source text (standalone post or excerpt)</summary>'
-            '<p class="meta">Pasted source text is retained with owner-supplied provenance and sent to the configured analysis model when analysis runs. '
-            'Private notes stay separate and are never sent for analysis.</p>'
-            '<form method="post" action="/capture/text">'
-            '<label for="text-title">Title or post heading (optional)</label>'
-            '<input id="text-title" name="title" type="text" maxlength="300" placeholder="Standalone post or note title">'
-            '<label for="text-url">Reference URL (optional — leave blank for a standalone post without a link)</label>'
-            '<input id="text-url" name="url" type="url" maxlength="2048" placeholder="https://social.example/post">'
-            '<label for="text-attribution">Author or source attribution (optional — leave blank rather than guessing)</label>'
-            '<input id="text-attribution" name="attribution" type="text" maxlength="200" placeholder="Author name or platform">'
-            '<label for="text-coverage">Coverage of pasted text</label>'
-            '<select id="text-coverage" name="coverage" required>'
-            '<option value="full">full — complete standalone post or source</option>'
-            '<option value="excerpt" selected>excerpt — partial text or selected passages</option>'
-            '<option value="abstract-only">abstract-only — abstract only</option></select>'
-            '<label for="text-source">Source text to retain and analyze (sent to model; separate from private notes)</label>'
-            '<textarea id="text-source" name="source_text" required rows="6" maxlength="40000" placeholder="Paste the source text or standalone post here…"></textarea>'
-            '<label for="text-note">Private note (optional — stored separately and never sent for analysis)</label>'
-            '<textarea id="text-note" name="note" maxlength="4096" rows="2"></textarea>'
-            '<button type="submit">Retain pasted source text for analysis</button></form></details>')
+def _text_capture(prefill=None):
+    return capture_ui.render_text_capture_form(**(prefill or {}))
 
 
 def _batch_report(connection, batch_id):
-    row = connection.execute('SELECT id, note, created_at FROM capture_batches WHERE id=?', (batch_id,)).fetchone()
-    if not row:
-        return ''
-    bid, note, created_at = row
-    entries = connection.execute(
-        'SELECT ordinal, submitted_url, outcome, item_id, error FROM capture_batch_entries WHERE batch_id=? ORDER BY ordinal',
-        (bid,),
-    ).fetchall()
-    saved = sum(1 for _, _, o, _, _ in entries if o == 'saved')
-    duplicates = sum(1 for _, _, o, _, _ in entries if o == 'duplicate')
-    invalid = sum(1 for _, _, o, _, _ in entries if o == 'invalid')
-    body = (f'<section class="capture-panel" aria-label="Batch capture summary"><h2>Batch capture summary · Batch #{bid}</h2>'
-            f'<p class="meta">Submitted {_esc(created_at)} · {saved} saved · {duplicates} duplicate · {invalid} invalid</p>')
-    if note:
-        body += f'<p class="personal-note"><span>Batch note</span> {_esc(note)}</p>'
-    body += '<ol>'
-    for _ordinal, submitted_url, outcome, item_id, error in entries:
-        label = {'saved': 'Saved', 'duplicate': 'Duplicate · capture context added', 'invalid': 'Invalid · not saved'}.get(outcome, outcome)
-        if item_id is not None:
-            body += f'<li><strong>{_esc(label)}</strong> · <a href="/items/{item_id}">{_esc(submitted_url)}</a></li>'
-        else:
-            body += (f'<li><strong class="warning">{_esc(label)}</strong> · {_esc(submitted_url)}'
-                     f'<br><span class="warning">{_esc(error)}</span></li>')
-    return body + '</ol></section>'
+    return capture_ui.render_batch_outcome(connection, batch_id)
 
 
 def _recent_batches(connection):
@@ -1130,7 +1084,17 @@ def _topic(connection, name, proposals, pages, items):
     return name, body
 
 
-def render(connection, path, *, credentials=None, shell=None):
+def render(
+    connection,
+    path,
+    *,
+    credentials=None,
+    shell=None,
+    capture_outcome_html='',
+    capture_url_value='',
+    capture_note_value='',
+    text_prefill=None,
+):
     """Return (title, body) for workspace routes; other readers return None."""
     location = urlsplit(path)
     if location.path not in ('/', '/inbox', '/topics', '/library', '/search'):
@@ -1346,16 +1310,19 @@ def render(connection, path, *, credentials=None, shell=None):
             )
         return 'Home', body
 
+    batch_param = fields.get('batch', [''])[0].strip()
+    outcome_html = capture_outcome_html
+    if not outcome_html and batch_param.isdigit():
+        outcome_html = _batch_report(connection, int(batch_param))
     body = (
         '<p class="eyebrow">COLLECT → UNDERSTAND → CONNECT</p><h1>Your reading queue</h1>'
         '<p class="lead">Capture what matters. Connect it through retained evidence and your review.</p>'
-        + _capture(expanded=True) + f'<p class="meta">{waiting} waiting {"job" if waiting == 1 else "jobs"} · '
+        + outcome_html
+        + _capture(expanded=True, url_value=capture_url_value, note_value=capture_note_value)
+        + f'<p class="meta">{waiting} waiting {"job" if waiting == 1 else "jobs"} · '
         '<a href="/backlog">View work backlog</a></p>'
-        + _text_capture()
+        + _text_capture(text_prefill)
     )
-    batch_param = fields.get('batch', [''])[0].strip()
-    if batch_param.isdigit():
-        body += _batch_report(connection, int(batch_param))
     body += _recent_batches(connection)
     if not snapshot.policy['analysis_enabled']:
         body += ('<p class="warning"><strong>Background analysis is paused.</strong> '

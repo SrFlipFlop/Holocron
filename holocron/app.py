@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import compilation, consultation, exercises, priorities, ratings, reading, draft_review, learning, recall, revisits, acquisition_policy, mcp, processing_actions, topics, review, discovery, kev, source_links, activity, workspace, reader_ui, runtime, recovery_http, recovery_ui
+from . import capture_triage, capture_ui, compilation, consultation, exercises, priorities, ratings, reading, draft_review, learning, recall, revisits, acquisition_policy, mcp, processing_actions, topics, review, discovery, kev, source_links, activity, workspace, reader_ui, runtime, recovery_http, recovery_ui
 from .workspace import page
 from .supervisor import Supervisor
 from .db import connect, initialize
@@ -537,7 +537,8 @@ class CaptureHandler(BaseHTTPRequestHandler):
             max_size = (
                 text_form_max
                 if (
-                    capture_text_post
+                    self.path == "/capture"
+                    or capture_text_post
                     or recover_text_post
                     or (recovery_route is not None and recovery_http.uses_large_text_limit(recovery_route))
                 )
@@ -847,16 +848,22 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 return
             if set(fields) - {"url", "note"} or len(fields.get("url", [])) != 1 or len(fields.get("note", [""])) != 1:
                 raise ValueError("Enter one URL or batch of URLs and one optional note.")
+            raw_url_field = fields["url"][0]
             note = fields.get("note", [""])[0]
-            lines = [line.strip() for line in fields["url"][0].splitlines() if line.strip()]
-            if not lines:
-                raise ValueError("Enter a public HTTP or HTTPS URL (up to 2048 characters).")
-            if len(lines) == 1:
-                item_id = capture(self.server.database, lines[0], note)
+            if len(note) > capture_triage.MAX_NOTE_LENGTH:
+                raise ValueError(
+                    f"Private note is {len(note):,} characters, which exceeds the "
+                    f"{capture_triage.MAX_NOTE_LENGTH:,}-character limit. Nothing was clipped or saved."
+                )
+            classification = capture_triage.classify_capture_input(raw_url_field)
+            if classification.kind == "single_url":
+                item_id = capture(self.server.database, classification.lines[0].raw, note)
                 location = f"/items/{item_id}"
-            else:
-                batch_id = capture_batch(self.server.database, lines, note)
+            elif classification.kind in ("url_batch", "mixed_batch"):
+                batch_id = capture_batch(self.server.database, list(classification.standalone_lines), note)
                 location = f"/inbox?batch={batch_id}"
+            else:
+                raise ValueError(classification.error)
         except (ValueError, UnicodeError) as error:
             if recovery_route is not None:
                 self._respond_http(
@@ -945,6 +952,95 @@ class CaptureHandler(BaseHTTPRequestHandler):
             if self.path in ("/topics/change", "/topics/compile", "/topics/review"):
                 self.respond(400, page("Topic change", f'<p role="alert">{html.escape(str(error))}</p>'
                                        '<a href="/topics">Back to topics</a>'))
+                return
+            if self.path == "/capture":
+                raw_url_field = fields.get("url", [""])[0] if isinstance(fields.get("url"), list) else ""
+                note_value = fields.get("note", [""])[0] if isinstance(fields.get("note"), list) else ""
+                classification = (
+                    capture_triage.classify_capture_input(raw_url_field)
+                    if "url" in fields
+                    else None
+                )
+                is_form_too_large = str(error) == "Form is too large."
+                offer_text_paste = bool(
+                    not is_form_too_large
+                    and classification is not None
+                    and classification.kind in ("prose_with_urls", "prose_plain", "all_invalid", "invalid_single")
+                    and len(raw_url_field.strip()) >= 20
+                )
+                display_message = (
+                    "Form is too large. Your submission exceeded the request size limit "
+                    "(up to 40,000 characters of text and a 4,096-character private note). "
+                    "Nothing was clipped or saved."
+                    if is_form_too_large
+                    else str(error)
+                )
+                outcome_html = capture_ui.render_capture_error_outcome(
+                    message=display_message,
+                    classification=classification,
+                    note=note_value,
+                    offer_text_paste=offer_text_paste,
+                )
+                text_prefill = None
+                if offer_text_paste and classification is not None:
+                    meta = capture_triage.suggested_metadata(classification)
+                    text_prefill = {
+                        "expanded": True,
+                        "title": meta["suggested_title"],
+                        "url": meta["suggested_reference_url"],
+                        "attribution": "",
+                        "coverage": "excerpt",
+                        "source_text": raw_url_field,
+                        "note": note_value,
+                    }
+                with connect(self.server.database) as connection:
+                    shell = workspace.shell_context(connection, "/inbox", credentials=self.server.credentials)
+                    title, body = workspace.render(
+                        connection,
+                        "/inbox",
+                        credentials=self.server.credentials,
+                        shell=shell,
+                        capture_outcome_html=outcome_html,
+                        capture_url_value=raw_url_field,
+                        capture_note_value=note_value,
+                        text_prefill=text_prefill,
+                    )
+                self.respond(400, page(title, body, active="/inbox", shell=shell))
+                return
+            if self.path == "/capture/text":
+                is_form_too_large = str(error) == "Form is too large."
+                display_message = (
+                    "Form is too large. Your pasted source text exceeded the request size limit "
+                    "(up to 40,000 characters of source text and a 4,096-character private note). "
+                    "Nothing was clipped or saved."
+                    if is_form_too_large
+                    else str(error)
+                )
+                text_prefill = {
+                    "expanded": True,
+                    "title": fields.get("title", [""])[0] if isinstance(fields.get("title"), list) else "",
+                    "url": fields.get("url", [""])[0] if isinstance(fields.get("url"), list) else "",
+                    "attribution": fields.get("attribution", [""])[0] if isinstance(fields.get("attribution"), list) else "",
+                    "coverage": fields.get("coverage", ["excerpt"])[0] if isinstance(fields.get("coverage"), list) else "excerpt",
+                    "source_text": fields.get("source_text", [""])[0] if isinstance(fields.get("source_text"), list) else "",
+                    "note": fields.get("note", [""])[0] if isinstance(fields.get("note"), list) else "",
+                }
+                outcome_html = capture_ui.render_capture_error_outcome(
+                    message=display_message,
+                    note=text_prefill["note"],
+                    offer_text_paste=False,
+                )
+                with connect(self.server.database) as connection:
+                    shell = workspace.shell_context(connection, "/inbox", credentials=self.server.credentials)
+                    title, body = workspace.render(
+                        connection,
+                        "/inbox",
+                        credentials=self.server.credentials,
+                        shell=shell,
+                        capture_outcome_html=outcome_html,
+                        text_prefill=text_prefill,
+                    )
+                self.respond(400, page(title, body, active="/inbox", shell=shell))
                 return
             self.respond(400, page("Invalid capture", f'<p>{html.escape(str(error))}</p><p><a href="/">Back to inbox</a></p>'))
             return
