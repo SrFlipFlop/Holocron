@@ -76,6 +76,18 @@ def exercise(browser, entry, database):
         page.goto(base + "/items/1")
         for value in ("Synthetic source", "Fixture author", "Coverage: excerpt", "Pasted source evidence."):
             assert value in page.inner_text("main"), value
+        submit(text)
+        page.get_by_text("Social post · Choose article, post or both").press("Enter")
+        page.check('input[name="scope"][value="both"]')
+        page.select_option("#destination", "https://example.com/b")
+        page.fill("#permalink", "https://linkedin.com/posts/42")
+        page.select_option("#post-coverage", "excerpt")
+        assert_layout_and_controls(page, viewport, entry + ":post")
+        page.locator('form[action="/capture/post"] button').press("Enter")
+        page.wait_for_url("**/items/2")
+        assert "Both · Linked article" in page.inner_text("main")
+        page.goto(base + "/items/3")
+        assert "Both · Supplied post (excerpt)" in page.inner_text("main")
         print("PASS capture", entry)
     finally:
         context.close()

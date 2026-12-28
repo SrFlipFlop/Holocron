@@ -334,7 +334,7 @@
 
   // maxlength silently clips pasted text and counts UTF-16 code units. Match
   // Python's character counts and leave the original paste available to edit.
-  document.querySelectorAll('form[action="/capture"], form[action="/capture/text"]').forEach(function (form) {
+  document.querySelectorAll('form[action="/capture"], form[action="/capture/text"], form[action="/capture/post"]').forEach(function (form) {
     var alert = document.createElement("p");
     alert.className = "warning capture-error";
     alert.setAttribute("role", "alert");
@@ -350,13 +350,13 @@
         alert.scrollIntoView({ block: "nearest" });
       }
       var fields = form.elements;
-      var limits = {note: 4096, source_text: 40000, title: 300, attribution: 200};
+      var limits = {note: 4096, source_text: 40000, title: 300, attribution: 200, permalink: 2048};
       if (fields.source_text) limits.url = 2048;
       for (var name in limits) {
         var field = fields.namedItem(name);
         if (field && Array.from(field.value).length > limits[name]) {
           var label = {note: "Private note", source_text: "Source text", title: "Title",
-                       attribution: "Attribution", url: "Reference URL"}[name];
+                       attribution: "Attribution", permalink: "Post permalink", url: "Reference URL"}[name];
           return reject(label + " must be " + limits[name].toLocaleString("en-US") + " characters or fewer.", field);
         }
       }

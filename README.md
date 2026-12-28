@@ -35,6 +35,18 @@ export HOLOCRON_PASSWORD='choose-a-long-private-password'
 
 Open `http://127.0.0.1:8765/` and sign in as `owner` with that password. Use **Home** to capture links and private notes, **Library** to search and **Sources** to register discovery connectors. SQLite stores the workspace and settings in `data/holocron.sqlite3` by default (`--database PATH` selects another).
 
+### Capture a link, a batch or a post
+
+Use the top bar, Inbox or mobile **+**. A single public URL saves immediately. For a batch, enter one URL per line and check the preview before saving. The report links saved items and lets you correct rejected lines separately. Paste prose to review the text, edit the attribution and choose full, excerpt or abstract-only coverage. Cancel to leave the queue unchanged.
+
+For prose containing links, choose selected URLs alone to discard the prose, or open **Social post** to keep it. Choose the article destination separately from the optional post permalink.
+
+- **Article only** keeps the post as discovery context. The worker must acquire the article before it can analyze it.
+- **Post only** analyzes only the supplied text with the coverage you confirm.
+- **Both** links two items, each with its own evidence and citations. If acquisition is blocked, open the article to retry or supply evidence.
+
+The worker excludes private notes from source analysis. Keep personal commentary in the private note field. A repeated URL reuses the source item. Without a permalink, repeated social posts are matched by normalized text.
+
 ### Which links fetch automatically?
 
 On a fresh database **Background analysis** and **discovery** are off. **Engine paused still allows personal captures to fetch and retain content** while the app runs. Check access and retention rights before submitting a link. To require approval for unfamiliar hosts, turn off auto-approval before capturing.

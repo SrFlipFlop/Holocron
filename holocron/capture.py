@@ -333,47 +333,32 @@ def supply_source_text(
     return item_id
 
 
-
-
 def _retain_text(connection, prepared, item_id, url_identity, url_clean, note, now):
-    if item_id is not None:
+    if item_id is None:
+        identity = url_identity or f"urn:holocron:supplied:{uuid.uuid4().hex}"
+        connection.execute(
+            "INSERT OR IGNORE INTO source_items (canonical_url, original_url, created_at) VALUES (?, ?, ?)",
+            (identity, url_clean, now),
+        )
+        item_id = connection.execute(
+            "SELECT id FROM source_items WHERE canonical_url = ?", (identity,)
+        ).fetchone()[0]
+        capture_url = url_clean
+    else:
         existing = connection.execute(
-            "SELECT id, original_url, status FROM source_items WHERE id = ?", (item_id,)
+            "SELECT original_url FROM source_items WHERE id = ?", (item_id,)
         ).fetchone()
         if not existing:
             raise ValueError("Source item not found.")
-        if existing[2] == "resolved" or source_links.is_resolved(connection, item_id):
-            raise ValueError("This capture is already linked to a direct source item; supply text there instead.")
-        job = connection.execute(
-            "SELECT status, lease_until FROM jobs WHERE item_id = ?", (item_id,)
-        ).fetchone()
-        if job and job[0] == "running" and job[1] and job[1] > now:
-            raise ValueError("Source is currently processing; wait for the active worker attempt to finish.")
-        capture_url = existing[1]
-    elif url_identity is not None:
-        connection.execute(
-            "INSERT OR IGNORE INTO source_items (canonical_url, original_url, created_at) VALUES (?, ?, ?)",
-            (url_identity, url_clean, now),
-        )
-        existing = connection.execute(
-            "SELECT id, original_url, status FROM source_items WHERE canonical_url = ?", (url_identity,)
-        ).fetchone()
-        item_id = existing[0]
-        if existing[2] == "resolved" or source_links.is_resolved(connection, item_id):
-            raise ValueError("This URL is already linked to a direct source item; supply text there instead.")
-        job = connection.execute(
-            "SELECT status, lease_until FROM jobs WHERE item_id = ?", (item_id,)
-        ).fetchone()
-        if job and job[0] == "running" and job[1] and job[1] > now:
-            raise ValueError("Source is currently processing; wait for the active worker attempt to finish.")
-        capture_url = url_clean
-    else:
-        canonical = f"urn:holocron:supplied:{uuid.uuid4().hex}"
-        item_id = connection.execute(
-            "INSERT INTO source_items (canonical_url, original_url, status, created_at) VALUES (?, '', 'waiting_for_inference', ?)",
-            (canonical, now),
-        ).lastrowid
-        capture_url = ""
+        capture_url = existing[0]
+
+    if source_links.is_resolved(connection, item_id):
+        raise ValueError("This capture is already linked to a direct source item; supply text there instead.")
+    job = connection.execute(
+        "SELECT status, lease_until FROM jobs WHERE item_id = ?", (item_id,)
+    ).fetchone()
+    if job and job[0] == "running" and job[1] and job[1] > now:
+        raise ValueError("Source is currently processing; wait for the active worker attempt to finish.")
 
     connection.execute(
         "INSERT INTO captures (item_id, original_url, note, provenance, captured_at) "
@@ -400,6 +385,7 @@ def capture_post(database, *, source_text="", scope="", destination="", permalin
     """Keep the supplied discovery context out of the article's source versions."""
     if scope not in {"post", "article", "both"}:
         raise ValueError("Choose the evidence to analyze.")
+    source_text = source_text.replace("\r\n", "\n")
     if len(note) > 4096 or len(source_text) > 40_000:
         raise ValueError("Use up to 40,000 post characters and 4,096 private note characters.")
     prepared = source_versions.prepare_supplied_text(
