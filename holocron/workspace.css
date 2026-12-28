@@ -378,7 +378,9 @@ small, .meta, .muted { color: var(--ink-3); font-size: 12.5px; }
   box-shadow: 0 0 0 3px rgba(76, 201, 240, 0.14);
 }
 .drop-plus { color: var(--kyber); font-weight: 700; font-size: 16px; flex: 0 0 auto; line-height: 1; }
+.drop-bar .capture-error { flex-basis: 100%; margin: 0; }
 .drop-bar form {
+  flex-wrap: wrap;
   flex: 1;
   min-width: 0;
   margin: 0;

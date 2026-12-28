@@ -251,7 +251,7 @@ def run_mobile(browser, viewport) -> None:
             assert header_box is not None and header_box["height"] <= 60, header_box
             assert "Home" in page.locator(".mob-header").inner_text()
             tab_labels = page.locator(".mob-tabbar a").all_inner_texts()
-            assert [t.strip() for t in tab_labels] == ["Home", "Library", "Sources", "Engine"], tab_labels
+            assert [t.strip() for t in tab_labels] == ["Home", "Library", "Sources", "Priorities", "Read", "Engine"], tab_labels
 
             # Open capture sheet via FAB -> Escape closes -> reopen -> backdrop closes
             page.click("#mob-capture-fab")

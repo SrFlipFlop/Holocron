@@ -332,6 +332,55 @@
     }
   }
 
+  // maxlength silently clips pasted text and counts UTF-16 code units. Match
+  // Python's character counts and leave the original paste available to edit.
+  document.querySelectorAll('form[action="/capture"], form[action="/capture/text"]').forEach(function (form) {
+    var alert = document.createElement("p");
+    alert.className = "warning capture-error";
+    alert.setAttribute("role", "alert");
+    alert.hidden = true;
+    form.appendChild(alert);
+    form.addEventListener("input", function () { alert.hidden = true; });
+    form.addEventListener("submit", function (event) {
+      function reject(message, field) {
+        event.preventDefault();
+        alert.textContent = message;
+        alert.hidden = false;
+        field.focus();
+        alert.scrollIntoView({ block: "nearest" });
+      }
+      var fields = form.elements;
+      var limits = {note: 4096, source_text: 40000, title: 300, attribution: 200};
+      if (fields.source_text) limits.url = 2048;
+      for (var name in limits) {
+        var field = fields.namedItem(name);
+        if (field && Array.from(field.value).length > limits[name]) {
+          var label = {note: "Private note", source_text: "Source text", title: "Title",
+                       attribution: "Attribution", url: "Reference URL"}[name];
+          return reject(label + " must be " + limits[name].toLocaleString("en-US") + " characters or fewer.", field);
+        }
+      }
+      if (fields.intent && fields.intent.value === "links") {
+        var count = form.querySelectorAll('input[name="link"]:checked').length;
+        if (!count || count > 100) {
+          return reject("Choose between 1 and 100 links.", form.querySelector('input[name="link"]'));
+        }
+      }
+      if (fields.intent && fields.intent.value === "review") {
+        var lines = fields.url.value.trim().split(/\n/).map(function (line) { return line.trim(); }).filter(Boolean);
+        if (lines.some(function (line) { return /\s/.test(line) || (Array.from(line).length >= 20 && !line.includes("://")); })) {
+          if (Array.from(fields.url.value).length > 40000) {
+            return reject("Source text must be 40,000 characters or fewer.", fields.url);
+          }
+        } else if (lines.length > 100) {
+          return reject("Enter up to 100 URLs per batch.", fields.url);
+        } else if (lines.some(function (line) { return Array.from(line).length > 2048; })) {
+          return reject("Each URL must be 2,048 characters or fewer.", fields.url);
+        }
+      }
+    });
+  });
+
   function adjustDropHeight() {
     if (!dropUrl) {
       return;
