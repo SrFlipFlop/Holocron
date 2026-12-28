@@ -362,9 +362,12 @@ class EngineDrawerHTTPTest(unittest.TestCase):
         self.assertEqual(self._post("/settings", {**stale, "analysis_enabled": "no"})[0], 400)
 
     def test_error_page_does_not_offer_default_engine_settings(self):
+        self._enable_all(workload_cap=10)
         status, _, body = self._post("/capture", {"url": "invalid"})
         self.assertEqual(status, 400)
-        self.assertNotIn('id="engine-drawer"', body)
+        drawer = _extract_drawer_html(body)
+        self.assertIn("0 / 10", drawer)
+        self.assertIn("Running", drawer)
 
     def test_smart_error_drawer_uses_credentials_and_returns_to_item(self):
         self._write_credentials()

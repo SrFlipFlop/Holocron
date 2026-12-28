@@ -317,7 +317,7 @@ def render_capture_form(
 ) -> str:
     """Render the unified capture composer keeping exact <form> opening tag for CSRF tests."""
     return (
-        f'<details class="capture-panel unified-capture-panel"{" open" if expanded else ""}>'
+        f'<details id="unified-capture" class="capture-panel"{" open" if expanded else ""}>'
         '<summary>Capture links, batch, or pasted source text</summary>'
         '<p class="meta">Drop one public URL for quick capture, one URL per line for a batch preview, '
         'or paste prose / a social post to review before saving. Private notes stay separate and are never sent for analysis.</p>'

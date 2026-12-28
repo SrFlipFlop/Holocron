@@ -103,7 +103,7 @@ def run_desktop(browser, viewport) -> None:
             )
             page.fill("#url", mixed_prose)
             page.fill("#note", "PRIVATE-NOTE-DESKTOP-88")
-            page.click('details.unified-capture-panel button[type="submit"].primary')
+            page.click('#unified-capture button[type="submit"].primary')
             page.wait_for_selector("#capture-sheet-preview:not([hidden])")
             # Verify all 3 modes exist and permalink is separated from outbound links
             for tab_label in ("Linked article only", "Post itself only", "Both (separate)"):
@@ -154,7 +154,7 @@ def run_desktop(browser, viewport) -> None:
             page.goto(base + "/inbox")
             big = "x" * 40050
             page.fill("#url", big)
-            page.click('details.unified-capture-panel button[type="submit"].primary')
+            page.click('#unified-capture button[type="submit"].primary')
             page.wait_for_selector("#capture-sheet-preview:not([hidden])")
             assert "40,050" in page.inner_text("#capture-sheet-preview")
             assert len(page.input_value("#sheet-error-text")) == 40050
