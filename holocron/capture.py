@@ -65,8 +65,12 @@ def capture_batch(database, urls, note):
             connection.execute(
                 "INSERT INTO capture_batch_entries (batch_id, ordinal, submitted_url, outcome, item_id, error) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
-                (batch_id, ordinal, raw_url[:2048], outcome, item_id, error),
+                (batch_id, ordinal, raw_url, outcome, item_id, error),
             )
+        if not connection.execute(
+            "SELECT 1 FROM capture_batch_entries WHERE batch_id = ? AND item_id IS NOT NULL", (batch_id,)
+        ).fetchone():
+            raise ValueError("No valid public HTTP or HTTPS links found.")
     return batch_id
 
 

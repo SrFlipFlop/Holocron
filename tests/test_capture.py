@@ -66,6 +66,27 @@ class CaptureFlowTest(unittest.TestCase):
         except HTTPError as error:
             return error.code, error.read().decode(), error.geturl()
 
+    def test_rejected_post_returns_to_text_review_without_saving_or_mixing_notes(self):
+        post = "Read this https://example.com/a today.\n\n  More <here>."
+        status, body, _ = self.request("/capture", data={"url": post, "note": "Private idea"})
+        self.assertEqual(status, 400)
+        for message in ('role="alert"', "No source items were saved", "one URL per line", "Paste source text"):
+            self.assertIn(message, body)
+        self.assertRegex(body, r'id="text-source"[^>]*>Read this https://example.com/a today\.\n\n  More &lt;here&gt;\.</textarea>')
+        self.assertRegex(body, r'id="text-note"[^>]*>Private idea</textarea>')
+        self.assertIn("0 waiting jobs", self.request("/inbox")[1])
+
+    def test_batch_results_precede_forms_and_retry_only_rejected_lines(self):
+        rejected = "https://example.com/" + "x" * 2048
+        valid = "https://example.com/story"
+        _, body, _ = self.request("/capture", data={
+            "url": "\n".join([valid, valid, rejected, "bad"]), "note": "Try again",
+        })
+        self.assertIn("1 saved · 1 duplicate · 2 invalid", body)
+        self.assertLess(body.index("Batch capture summary"), body.index('id="url"'))
+        self.assertRegex(body, f'id="retry-url"[^>]*>{rejected}\nbad</textarea>')
+        self.assertRegex(body, r'id="retry-note"[^>]*>Try again</textarea>')
+
     def test_oversized_form_is_answered_instead_of_reset(self):
         # Far larger than the socket buffers: the server must read and discard
         # the body before answering, or the upload hits a reset/broken pipe
