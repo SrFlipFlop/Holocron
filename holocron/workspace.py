@@ -710,9 +710,10 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
         '<form method="post" action="/capture">'
         '<label class="visually-hidden" for="mobile-capture-url">Public URL or multiline batch</label>'
         '<textarea class="field-input sheet-textarea" id="mobile-capture-url" name="url" rows="4" required '
-        'placeholder="https://arxiv.org/html/…&#10;https://lnkd.in/p/…"></textarea>'
+        'placeholder="https://arxiv.org/html/…&#10;Or one URL per line, or paste a post/excerpt…"></textarea>'
+        '<div class="capture-char-meter" id="mobile-char-meter" aria-live="polite"></div>'
         '<label class="visually-hidden" for="mobile-capture-note">Private note</label>'
-        '<input class="field-input" id="mobile-capture-note" name="note" type="text" maxlength="4096" '
+        '<input class="field-input" id="mobile-capture-note" name="note" type="text" '
         'placeholder="Optional private note (never sent to AI)…">'
         '<div class="modal-actions">'
         '<button type="button" class="btn ghost" data-close-capture>Cancel</button>'
@@ -741,7 +742,12 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
         else ''
     )
     engine_drawer = _render_engine_drawer(ctx, status_info) if include_script and shell else ''
-    script_tag = '<script src="/assets/workspace-shell.js" defer></script>' if include_script else ''
+    script_tag = (
+        '<script src="/assets/workspace-shell.js" defer></script>'
+        '<script src="/assets/capture-ui.js" defer></script>'
+        if include_script
+        else ''
+    )
     if use_reader:
         script_tag += '<script src="/assets/workspace-reader.js" defer></script>'
     return (

@@ -135,13 +135,15 @@ def run_desktop(browser, viewport) -> None:
             page.goto(base + "/items/1")
             assert "https://example.com/desktop-single" in page.inner_text("main")
 
-            # 5. Instant URL drop bar: multiline batch capture via Enter
+            # 5. Instant URL drop bar: multiline batch previews first, then explicit submit
             page.goto(base + "/")
             page.fill(
                 "#drop-url",
                 "https://example.com/desktop-batch-1\nhttps://example.com/desktop-batch-2\nnot-a-valid-url",
             )
             page.press("#drop-url", "Enter")
+            page.wait_for_selector("#capture-preview, #capture-sheet-preview:not([hidden])")
+            page.click('#capture-preview button[type="submit"], #capture-sheet-preview button[type="submit"].primary')
             page.wait_for_url("**/inbox?batch=*")
             batch_text = page.inner_text("main")
             assert "Batch capture summary" in batch_text

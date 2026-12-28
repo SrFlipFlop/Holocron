@@ -490,6 +490,47 @@ small, .meta, .muted { color: var(--ink-3); font-size: 12.5px; }
   border-top: 1px solid var(--border);
 }
 .capture-retry-box h3 { margin: 0 0 6px; font-size: 15px; }
+.capture-char-meter {
+  font-size: 12px;
+  margin: -8px 0 10px;
+  min-height: 16px;
+}
+.capture-preview-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 6px;
+}
+.capture-mode-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 12px;
+}
+.capture-link-list {
+  list-style: none;
+  margin: 8px 0 12px;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.capture-link-choice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.capture-link-choice input[type=checkbox],
+.capture-link-choice input[type=radio] {
+  flex: 0 0 auto;
+  margin: 0;
+}
+.capture-preview-box { display: grid; gap: 10px; }
+.capture-preview-container { max-height: 75vh; overflow-y: auto; }
 
 .source-list { display: grid; gap: 12px; }
 

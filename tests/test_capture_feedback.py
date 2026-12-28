@@ -95,7 +95,7 @@ class CaptureFeedbackTest(unittest.TestCase):
         self.assertIn(post_text, body)
         self.assertIn('id="text-source"', body)
         self.assertIn(f'<textarea id="text-note" name="note" rows="2">{private_note}</textarea>', body)
-        self.assertIn(f'<textarea id="note" name="note" maxlength="4096" rows="2">{private_note}</textarea>', body)
+        self.assertIn(f'<textarea id="note" name="note" rows="2">{private_note}</textarea>', body)
         # Ensure private note is NOT merged into source_text.
         text_source_start = body.find('id="text-source"')
         text_source_end = body.find("</textarea>", text_source_start)

@@ -3,8 +3,275 @@
 from __future__ import annotations
 
 import html
+from functools import lru_cache
+from pathlib import Path
 
-from . import capture_triage, source_versions
+from . import capture_triage, source_links, source_versions
+
+
+@lru_cache(maxsize=1)
+def capture_script() -> str:
+    return Path(__file__).with_name("capture_ui.js").read_text(encoding="utf-8")
+
+
+def _lookup_existing_items(connection, urls: list[str]) -> dict[str, tuple[int, str]]:
+    """Read-only lookup mapping canonical URL -> (terminal_item_id, display_title)."""
+    unique = [u for u in dict.fromkeys(urls) if u]
+    if not unique:
+        return {}
+    placeholders = ",".join("?" for _ in unique)
+    rows = connection.execute(
+        f"SELECT canonical_url, id, original_url FROM source_items WHERE canonical_url IN ({placeholders})",
+        tuple(unique),
+    ).fetchall()
+    result: dict[str, tuple[int, str]] = {}
+    for canon, item_id, original_url in rows:
+        try:
+            terminal_id = source_links.terminal_item(connection, item_id)
+        except ValueError:
+            terminal_id = item_id
+        title_row = connection.execute(
+            "SELECT COALESCE("
+            "(SELECT title FROM source_versions WHERE item_id=? ORDER BY id DESC LIMIT 1),"
+            "(SELECT title FROM discoveries WHERE item_id=? ORDER BY id LIMIT 1),"
+            "original_url) FROM source_items WHERE id=?",
+            (terminal_id, terminal_id, terminal_id),
+        ).fetchone()
+        display_title = (title_row[0] if title_row and title_row[0] else original_url or canon)
+        result[canon] = (terminal_id, str(display_title))
+    return result
+
+
+def build_preview_payload(connection, raw_text: str, note: str = "") -> dict:
+    """Strictly read-only preview of links, duplicates, invalids, prose, and length limits."""
+    classification = capture_triage.classify_capture_input(raw_text)
+    meta = capture_triage.suggested_metadata(classification)
+    note_text = note if isinstance(note, str) else ""
+    note_too_long = len(note_text) > capture_triage.MAX_NOTE_LENGTH
+
+    canon_candidates = [entry.canonical for entry in classification.lines if entry.canonical]
+    canon_candidates.extend(u.canonical for u in classification.embedded_urls)
+    existing = _lookup_existing_items(connection, canon_candidates)
+
+    seen_in_batch: set[str] = set()
+    lines_payload = []
+    counts = {"new": 0, "duplicate": 0, "invalid": 0, "total": len(classification.lines)}
+    for entry in classification.lines:
+        if not entry.valid or not entry.canonical:
+            counts["invalid"] += 1
+            lines_payload.append({
+                "ordinal": entry.ordinal,
+                "raw": entry.raw,
+                "canonical": None,
+                "status": "invalid",
+                "existing_item_id": None,
+                "existing_title": "",
+                "error": entry.error,
+            })
+            continue
+        match = existing.get(entry.canonical)
+        if match is not None:
+            counts["duplicate"] += 1
+            lines_payload.append({
+                "ordinal": entry.ordinal,
+                "raw": entry.raw,
+                "canonical": entry.canonical,
+                "status": "duplicate",
+                "existing_item_id": match[0],
+                "existing_title": match[1],
+                "error": "",
+            })
+        elif entry.canonical in seen_in_batch:
+            counts["duplicate"] += 1
+            lines_payload.append({
+                "ordinal": entry.ordinal,
+                "raw": entry.raw,
+                "canonical": entry.canonical,
+                "status": "duplicate_in_batch",
+                "existing_item_id": None,
+                "existing_title": "",
+                "error": "Duplicate of an earlier line in this batch.",
+            })
+        else:
+            counts["new"] += 1
+            lines_payload.append({
+                "ordinal": entry.ordinal,
+                "raw": entry.raw,
+                "canonical": entry.canonical,
+                "status": "new",
+                "existing_item_id": None,
+                "existing_title": "",
+                "error": "",
+            })
+        seen_in_batch.add(entry.canonical)
+
+    embedded_payload = []
+    for item in classification.embedded_urls:
+        match = existing.get(item.canonical)
+        embedded_payload.append({
+            "raw": item.raw,
+            "canonical": item.canonical,
+            "host": item.host,
+            "is_social_permalink": item.is_social_permalink,
+            "is_shortener": item.is_shortener,
+            "existing_item_id": match[0] if match else None,
+            "existing_title": match[1] if match else "",
+        })
+
+    error = classification.error
+    if note_too_long:
+        note_err = (
+            f"Private note is {len(note_text):,} characters, which exceeds the "
+            f"{capture_triage.MAX_NOTE_LENGTH:,}-character limit. Nothing was clipped or saved."
+        )
+        error = f"{error} {note_err}".strip() if error else note_err
+
+    return {
+        "kind": classification.kind,
+        "char_count": classification.char_count,
+        "max_chars": capture_triage.MAX_CAPTURE_TEXT_LENGTH,
+        "note_char_count": len(note_text),
+        "max_note_chars": capture_triage.MAX_NOTE_LENGTH,
+        "note_too_long": note_too_long,
+        "error": error,
+        "lines": lines_payload,
+        "counts": counts,
+        "embedded_urls": embedded_payload,
+        "suggested_title": meta["suggested_title"],
+        "suggested_reference_url": meta["suggested_reference_url"],
+        "suggested_platform": meta["suggested_platform"],
+    }
+
+
+def render_preview_panel(payload: dict, *, raw_text: str, note: str = "") -> str:
+    """Render a read-only server-side preview panel for non-connect-src pages (zero DB writes)."""
+    kind = payload["kind"]
+    counts = payload["counts"]
+    error = payload.get("error") or ""
+
+    if kind in ("too_long", "too_many_lines", "empty") or payload.get("note_too_long"):
+        return (
+            '<section id="capture-preview" class="capture-panel capture-outcome capture-outcome-error" '
+            'role="alert" tabindex="-1" aria-label="Capture preview">'
+            '<h2>Cannot save yet — nothing was queued.</h2>'
+            f'<p class="capture-outcome-lead">{_esc(error)}</p>'
+            f'<p class="meta">Text: {payload["char_count"]:,} / {payload["max_chars"]:,} chars · '
+            f'Private note: {payload["note_char_count"]:,} / {payload["max_note_chars"]:,} chars. '
+            'Nothing was clipped or saved.</p>'
+            '<p class="capture-outcome-actions"><a class="btn ghost sm" href="/inbox">Cancel</a></p>'
+            '</section>'
+        )
+
+    if kind in ("url_batch", "mixed_batch"):
+        rows_html = []
+        for entry in payload["lines"]:
+            st = entry["status"]
+            if st == "new":
+                badge = '<span class="pill ready">New</span>'
+                detail = f'<span class="capture-outcome-url">{_esc(entry["raw"])}</span>'
+            elif st == "duplicate":
+                badge = '<span class="pill neutral">Already saved</span>'
+                detail = (
+                    f'<span class="capture-outcome-url">{_esc(entry["raw"])}</span> · '
+                    f'<a href="/items/{entry["existing_item_id"]}">{_esc(entry["existing_title"] or f"Item #{entry["existing_item_id"]}")}</a>'
+                )
+            elif st == "duplicate_in_batch":
+                badge = '<span class="pill neutral">Duplicate in batch</span>'
+                detail = f'<span class="capture-outcome-url">{_esc(entry["raw"])}</span>'
+            else:
+                badge = '<span class="pill blocked">Invalid</span>'
+                detail = (
+                    f'<span class="capture-outcome-url">{_esc(entry["raw"])}</span>'
+                    f'<br><span class="warning">{_esc(entry["error"])}</span>'
+                )
+            rows_html.append(f"<li>{badge} {detail}</li>")
+
+        valid_only_lines = "\n".join(e["raw"] for e in payload["lines"] if e["status"] != "invalid")
+        submit_value = valid_only_lines if counts["invalid"] > 0 and valid_only_lines else raw_text
+        submit_label = (
+            f'Save {counts["new"] + counts["duplicate"]} valid line(s)'
+            if counts["invalid"] > 0 and counts["new"] + counts["duplicate"] > 0
+            else "Save batch"
+        )
+        note_html = f'<p class="personal-note"><span>Private note (separate)</span> {_esc(note)}</p>' if note else ""
+        return (
+            '<section id="capture-preview" class="capture-panel capture-outcome capture-outcome-warn" '
+            'role="status" tabindex="-1" aria-label="Batch capture preview">'
+            '<h2>Batch preview — nothing saved yet</h2>'
+            f'<p class="capture-outcome-counts"><strong>{counts["new"]} new · '
+            f'{counts["duplicate"]} duplicate · {counts["invalid"]} invalid</strong></p>'
+            f'{note_html}'
+            f'<ol class="capture-outcome-list">{"".join(rows_html)}</ol>'
+            '<div class="capture-retry-box">'
+            '<form method="post" action="/capture">'
+            '<label for="preview-batch-urls">Edit lines before saving (one public HTTP or HTTPS URL per line)</label>'
+            f'<textarea id="preview-batch-urls" name="url" rows="{min(8, max(2, len(payload["lines"])))}" required>{_esc(raw_text)}</textarea>'
+            '<label for="preview-batch-note">Private note (optional — stored separately and never sent for analysis)</label>'
+            f'<textarea id="preview-batch-note" name="note" rows="2">{_esc(note)}</textarea>'
+            '<div class="capture-preview-actions">'
+            f'<button type="submit" class="btn primary sm">{_esc(submit_label)}</button>'
+            '<a class="btn ghost sm" href="/inbox">Cancel</a>'
+            '</div></form>'
+            + (
+                '<form method="post" action="/capture">'
+                f'<input type="hidden" name="url" value="{_esc(submit_value)}">'
+                f'<input type="hidden" name="note" value="{_esc(note)}">'
+                f'<button type="submit" class="btn sm">Skip invalid lines &amp; save {counts["new"] + counts["duplicate"]} valid</button>'
+                '</form>'
+                if counts["invalid"] > 0 and counts["new"] + counts["duplicate"] > 0
+                else ""
+            )
+            + '</div></section>'
+        )
+
+    if kind in ("prose_plain", "prose_with_urls"):
+        embedded_html = ""
+        if payload["embedded_urls"]:
+            items = []
+            for idx, u in enumerate(payload["embedded_urls"], 1):
+                tags = []
+                if u["is_social_permalink"]:
+                    tags.append('<span class="pill neutral">Social post permalink</span>')
+                if u["is_shortener"]:
+                    tags.append('<span class="pill neutral">Shortened link</span>')
+                if u["existing_item_id"] is not None:
+                    tags.append(
+                        f'<a class="pill ready" href="/items/{u["existing_item_id"]}">Already saved #{u["existing_item_id"]}</a>'
+                    )
+                tag_str = " " + " ".join(tags) if tags else ""
+                items.append(
+                    f'<li><label class="capture-link-choice">'
+                    f'<input type="radio" name="url" value="{_esc(u["canonical"])}"{" checked" if idx == 1 else ""}> '
+                    f'<code>{_esc(u["canonical"])}</code>{tag_str}</label></li>'
+                )
+            embedded_html = (
+                '<div class="capture-detected-links">'
+                '<p class="meta"><strong>Detected links (save a link instead of text):</strong></p>'
+                '<form method="post" action="/capture">'
+                f'<ul class="capture-link-list">{"".join(items)}</ul>'
+                f'<input type="hidden" name="note" value="{_esc(note)}">'
+                '<button type="submit" class="btn sm">Save selected link only</button>'
+                '</form></div>'
+            )
+        return (
+            '<section id="capture-preview" class="capture-panel capture-outcome capture-outcome-warn" '
+            'role="status" tabindex="-1" aria-label="Source text preview">'
+            '<h2>Preview — nothing saved yet</h2>'
+            '<p class="meta">Review the detected links or confirm pasted source text below. '
+            'Private notes stay separate and are never sent for analysis.</p>'
+            f'{embedded_html}'
+            '<p class="capture-outcome-actions">'
+            '<a class="btn primary sm" href="#paste-source-text">Review pasted source text below ↓</a> '
+            '<a class="btn ghost sm" href="/inbox">Cancel</a>'
+            '</p></section>'
+        )
+
+    return render_capture_error_outcome(
+        message=error or "No source items were saved.",
+        classification=capture_triage.classify_capture_input(raw_text),
+        note=note,
+        offer_text_paste=len(raw_text.strip()) >= 20,
+    )
 
 
 def _esc(value) -> str:
@@ -17,18 +284,23 @@ def render_capture_form(
     url_value: str = "",
     note_value: str = "",
 ) -> str:
-    """Render the link/batch capture form keeping the exact opening <form> tag for CSRF tests."""
+    """Render the unified capture composer keeping exact <form> opening tag for CSRF tests."""
     return (
-        f'<details class="capture-panel"{" open" if expanded else ""}>'
-        '<summary>Capture a link or batch</summary>'
+        f'<details class="capture-panel unified-capture-panel"{" open" if expanded else ""}>'
+        '<summary>Capture links, batch, or pasted source text</summary>'
+        '<p class="meta">Drop one public URL for quick capture, one URL per line for a batch preview, '
+        'or paste prose / a social post to review before saving. Private notes stay separate and are never sent for analysis.</p>'
         '<form method="post" action="/capture">'
-        '<label for="url">Public URL or multiline batch '
-        '(one URL per line; all valid entries are saved without interest filtering)</label>'
+        '<label for="url">Public URL, batch (one URL per line), or pasted text</label>'
         f'<textarea id="url" name="url" required rows="3" '
-        f'placeholder="https://publisher.example/article&#10;https://arxiv.org/abs/2612.02443v1">{_esc(url_value)}</textarea>'
+        f'placeholder="https://publisher.example/article&#10;Or one URL per line, or paste a post/excerpt…">{_esc(url_value)}</textarea>'
+        '<div class="capture-char-meter" id="inbox-char-meter" aria-live="polite"></div>'
         '<label for="note">Private note (optional — stored separately and never sent for analysis)</label>'
-        f'<textarea id="note" name="note" maxlength="4096" rows="2">{_esc(note_value)}</textarea>'
-        '<button type="submit">Capture link(s)</button>'
+        f'<textarea id="note" name="note" rows="2">{_esc(note_value)}</textarea>'
+        '<div class="capture-preview-actions">'
+        '<button type="submit" class="btn primary sm">Capture link(s)</button>'
+        '<button type="submit" class="btn ghost sm" formaction="/capture/preview">Preview before saving</button>'
+        '</div>'
         '</form></details>'
     )
 

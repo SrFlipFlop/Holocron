@@ -339,6 +339,14 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 csp="default-src 'none'",
             )
             return
+        if route == "/assets/capture-ui.js":
+            self.respond(
+                200,
+                capture_ui.capture_script(),
+                content_type="application/javascript; charset=utf-8",
+                csp="default-src 'none'",
+            )
+            return
         if route == "/assets/recovery-draft.js":
             self.respond(
                 200,
@@ -459,12 +467,13 @@ class CaptureHandler(BaseHTTPRequestHandler):
         recovery_route = recovery_http.match_post_route(self.path)
         select_source_post = re.fullmatch(r"/items/(\d+)/select-source", self.path)
         capture_text_post = self.path == "/capture/text"
+        capture_preview_post = self.path == "/capture/preview"
         priority_route = priorities.match_post(self.path)
         exercise_route = exercises.match_post(self.path)
         rating_route = ratings.match_post(self.path)
         reading_route = reading.match_post(self.path)
         if (
-            self.path not in ("/capture", "/consult", "/learn/progress", "/learn/recall", "/learn/revisits", "/topics/change", "/topics/compile", "/topics/review")
+            self.path not in ("/capture", "/capture/preview", "/consult", "/learn/progress", "/learn/recall", "/learn/revisits", "/topics/change", "/topics/compile", "/topics/review")
             and not review_post
             and not refresh_post
             and not control
@@ -538,6 +547,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 text_form_max
                 if (
                     self.path == "/capture"
+                    or capture_preview_post
                     or capture_text_post
                     or recover_text_post
                     or (recovery_route is not None and recovery_http.uses_large_text_limit(recovery_route))
@@ -733,6 +743,50 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         wants_json=wants_json,
                     )
                 )
+                return
+            if capture_preview_post:
+                if set(fields) - {"url", "note"} or len(fields.get("url", [])) != 1 or len(fields.get("note", [""])) != 1:
+                    raise ValueError("Enter one URL or batch of URLs and one optional note.")
+                raw_url_field = fields["url"][0]
+                note = fields.get("note", [""])[0]
+                with connect(self.server.database) as connection:
+                    preview_payload = capture_ui.build_preview_payload(connection, raw_url_field, note)
+                    if wants_json:
+                        self.respond(
+                            200,
+                            json.dumps(preview_payload),
+                            content_type="application/json; charset=utf-8",
+                            csp="default-src 'none'",
+                        )
+                        return
+                    preview_html = capture_ui.render_preview_panel(
+                        preview_payload,
+                        raw_text=raw_url_field,
+                        note=note,
+                    )
+                    text_prefill = None
+                    if preview_payload["kind"] in ("prose_plain", "prose_with_urls"):
+                        text_prefill = {
+                            "expanded": True,
+                            "title": preview_payload["suggested_title"],
+                            "url": preview_payload["suggested_reference_url"],
+                            "attribution": "",
+                            "coverage": "excerpt",
+                            "source_text": raw_url_field,
+                            "note": note,
+                        }
+                    shell = workspace.shell_context(connection, "/inbox", credentials=self.server.credentials)
+                    title, body = workspace.render(
+                        connection,
+                        "/inbox",
+                        credentials=self.server.credentials,
+                        shell=shell,
+                        capture_outcome_html=preview_html,
+                        capture_url_value=raw_url_field,
+                        capture_note_value=note,
+                        text_prefill=text_prefill,
+                    )
+                self.respond(200, page(title, body, active="/inbox", shell=shell))
                 return
             if capture_text_post or recover_text_post:
                 allowed_fields = {"title", "attribution", "coverage", "source_text", "note"} | ({"url"} if capture_text_post else set())
@@ -953,7 +1007,15 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 self.respond(400, page("Topic change", f'<p role="alert">{html.escape(str(error))}</p>'
                                        '<a href="/topics">Back to topics</a>'))
                 return
-            if self.path == "/capture":
+            if self.path == "/capture/preview" and wants_json:
+                self.respond(
+                    400,
+                    json.dumps({"error": str(error)}),
+                    content_type="application/json; charset=utf-8",
+                    csp="default-src 'none'",
+                )
+                return
+            if self.path in ("/capture", "/capture/preview"):
                 raw_url_field = fields.get("url", [""])[0] if isinstance(fields.get("url"), list) else ""
                 note_value = fields.get("note", [""])[0] if isinstance(fields.get("note"), list) else ""
                 classification = (

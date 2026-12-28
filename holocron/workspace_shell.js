@@ -332,40 +332,6 @@
     }
   }
 
-  function adjustDropHeight() {
-    if (!dropUrl) {
-      return;
-    }
-    dropUrl.style.height = "auto";
-    var hasNewline = dropUrl.value.indexOf("\n") !== -1;
-    var nextHeight = hasNewline ? Math.min(108, Math.max(36, dropUrl.scrollHeight)) : 32;
-    dropUrl.style.height = nextHeight + "px";
-  }
-
-  if (dropUrl) {
-    adjustDropHeight();
-    dropUrl.addEventListener("input", adjustDropHeight);
-    dropUrl.addEventListener("keydown", function (event) {
-      if (event.key !== "Enter" || event.shiftKey || event.isComposing) {
-        return;
-      }
-      event.preventDefault();
-      var form = dropUrl.form;
-      if (!form) {
-        return;
-      }
-      if (dropUrl.value.trim()) {
-        if (typeof form.requestSubmit === "function") {
-          form.requestSubmit();
-        } else {
-          form.submit();
-        }
-      } else if (typeof form.reportValidity === "function") {
-        form.reportValidity();
-      }
-    });
-  }
-
   document.addEventListener("keydown", function (event) {
     if (event.isComposing) {
       return;
