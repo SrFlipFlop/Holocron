@@ -663,9 +663,10 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
         '<div class="drop-bar">'
         '<span class="drop-plus" aria-hidden="true">+</span>'
         '<form method="post" action="/capture">'
-        '<label class="visually-hidden" for="drop-url">Drop a URL or multiline batch</label>'
+        '<input type="hidden" name="intent" value="review">'
+        '<label class="visually-hidden" for="drop-url">Drop a URL, batch or source text</label>'
         '<textarea id="drop-url" class="drop-input" name="url" rows="1" required '
-        'placeholder="Drop a URL (article, paper, LinkedIn, X) and hit Enter — Holocron handles the rest…"></textarea>'
+        'placeholder="Paste a URL, batch or source text and hit Enter…"></textarea>'
         '<button class="btn primary sm" type="submit">Send</button>'
         '</form></div>'
         '<div class="search-box">'
@@ -678,7 +679,7 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
 
     mob_nav = (
         '<a class="mob-fab mobile-only" id="mob-capture-fab" href="/inbox#url" role="button" '
-        'aria-label="Capture URL or batch" aria-controls="capture-sheet" aria-expanded="false">+</a>'
+        'aria-label="Capture URL, batch or source text" aria-controls="capture-sheet" aria-expanded="false">+</a>'
         '<nav class="mob-tabbar mobile-only" aria-label="Mobile navigation">'
         f'<a class="{"active" if active == "/" else ""}" href="/"{_current_attr(active == "/")}>'
         f'{_ICONS["home"]}<span>Home</span>'
@@ -704,11 +705,12 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
         '<div class="modal-card">'
         '<div class="modal-head"><div>'
         '<h3 id="capture-sheet-title">Send to Holocron</h3>'
-        '<div class="muted">Paste URL(s) or a batch — saved durably in your archive</div></div>'
+        '<div class="muted">Send one URL immediately or review a batch or source text</div></div>'
         '<button type="button" class="btn ghost sm" data-close-capture aria-label="Close capture sheet">✕</button>'
         '</div>'
         '<form method="post" action="/capture">'
-        '<label class="visually-hidden" for="mobile-capture-url">Public URL or multiline batch</label>'
+        '<input type="hidden" name="intent" value="review">'
+        '<label class="visually-hidden" for="mobile-capture-url">Public URL, batch or source text</label>'
         '<textarea class="field-input sheet-textarea" id="mobile-capture-url" name="url" rows="4" required '
         'placeholder="https://arxiv.org/html/…&#10;https://lnkd.in/p/…"></textarea>'
         '<label class="visually-hidden" for="mobile-capture-note">Private note</label>'
@@ -757,7 +759,7 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
 
 
 def _capture(expanded=False):
-    return (f'<details class="capture-panel"{" open" if expanded else ""}><summary>Capture a link or batch</summary>'
+    return (f'<details class="capture-panel"{" open" if expanded else ""}><summary>Capture links or source text</summary>'
             + capture_ui.link_form() + '</details>')
 
 

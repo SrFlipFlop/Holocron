@@ -142,6 +142,8 @@ def run_desktop(browser, viewport) -> None:
                 "https://example.com/desktop-batch-1\nhttps://example.com/desktop-batch-2\nnot-a-valid-url",
             )
             page.press("#drop-url", "Enter")
+            assert "Batch preview" in page.inner_text("main")
+            page.get_by_role("button", name="Save batch").click()
             page.wait_for_url("**/inbox?batch=*")
             batch_text = page.inner_text("main")
             assert "Batch capture summary" in batch_text
@@ -293,6 +295,8 @@ def run_mobile(browser, viewport) -> None:
                 "https://example.com/mobile-batch-1\nhttps://example.com/mobile-batch-2",
             )
             page.click("#capture-sheet button[type='submit']")
+            assert "Batch preview" in page.inner_text("main")
+            page.get_by_role("button", name="Save batch").click()
             page.wait_for_url("**/inbox?batch=*")
             assert "2 saved" in page.inner_text("main")
             _assert_obsidian_and_single_style(page, "mobile:batch")

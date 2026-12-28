@@ -1,10 +1,29 @@
 """Durable owner capture and recovery operations, independent of HTTP rendering."""
 import hashlib
+import re
 import uuid
 from datetime import datetime, timezone
 from .db import connect
 from .urls import canonical_url
 from . import social, source_links, source_versions
+
+
+def detected_links(text):
+    """Distinct public links in reading order, retaining the first spelling."""
+    links = {}
+    for match in re.finditer(r"""\bhttps?://[^\s<>"'“”‘’]+""", text, re.IGNORECASE):
+        url = match.group().rstrip(".,;:!?…")
+        for opening, closing in (("(", ")"), ("[", "]"), ("{", "}")):
+            extra = url.count(closing) - url.count(opening)
+            if extra > 0:
+                url = url[:max(len(url.rstrip(closing)), len(url) - extra)]
+        try:
+            identity = canonical_url(url)
+        except ValueError:
+            continue
+        links.setdefault(identity, url)
+    return list(links.values())
+
 
 def _capture_one(connection, url, note, now):
     identity = canonical_url(url)
