@@ -120,6 +120,24 @@ class CaptureFlowTest(unittest.TestCase):
         self.assertIn("Idea", item)
         self.assertIn("1 waiting job", self.request("/inbox")[1])
 
+    def test_capture_preview_keeps_batch_option_when_invalid_line_has_spaces(self):
+        batch = "https://example.com/first\nnot a url\nhttps://example.com/second"
+        _, body, _ = self.request("/capture", data={"intent": "review", "url": batch})
+        self.assertIn("2 new · 0 duplicate · 1 invalid", body)
+        self.assertIn("Save batch", body)
+        self.assertIn(f'>{batch}</textarea>', body)
+        self.assertIn("0 waiting jobs", self.request("/inbox")[1])
+
+    def test_capture_preview_unicode_prose_and_validation_keep_entire_input(self):
+        text = "これは合成資料です。" * 4000
+        for pasted, expected in ((text, 200), (text + "文", 400)):
+            status, body, _ = self.request("/capture", data={"intent": "review", "url": pasted})
+            self.assertEqual(status, expected)
+            self.assertIn(f'>{pasted}</textarea>', body)
+            if expected == 400:
+                self.assertIn("40,000", body)
+        self.assertIn("0 waiting jobs", self.request("/inbox")[1])
+
     def test_oversized_form_is_answered_instead_of_reset(self):
         # Far larger than the socket buffers: the server must read and discard
         # the body before answering, or the upload hits a reset/broken pipe

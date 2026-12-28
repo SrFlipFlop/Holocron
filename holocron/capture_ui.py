@@ -93,7 +93,10 @@ def render_review(connection, text, note):
             pass
         else:
             return None
-    if any(re.search(r"\s", line) for line in lines):
+    # Some scripts do not separate words with spaces.
+    if any(re.search(r"\s", line) or (len(line) >= 20 and "://" not in line) for line in lines):
+        if len(text.replace("\r\n", "\n")) > 40_000:
+            raise ValueError("Source text must be 40,000 characters or fewer.")
         links = detected_links(text)
         return (
             '<h1>Review source text</h1>'
@@ -101,8 +104,15 @@ def render_review(connection, text, note):
             '<a href="/inbox">Cancel</a>'
             + (selected_links_form(links, note) if links else "")
             + text_form(text, note, expanded=True)
+            + (_batch_preview(connection, text, note, lines, optional=True) if links else "")
         )
+    return _batch_preview(connection, text, note, lines)
+
+
+def _batch_preview(connection, text, note, lines, *, optional=False):
     if len(lines) > 100:
+        if optional:
+            return ""
         raise ValueError("Submit between 1 and 100 URLs in a batch.")
     seen = set()
     rows = []
@@ -125,14 +135,18 @@ def render_review(connection, text, note):
             seen.add(identity)
         rows.append(f'<li><strong>{escape(label)}</strong> · {escape(url)}</li>')
     if not seen:
+        if optional:
+            return ""
         raise ValueError("No valid public HTTP or HTTPS links found.")
+    heading = '<h2>Batch preview</h2>' if optional else '<h1>Batch preview</h1>'
+    cancel = '' if optional else ' <a href="/inbox">Cancel</a>'
     return (
-        '<h1>Batch preview</h1><section class="capture-panel">'
+        f'{heading}<section class="capture-panel">'
         f'<p role="status">{new} new · {duplicate} duplicate · {invalid} invalid</p>'
         '<p>Nothing saved yet. Invalid lines stay in the report for correction.</p>'
         f'<ol>{"".join(rows)}</ol><form method="post" action="/capture">'
         f'<textarea hidden name="url">{escape(text)}</textarea>'
         '<label for="batch-note">Private note (optional — never sent for analysis)</label>'
         f'<textarea id="batch-note" name="note" rows="2">{escape(note)}</textarea>'
-        '<button type="submit">Save batch</button> <a href="/inbox">Cancel</a></form></section>'
+        f'<button type="submit">Save batch</button>{cancel}</form></section>'
     )
