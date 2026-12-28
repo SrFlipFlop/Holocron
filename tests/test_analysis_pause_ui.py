@@ -28,16 +28,17 @@ class AnalysisPauseUITest(unittest.TestCase):
         self.assertNotIn('<p class="warning"><strong>Background analysis is paused.</strong>', home_main)
         self.assertNotIn('Background analysis is paused.', home_main)
         self.assertIn('Engine paused', home)
-        self.assertIn('Paused', home)
-        self.assertIn('Links and notes are saved. Queued background work will resume when analysis is enabled.', home)
-        self.assertIn('An active analysis may finish.', home)
-        self.assertIn('href="/settings"', home)
+        engine = self.request("/engine")[1]
+        self.assertIn('Paused', engine)
+        self.assertIn('Links and notes are saved. Queued background work will resume when analysis is enabled.', engine)
+        self.assertIn('An active analysis may finish.', engine)
+        self.assertIn('href="/engine"', home)
         self.assertIn('1 waiting job', home)
 
         library = self.request('/library')[1]
         library_main = library.split('<main', 1)[1].split('</main>', 1)[0]
         self.assertNotIn('Background analysis is paused', library_main)
-        self.assertIn('id="engine-drawer"', library)
+        self.assertIn('href="/engine"', library)
         self.assertIn('Engine paused', library)
 
         inbox = self.request('/inbox')[1]

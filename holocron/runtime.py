@@ -8,7 +8,8 @@ import secrets
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import explanation_depth, reading, scheduling
+from . import chatgpt_auth, explanation_depth, reading, scheduling
+from .redaction import redact_text
 from .settings_store import settings, initialize
 
 DEFAULT_MODEL = "gpt-6.2-sol"
@@ -108,13 +109,18 @@ def save(connection, fields, credentials):
         connection.execute("BEGIN IMMEDIATE")
     try:
         current = settings(connection)
-        # Drawer forms may be stale. Apply one change against the locked
+        # Engine forms may be stale. Apply one change against the locked
         # settings row, retaining normal HTML checkbox omission for /settings.
         if "engine_setting" in fields:
             setting = fields["engine_setting"]
             allowed = {"analysis_enabled", "auto_approve_personal_links",
-                       "respect_personal_robots", "explanation_depth"}
+                       "respect_personal_robots", "explanation_depth", "model", "reading_budget_minutes",
+                       "allowed_hosts", "discovery_enabled", "timezone", "mcp_enabled"}
             permitted = {"engine_setting", setting}
+            if setting == "timezone":
+                permitted.update(scheduling.COLUMNS)
+            if setting == "allowed_hosts":
+                permitted.add("hosts_consent")
             if setting == "analysis_enabled" and fields.get(setting) == "yes":
                 permitted.add("plan_consent")
             if setting not in allowed or setting not in fields or set(fields) - permitted:
@@ -156,14 +162,14 @@ def save(connection, fields, credentials):
             raise ValueError(
                 f"Choose a valid explanation depth: {', '.join(depth_labels[:-1])}, or {depth_labels[-1]}."
             )
-        # Omitted by drawer forms: keep the stored budget. A change rebuilds today's selection on its next view.
+        # Omitted by partial forms: keep the stored budget. A change rebuilds today's selection on its next view.
         reading_budget = (reading.parse_budget(fields["reading_budget_minutes"])
                           if "reading_budget_minutes" in fields else None)
         allowed_hosts = _normalize_hosts(
             fields["allowed_hosts"] if "allowed_hosts" in fields else current["allowed_hosts"]
         )
 
-        if analysis_enabled and not _credentials_present(credentials):
+        if analysis_enabled and not current["analysis_enabled"] and not _credentials_present(credentials):
             raise ValueError("ChatGPT credential file is not configured; sign in before enabling analysis.")
         if analysis_enabled and not current["analysis_enabled"] and not plan_consent:
             raise ValueError("Confirm explicit ChatGPT plan usage consent before enabling analysis.")
@@ -246,15 +252,107 @@ def manage_mcp_token(connection, action):
     return result
 
 
-def render(connection, credentials, supervisor=None, *, error=None, mcp_token=None, mcp_notice=None):
+def discover_models(credentials):
+    return sorted({m["slug"] for m in chatgpt_auth.available_models(credentials)
+                   if _MODEL_RE.fullmatch(m["slug"])})
+
+
+def _setting(name, section="setup"):
+    return (
+        f'<input type="hidden" name="engine_setting" value="{name}">'
+        f'<input type="hidden" name="return_to" value="/engine#{section}">'
+    )
+
+
+def _toggle(current, name, label, help_text, form, section, on="On"):
+    enabled = current[name]
+    return (
+        '<div class="set-row">'
+        f'<div><strong>{label}</strong><p>{help_text}</p></div>'
+        f'<form class="eng-inline-form" method="post" action="/settings" data-form="{form}">'
+        f'{_setting(name, section)}'
+        f'<input type="hidden" name="{name}" value="{"no" if enabled else "yes"}">'
+        f'<button class="switch{" on" if enabled else ""}" aria-label="{label}" aria-pressed="{str(enabled).lower()}">'
+        f'{on if enabled else "Off"}</button></form></div>'
+    )
+
+
+def _analysis_form(current, available):
+    if current["analysis_enabled"]:
+        button = ('<input type="hidden" name="analysis_enabled" value="no">'
+                  '<button type="submit">Pause background analysis</button>')
+    else:
+        disabled = "" if available else " disabled"
+        action = "Resume analysis" if current["plan_consented_at"] else "Enable analysis"
+        button = (
+            '<input type="hidden" name="analysis_enabled" value="yes">'
+            '<label class="rt-check">'
+            f'<input type="checkbox" name="plan_consent" value="yes" required{disabled}>'
+            '<span>I authorize sending retained source text to the selected ChatGPT model using my plan allowance. '
+            'Private notes are excluded. Limits depend on my account.</span></label>'
+            f'<button type="submit"{disabled}>{action}</button>'
+        )
+    return (
+        '<h3>3. Background analysis</h3>'
+        '<p>Queued sources run one at a time. Pausing stops new analyses. Capture continues and an active call may finish.</p>'
+        '<form class="eng-consent-form" method="post" action="/settings" data-form="analysis">'
+        f'{_setting("analysis_enabled")}{button}</form>'
+    )
+
+
+def _model_picker(saved, models):
+    options = "".join(
+        f'<option value="{html.escape(slug)}"{" selected" if saved == slug else ""}>{html.escape(slug)}</option>'
+        for slug in models or []
+    )
+    disabled = "" if models else " disabled"
+    warning = ""
+    if models is not None and not models:
+        warning = ('<p class="rt-alert">No models are available. Check ChatGPT plan eligibility, '
+                   'sign in again, then refresh models.</p>')
+    elif models and saved not in models:
+        warning = '<p class="rt-alert">Saved model unavailable. Choose and save a listed model.</p>'
+    return (
+        '<h3>2. Choose a model</h3>'
+        f'<p>Current model · <strong>{html.escape(saved)}</strong>. Changes apply to the next analysis. Active jobs keep their model.</p>'
+        '<form method="post" action="/engine/models"><button>Refresh models</button></form>'
+        f'{warning}'
+        '<form class="eng-depth-form" method="post" action="/settings">'
+        f'{_setting("model")}'
+        '<label for="rt-model">ChatGPT model</label>'
+        f'<select id="rt-model" name="model" required{disabled}>'
+        f'<option value="">Choose a model</option>{options}</select>'
+        f'<button{disabled}>Save model</button></form>'
+    )
+
+
+def pause_messages(pauses):
+    auth = pauses["auth_pause"]
+    limit = pauses["provider_pause"]
+    auth_message = (f"Provider authentication pause: {redact_text(auth)}. Reconnect and retry the job in Queue."
+                    if auth else "")
+    limit_message = ""
+    if limit:
+        reason, reset = limit
+        action = f"Wait until the observed reset (UTC) {reset}." if reset else "Check plan limits before retrying."
+        limit_message = f"Provider pause: {redact_text(reason)}. {action}"
+    return {"auth": auth_message, "provider": limit_message}
+
+
+def _pause_alerts(connection):
+    messages = pause_messages(scheduling.active_pauses(connection))
+    return "".join(
+        f'<div class="eng-alert" data-engine-alert="{key}" role="alert"{"" if message else " hidden"}>'
+        f'{html.escape(message)}</div>'
+        for key, message in messages.items()
+    )
+
+
+def render(connection, credentials, supervisor=None, *, models=None, summary="", error=None, mcp_token=None, mcp_notice=None):
     """Render the /settings HTML body fragment for the parent shell."""
 
     current = settings(connection)
     connected = _credentials_present(credentials)
-    pauses = scheduling.active_pauses(connection)
-    auth_pause = pauses["auth_pause"]
-    pause = pauses["provider_pause"]
-
     analysis_state = "Enabled" if current["analysis_enabled"] else "Disabled"
     discovery_state = "Enabled" if current["discovery_enabled"] else "Disabled"
     cred_state = "Connected (credential file present)" if connected else "Not configured"
@@ -265,11 +363,6 @@ def render(connection, credentials, supervisor=None, *, error=None, mcp_token=No
     else:
         runtime_state = "Stopped"
 
-    analysis_checked = " checked" if current["analysis_enabled"] else ""
-    discovery_checked = " checked" if current["discovery_enabled"] else ""
-    auto_approve_checked = " checked" if current["auto_approve_personal_links"] else ""
-    respect_robots_checked = " checked" if current["respect_personal_robots"] else ""
-    mcp_checked = " checked" if current["mcp_enabled"] else ""
     mcp_state = "Enabled" if current["mcp_enabled"] else "Disabled"
     mcp_token_state = "Configured" if current["mcp_token_configured"] else "Not configured"
     mcp_banner = ""
@@ -307,44 +400,65 @@ def render(connection, credentials, supervisor=None, *, error=None, mcp_token=No
         if error
         else ""
     )
-    pause_rows = []
-    if auth_pause:
-        pause_rows.append(
-            f'<p class="rt-alert">Provider authentication pause: {html.escape(auth_pause)} '
-            "· Owner action required (reconnect or resolve eligibility, then Retry job).</p>"
-        )
-    if pause:
-        pause_reason = html.escape(pause[0])
-        pause_until = html.escape(pause[1] or "not supplied; owner retry required")
-        pause_rows.append(
-            f'<p class="rt-alert">Provider pause: {pause_reason} · Observed provider reset (UTC): {pause_until}</p>'
-        )
-    pause_row = "".join(pause_rows)
-
     last_analysis_at = html.escape(current["last_analysis_at"] or "Never")
     last_analysis_status = html.escape(current["last_analysis_status"] or "Idle")
     last_analysis_error = (
-        f'<p class="rt-err">Last analysis error: {html.escape(current["last_analysis_error"])}</p>'
+        f'<p class="rt-err">Last analysis error: {html.escape(redact_text(current["last_analysis_error"]))}</p>'
         if current["last_analysis_error"]
         else ""
     )
     last_discovery_at = html.escape(current["last_discovery_at"] or "Never")
     last_discovery_status = html.escape(current["last_discovery_status"] or "Idle")
     last_discovery_error = (
-        f'<p class="rt-err">Last discovery error: {html.escape(current["last_discovery_error"])}</p>'
+        f'<p class="rt-err">Last discovery error: {html.escape(redact_text(current["last_discovery_error"]))}</p>'
         if current["last_discovery_error"]
         else ""
     )
 
     depth_options = "".join(
-        f'<option value="{opt.key}"{" selected" if opt.key == current["explanation_depth"] else ""}>{opt.label}</option>'
+        f'<option value="{opt.key}"{" selected" if opt.key == explanation_depth.normalize(current["explanation_depth"]) else ""}>{opt.label}</option>'
         for opt in explanation_depth.options()
     )
+    analysis = _analysis_form(current, connected and not error and (models is None or current["model"] in models))
+    auto = _toggle(current, "auto_approve_personal_links", "Auto-approve personal links",
+                   "Fetch ordinary public HTTPS hosts on port 443 per request. Other hosts still require approval.",
+                   "auto-approve", "acquisition")
+    robots = _toggle(current, "respect_personal_robots", "Respect robots.txt (personal)",
+                     "Off skips personal robots checks. Strict checks every hop. Discovery always enforces robots rules.",
+                     "robots", "acquisition", "Strict")
+    discovery = _toggle(current, "discovery_enabled", "Scheduled discovery",
+                        "Poll approved feed, arXiv, CISA KEV and Hacker News sources independently of analysis.",
+                        "discovery", "discovery")
+    mcp = _toggle(current, "mcp_enabled", "Local read-only MCP",
+                  "Allow bounded search, relationship lookup and evidence retrieval without private notes, drafts or credentials.",
+                  "mcp", "advanced")
     return (
-        '<section class="rt-wrap">'
+        '<section class="rt-wrap"><h1>Engine</h1>'
+        f'{error_banner}{mcp_banner}{_pause_alerts(connection)}'
+        '<nav class="eng-links" aria-label="Engine sections">'
+        '<a href="#setup">Setup</a><a href="#engine-summary">Queue &amp; usage</a>'
+        '<a href="#acquisition">Acquisition</a><a href="#discovery">Discovery</a>'
+        '<a href="#schedule">Schedule</a><a href="#advanced">Advanced</a></nav>'
+        '<section id="setup" class="rt-card"><h2>Analysis setup</h2>'
+        '<h3>1. Connect your account</h3>'
+        '<label>Provider <select disabled><option>ChatGPT plan</option>'
+        '<option disabled>Antigravity (agy) · unavailable</option></select></label>'
+        '<p class="rt-muted">Antigravity is unavailable because agy cannot guarantee isolation.</p>'
+        f'<strong>{html.escape(cred_state)}</strong>'
+        '<p>Sign in or reconnect from the Holocron directory on the host. Complete browser consent, then refresh models here to verify access.</p>'
+        '<code class="setup-code">python3 -m holocron.chatgpt_auth sign-in</code>'
+        '<p class="rt-muted">For a custom credentials file, append <code>--credentials PATH</code> matching the app.</p>'
+        f'{_model_picker(current["model"], models)}'
+        '<form class="eng-depth-form" method="post" action="/settings" data-form="depth">'
+        f'{_setting("explanation_depth")}'
+        '<label for="engine-depth">Explanation depth for new analyses</label>'
+        f'<select id="engine-depth" name="explanation_depth">{depth_options}</select>'
+        '<button>Save depth</button></form>'
+        f'<p class="rt-muted">{html.escape(explanation_depth.settings_help())}</p>'
+        f'{analysis}</section>'
+        f'{summary}'
         '<div class="rt-card">'
         "<h2>Runtime status</h2>"
-        f"{error_banner}{pause_row}"
         '<div class="rt-meta">'
         f'<div class="rt-stat"><small>Background runtime</small><strong>{html.escape(runtime_state)}</strong></div>'
         f'<div class="rt-stat"><small>ChatGPT credentials</small><strong class="{"rt-badge-on" if connected else "rt-badge-warn"}">{html.escape(cred_state)}</strong></div>'
@@ -356,17 +470,17 @@ def render(connection, credentials, supervisor=None, *, error=None, mcp_token=No
         f"{last_analysis_error}{last_discovery_error}"
         "</div>"
         '<div class="rt-card">'
-        "<h2>Runtime settings</h2>"
-        '<form class="rt-form" method="post" action="/settings">'
+        '<h2 id="acquisition">Acquisition</h2>'
+        f'{auto}{robots}'
+        '<h3>Approved hosts for personal captures</h3>'
+        '<p class="rt-muted">Exact-host approvals apply only to personal captures, never subdomains or discovery jobs. Network safety checks still apply.</p>'
+        f'{personal_hosts_body}'
+        '</div><div class="rt-card">'
+        '<h2 id="discovery">Discovery</h2>'
+        f'{discovery}'
+        '<form method="post" action="/settings">'
+        f'{_setting("allowed_hosts", "discovery")}'
         '<div class="rt-field">'
-        '<label for="rt-model">ChatGPT model</label>'
-        f'<input id="rt-model" name="model" type="text" required maxlength="100" value="{html.escape(current["model"], quote=True)}">'
-        "</div>"
-        '<div class="rt-field">'
-        '<label for="rt-depth">Explanation depth for new analyses</label>'
-        f'<select id="rt-depth" name="explanation_depth">{depth_options}</select>'
-        f'<p class="rt-muted">{html.escape(explanation_depth.settings_help())}</p>'
-        '</div><div class="rt-field">'
         '<label for="rt-hosts">Approved publisher hosts (comma-separated public DNS hostnames)</label>'
         f'<input id="rt-hosts" name="allowed_hosts" type="text" maxlength="2048" placeholder="example.com, docs.example.org" value="{html.escape(current["allowed_hosts"], quote=True)}">'
         "</div>"
@@ -374,32 +488,11 @@ def render(connection, credentials, supervisor=None, *, error=None, mcp_token=No
         f'<input type="checkbox" name="hosts_consent" value="yes">'
         "<span>I have checked retention and access rules for any new or changed publisher hosts above and accept responsibility for fetching public pages from them.</span>"
         "</label>"
-        '<label class="rt-check">'
-        f'<input type="checkbox" name="analysis_enabled" value="yes"{analysis_checked}>'
-        "<span>Enable background ChatGPT analysis (sequential, one job at a time). Disabling stops new analysis admissions; source acquisition can continue and an active call may finish.</span>"
-        "</label>"
-        '<label class="rt-check">'
-        f'<input type="checkbox" name="plan_consent" value="yes">'
-        "<span>I authorize sending retained public source text to the selected ChatGPT model using my configured ChatGPT plan credentials. Private notes are excluded, and plan limits depend on your account.</span>"
-        "</label>"
-        '<label class="rt-check">'
-        f'<input type="checkbox" name="discovery_enabled" value="yes"{discovery_checked}>'
-        "<span>Enable independent scheduled discovery for already-approved feed, arXiv, CISA KEV, and Hacker News sources.</span>"
-        "</label>"
-        '<input type="hidden" name="personal_policy_submitted" value="yes">'
-        '<label class="rt-check">'
-        f'<input type="checkbox" name="auto_approve_personal_links" value="yes"{auto_approve_checked}>'
-        "<span>Auto-approve personal links (default on). Ordinary public HTTPS DNS hostnames on port 443 are acquired for that request only without pre-listing them. Plain HTTP hosts, public IP literals, internationalized names (including punycode), and uncertain hosts still ask for approval. Scheduled discovery and promoted discoveries always require approved hosts above.</span>"
-        "</label>"
-        '<label class="rt-check">'
-        f'<input type="checkbox" name="respect_personal_robots" value="yes"{respect_robots_checked}>'
-        "<span>Respect robots.txt for personal captures (default off). When off, personal captures skip robots.txt requests and cached decisions. When on, strict robots checks apply at every hop. Neither mode grants copyright or local retention permission. Scheduled discovery always enforces strict robots checks.</span>"
-        "</label>"
-        '<input type="hidden" name="mcp_policy_submitted" value="yes">'
-        '<label class="rt-check">'
-        f'<input type="checkbox" name="mcp_enabled" value="yes"{mcp_checked}>'
-        "<span>Enable opt-in local read-only MCP endpoint (<code>POST /mcp</code>). Loopback-only with bearer authentication; exposes bounded search, one-hop relationship lookup, and evidence retrieval without private notes, drafts, or credentials.</span>"
-        "</label>"
+        '<p class="rt-muted">Approval permits fetching public pages and retaining extracted text locally. A public response or missing robots.txt does not establish retention rights. Changes apply on the next worker claim and never replay blocked jobs.</p>'
+        '<button>Save approved hosts</button></form></div>'
+        '<div class="rt-card"><h2>Reading</h2>'
+        '<form class="rt-form" method="post" action="/settings">'
+        f'{_setting("reading_budget_minutes", "rt-reading-budget")}'
         '<div class="rt-field">'
         '<label for="rt-reading-budget">Reading time budget (minutes)</label>'
         f'<input id="rt-reading-budget" name="reading_budget_minutes" type="number" inputmode="numeric" '
@@ -407,24 +500,27 @@ def render(connection, credentials, supervisor=None, *, error=None, mcp_token=No
         '<p class="rt-muted">How long a <a href="/reading">reading selection</a> may take. Changing it builds a fresh '
         'selection the next time you open it.</p>'
         '</div>'
-        '<p class="rt-muted">Access and local retention: approving a host lets Holocron fetch public pages and retain extracted text locally. A public response or missing robots.txt does not establish retention rights. Changing policy settings applies to the next worker claim and does not replay blocked jobs.</p>'
+        '<button>Save reading time</button></form></div>'
+        '<div class="rt-card"><h2 id="schedule">Scheduling &amp; workload</h2>'
+        '<form class="rt-form" method="post" action="/settings">'
+        f'{_setting("timezone", "schedule")}'
         '<label>Timezone (IANA name)<input name="timezone" required value="' + html.escape(current['timezone'], quote=True) + '"></label>'
         '<label>Allowed hours start<input type="time" name="hours_start" required value="' + current['hours_start'] + '"></label>'
         '<label>Allowed hours end<input type="time" name="hours_end" required value="' + current['hours_end'] + '"></label>'
         '<p>Start is included; end is excluded. Equal times allow all day. Overnight windows and daylight saving time use the selected timezone.</p>'
         '<label>Optional workload cap<input type="number" name="workload_cap" min="1" max="10000" value="' + str(current['workload_cap'] or '') + '"></label>'
         '<p>Maximum analysis admissions in any rolling 24 hours, including retries. Blank means uncapped. This is your workload setting, not a provider allowance. Process now bypasses hours only, once on the next admission.</p>'
-        '<button type="submit">Save runtime settings</button>'
+        '<button type="submit">Save schedule</button>'
         "</form>"
         "</div>"
         '<div class="rt-card">'
-        "<h2>Local read-only MCP</h2>"
-        f"{mcp_banner}"
+        '<h2 id="advanced">Advanced</h2>'
+        f'{mcp}'
         '<div class="rt-meta">'
         f'<div class="rt-stat"><small>Endpoint</small><strong class="{"rt-badge-on" if current["mcp_enabled"] else "rt-badge-warn"}">{mcp_state}</strong></div>'
         f'<div class="rt-stat"><small>Bearer token</small><strong class="{"rt-badge-on" if current["mcp_token_configured"] else "rt-badge-warn"}">{mcp_token_state}</strong></div>'
         "</div>"
-        '<p class="rt-muted">Bound to loopback (<code>127.0.0.1</code>, <code>localhost</code>, or <code>[::1]</code>) on <code>POST /mcp</code>. Toggle enablement in Runtime settings above, then generate a bearer token below. Only a SHA-256 digest is stored.</p>'
+        '<p class="rt-muted">Bound to loopback (<code>127.0.0.1</code>, <code>localhost</code>, or <code>[::1]</code>) on <code>POST /mcp</code>. Enable the local endpoint above, then generate a bearer token below. Only a SHA-256 digest is stored.</p>'
         '<div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:10px">'
         '<form method="post" action="/settings/mcp-token">'
         '<input type="hidden" name="action" value="generate">'
@@ -435,11 +531,6 @@ def render(connection, credentials, supervisor=None, *, error=None, mcp_token=No
         '<button type="submit">Revoke token and disable</button>'
         "</form>"
         "</div>"
-        "</div>"
-        '<div class="rt-card">'
-        "<h2>Approved hosts for personal captures</h2>"
-        '<p class="rt-muted">Exact-host approvals remembered from one-click unblock actions. They apply only to personal captures (never subdomains, sibling hosts, or discovery jobs) and never override URL, port, DNS, private-network, TLS, downgrade, time, or size safety checks.</p>'
-        f"{personal_hosts_body}"
         "</div>"
         "</section>"
     )

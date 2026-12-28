@@ -179,6 +179,18 @@ def access_token(path):
     return record["access_token"]
 
 
+def available_models(credentials):
+    """List only models visible to this ChatGPT plan."""
+    request = Request(f"{RESOURCE}/models")
+    request.add_unredirected_header("Authorization", f"Bearer {access_token(credentials)}")
+    with urlopen(request, timeout=20) as response:
+        catalog = json.loads(response.read(1024 * 1024))
+    if not isinstance(catalog, dict) or not isinstance(catalog.get("models"), list):
+        raise ValueError("Invalid ChatGPT model catalog.")
+    return [model for model in catalog["models"] if isinstance(model, dict)
+            and model.get("visibility") == "list" and isinstance(model.get("slug"), str)]
+
+
 def main():
     parser = argparse.ArgumentParser(description="Connect Holocron to a ChatGPT plan")
     parser.add_argument("action", choices=["sign-in", "models"])
@@ -187,12 +199,8 @@ def main():
     if args.action == "sign-in":
         sign_in(args.credentials)
     else:
-        request = Request(f"{RESOURCE}/models", headers={"Authorization": f"Bearer {access_token(args.credentials)}"})
-        with urlopen(request, timeout=20) as response:
-            catalog = json.load(response)
-        for model in catalog.get("models", []):
-            if model.get("visibility") == "list":
-                print(f"{model['slug']}\t{model.get('display_name', '')}")
+        for model in available_models(args.credentials):
+            print(f"{model['slug']}\t{model.get('display_name', '')}")
 
 
 if __name__ == "__main__":
