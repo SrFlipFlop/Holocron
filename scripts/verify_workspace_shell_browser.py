@@ -306,10 +306,8 @@ def run_mobile(browser, viewport) -> None:
                 assert_layout_and_controls(page, viewport, f"mobile:tab-{tab_href}")
 
             page.click("#mob-engine-tab")
-            _assert_visible(page, "#engine-drawer", "mobile:engine")
+            _assert_visible(page, "#engine-summary", "mobile:engine")
             assert_layout_and_controls(page, viewport, "mobile:engine")
-            page.keyboard.press("Escape")
-            _assert_hidden(page, "#engine-drawer", "mobile:engine-closed")
 
             for route in ("/backlog", "/settings", "/items/1", "/items/1/recover", "/inbox", "/review"):
                 page.goto(base + route)

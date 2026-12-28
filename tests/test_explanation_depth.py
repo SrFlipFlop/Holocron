@@ -130,8 +130,8 @@ class ExplanationDepthFlowTest(unittest.TestCase):
         self.start_server()
         settings = self.request('/settings')[1]
         self.assertIn('<option value="deep" selected>Deep', settings)
-        self.assertIn('value="original-model"', settings)
-        self.assertNotIn('value="changed-model"', settings)
+        self.assertIn('original-model', settings)
+        self.assertNotIn('changed-model', settings)
 
     def test_legacy_analysis_depth_stays_unknown_after_migration_and_preference_edit(self):
         self.request('/capture', data={'url': 'https://example.com/legacy'})
@@ -156,7 +156,7 @@ class ExplanationDepthFlowTest(unittest.TestCase):
         self.assertIn('Legacy detailed.', reader)
         self.assertNotIn('Requested explanation depth: Deep', reader)
 
-    def test_settings_help_drawer_and_provider_agree_with_zero_takeaways(self):
+    def test_settings_help_engine_and_provider_agree_with_zero_takeaways(self):
         expected_help = (
             'Modest: 200–300 words and two-sentence takeaways. '
             'Fuller (default): 300–500 words and takeaways of 2–4 sentences. '
@@ -180,8 +180,8 @@ class ExplanationDepthFlowTest(unittest.TestCase):
                 self.assertEqual(self.enable(explanation_depth=depth)[0], 200)
                 settings_html = self.request('/settings')[1]
                 self.assertIn(f'<option value="{depth}" selected>{label}</option>', settings_html)
-                drawer_html = self.request('/')[1]
-                self.assertIn(f'<option value="{depth}" selected>{label}</option>', drawer_html)
+                engine_html = self.request('/engine')[1]
+                self.assertIn(f'<option value="{depth}" selected>{label}</option>', engine_html)
                 self.capture(f' case-{ordinal}')
 
                 def inspect(data, label=label, words=words, sentence_target=sentence_target):
@@ -203,7 +203,7 @@ class ExplanationDepthFlowTest(unittest.TestCase):
                 self.assertEqual(reader_json['explanation_depth'], label)
                 self.assertEqual(reader_json['takeaways'], [])
 
-    def test_reader_html_json_and_drawer_handle_unknown_depths(self):
+    def test_reader_html_json_and_engine_handle_unknown_depths(self):
         self.assertEqual(self.enable(explanation_depth='deep')[0], 200)
         self.capture()
         self.assertEqual(self.process(lambda _: None), 'proposed')
@@ -224,8 +224,8 @@ class ExplanationDepthFlowTest(unittest.TestCase):
         with connect(self.database) as connection:
             connection.execute("UPDATE runtime_settings SET explanation_depth = 'unrecognized_depth' WHERE id = 1")
             connection.commit()
-        drawer_html = self.request('/')[1]
-        self.assertIn('<option value="fuller" selected>Fuller</option>', drawer_html)
+        engine_html = self.request('/engine')[1]
+        self.assertIn('<option value="fuller" selected>Fuller</option>', engine_html)
 
     def test_explanation_depth_public_interface(self):
         from holocron import explanation_depth

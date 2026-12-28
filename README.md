@@ -39,14 +39,14 @@ Open `http://127.0.0.1:8765/` and sign in as `owner` with that password. Use **H
 
 On a fresh database **Background analysis** and **discovery** are off. **Engine paused still allows personal captures to fetch and retain content** while the app runs. Check access and retention rights before submitting a link. To require approval for unfamiliar hosts, turn off auto-approval before capturing.
 
-Open **Engine** in the desktop sidebar or the mobile bottom bar. The drawer shows two independent personal settings.
+Open **Engine** from the desktop sidebar, mobile status indicator or bottom bar. Bookmark `/engine` for direct access. Existing `/settings` links open the same page. Under **Acquisition**, two switches control personal captures independently.
 
 - **Auto-approve personal links** starts **On**. Ordinary public HTTPS DNS names on port 443 qualify per request, including a fresh check at each redirect. This adds nothing to your saved approvals. Unapproved plain HTTP hosts, public IP literals, internationalized names and uncertain hosts require review. Private network and unsafe destinations remain blocked.
 - **Respect robots.txt (personal)** starts **Off**. Personal requests skip both robots lookups and cached decisions. Choose **Strict** to check every hop. This works independently of host approval.
 
 Changes persist across restarts and apply when the worker next claims a job. They do not replay blocked jobs. Older queued captures can retain their previous restrictions until you explicitly retry or refresh them.
 
-**Discovery is separate.** Register and approve the connector under **Sources**. Enable scheduled discovery in **Engine → Full Settings**. Personal switches and personal host approvals never authorize discovery. For publisher article fetches from promoted discoveries, add the exact host to **Approved publisher hosts** in Full Settings. Strict robots checks still apply. Connectors that use retained metadata for analysis need no article fetch.
+**Discovery is separate.** Register and approve the connector under **Sources**. Enable scheduled discovery in **Engine → Discovery**. Personal switches and personal host approvals never authorize discovery. For publisher article fetches from promoted discoveries, add the exact host to **Approved publisher hosts** in Discovery. Strict robots checks still apply. Connectors that use retained metadata for analysis need no article fetch.
 
 ### Enable analysis
 
@@ -54,10 +54,12 @@ Sign in once using Holocron's own official ChatGPT plan-usage flow:
 
 ```bash
 .venv/bin/python -m holocron.chatgpt_auth sign-in
-.venv/bin/python -m holocron.chatgpt_auth models
 ```
 
-Complete browser consent, then choose an available model in **Settings**. Grant plan usage consent and enable background analysis. The app then processes queued items sequentially without manual worker commands. Private capture notes stay outside model requests. Observed provider limits and authentication failures remain visible in Backlog; pause processing or retry after resolving an issue.
+1. Complete consent in your browser. Open **Engine → Setup** and choose **Refresh models**. This checks account access without sending a source for analysis. You can also list models with `.venv/bin/python -m holocron.chatgpt_auth models`.
+2. Select a listed model and choose **Save model**. Save your preferred explanation depth separately. Changes apply when the worker picks up the next analysis, including previously queued work. A failed refresh keeps your saved choice.
+3. Review the ChatGPT plan usage checkbox and choose **Enable analysis**. While the app runs, queued items process one at a time. Private capture notes stay outside model requests.
+4. Open **Queue & usage** to check progress, observed resets and limits. **Pause background analysis** stops new admissions. Active work can finish. For authentication failures, repeat sign-in, refresh models and use **Retry job** in **Queue & retries**. For a provider limit, wait until the displayed reset or check your allowance before retrying if no reset was supplied.
 
 When strict robots checks apply, a matching explicit Disallow prevents fetching. A validated `robots.txt` HTTP 404 or 410 is treated as no published rules and permits the already-approved public fetch; this does not establish retention rights. Robots 401/403 remain access blocks, 429 waits with any observed Retry-After, and 5xx, timeout, DNS and TLS transport failures remain retryable; certificate verification failures require owner action. Other robots errors remain failures. Article 404/410 still fails acquisition. Private item and Processing views identify the failed resource; use Retry job after resolving a block. Retrying preserves observed publisher retry times; an owner retry can clear the default wait after other transient failures.
 

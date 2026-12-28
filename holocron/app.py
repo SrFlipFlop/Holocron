@@ -308,6 +308,13 @@ class CaptureHandler(BaseHTTPRequestHandler):
             return
         self.send_error(501, "Unsupported method ('DELETE')")
 
+    def show_engine(self, status=200, **options):
+        with connect(self.server.database) as connection:
+            shell = workspace.shell_context(connection, "/engine", credentials=self.server.credentials)
+            body = runtime.render(connection, self.server.credentials, getattr(self.server, "supervisor", None),
+                                  summary=workspace.engine_summary(shell), **options)
+        self.respond(status, page("Engine", body, active="/settings", shell=shell), csp=_INTERACTIVE_CSP)
+
     def do_GET(self):
         if self._handle_mcp_if_matched():
             return
@@ -389,11 +396,8 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 )
             )
             return
-        if route == "/settings":
-            with connect(self.server.database) as connection:
-                body = runtime.render(connection, self.server.credentials, getattr(self.server, "supervisor", None))
-                shell = workspace.shell_context(connection, self.path, credentials=self.server.credentials)
-            self.respond(200, page("Settings", body, active="/settings", shell=shell))
+        if route in ("/settings", "/engine"):
+            self.show_engine()
             return
         with connect(self.server.database) as connection:
             shell = workspace.shell_context(connection, self.path, credentials=self.server.credentials)
@@ -474,6 +478,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 "/sources/kev/register",
                 "/settings",
                 "/settings/mcp-token",
+                "/engine/models",
                 "/hosts/approve",
                 "/hosts/revoke",
             )
@@ -619,6 +624,18 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 else:
                     self.respond(303, "", {"Location": location})
                 return
+            if self.path == "/engine/models":
+                if fields:
+                    raise ValueError("Refresh models without additional settings.")
+                try:
+                    models = runtime.discover_models(self.server.credentials)
+                except Exception:
+                    # Credential, refresh and catalog errors can contain private provider details.
+                    self.show_engine(error="Could not refresh models. Check the connection and owner-only file permissions, "
+                                           "sign in again if needed, then refresh. Saved settings are unchanged.")
+                else:
+                    self.show_engine(models=models)
+                return
             if self.path == "/settings/mcp-token":
                 if set(fields) != {"action"} or len(fields["action"]) != 1:
                     raise ValueError("Submit a single MCP token action (generate or revoke).")
@@ -626,15 +643,6 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 # acts on the response always sees the new token state.
                 with connect(self.server.database) as connection:
                     result = runtime.manage_mcp_token(connection, fields["action"][0])
-                    if not wants_json:
-                        body = runtime.render(
-                            connection,
-                            self.server.credentials,
-                            getattr(self.server, "supervisor", None),
-                            mcp_token=result.get("token"),
-                            mcp_notice="Local MCP bearer token revoked and endpoint disabled." if result.get("revoked") else None,
-                        )
-                        shell = workspace.shell_context(connection, "/settings", credentials=self.server.credentials)
                 if wants_json:
                     self.respond(
                         200,
@@ -643,7 +651,10 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         csp="default-src 'none'",
                     )
                 else:
-                    self.respond(200, page("Settings", body, active="/settings", shell=shell))
+                    self.show_engine(
+                        mcp_token=result.get("token"),
+                        mcp_notice="Local MCP bearer token revoked and endpoint disabled." if result.get("revoked") else None,
+                    )
                 return
             if self.path == "/settings":
                 if any(len(values) != 1 for values in fields.values()):
@@ -879,10 +890,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         csp="default-src 'none'",
                     )
                     return
-                with connect(self.server.database) as connection:
-                    body = runtime.render(connection, self.server.credentials, getattr(self.server, "supervisor", None))
-                    shell = workspace.shell_context(connection, "/settings", credentials=self.server.credentials)
-                self.respond(400, page("Settings", f'<p class="error" role="alert">{html.escape(str(error))}</p>' + body, active="/settings", shell=shell))
+                self.show_engine(400, error=error)
                 return
             if self.path in ("/hosts/approve", "/hosts/revoke") and wants_json:
                 self.respond(
