@@ -531,6 +531,27 @@ small, .meta, .muted { color: var(--ink-3); font-size: 12.5px; }
 }
 .capture-preview-box { display: grid; gap: 10px; }
 .capture-preview-container { max-height: 75vh; overflow-y: auto; }
+.capture-scope-preview {
+  background: var(--kyber-soft);
+  border: 1px solid var(--kyber-ring);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 13px;
+  margin-bottom: 10px;
+  overflow-wrap: anywhere;
+}
+.capture-fieldset {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px 12px;
+  margin: 0 0 10px;
+}
+.capture-fieldset legend {
+  font-size: 12.5px;
+  color: var(--ink-2);
+  padding: 0 4px;
+}
+.bento-prov { font-size: 11px; }
 
 .source-list { display: grid; gap: 12px; }
 

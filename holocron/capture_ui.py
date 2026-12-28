@@ -227,8 +227,10 @@ def render_preview_panel(payload: dict, *, raw_text: str, note: str = "") -> str
     if kind in ("prose_plain", "prose_with_urls"):
         embedded_html = ""
         if payload["embedded_urls"]:
+            outbound = [u for u in payload["embedded_urls"] if not u["is_social_permalink"]]
+            choices = outbound or payload["embedded_urls"]
             items = []
-            for idx, u in enumerate(payload["embedded_urls"], 1):
+            for idx, u in enumerate(choices, 1):
                 tags = []
                 if u["is_social_permalink"]:
                     tags.append('<span class="pill neutral">Social post permalink</span>')
@@ -241,17 +243,41 @@ def render_preview_panel(payload: dict, *, raw_text: str, note: str = "") -> str
                 tag_str = " " + " ".join(tags) if tags else ""
                 items.append(
                     f'<li><label class="capture-link-choice">'
-                    f'<input type="radio" name="url" value="{_esc(u["canonical"])}"{" checked" if idx == 1 else ""}> '
+                    f'<input type="radio" name="selected_url" value="{_esc(u["canonical"])}"{" checked" if idx == 1 else ""}> '
                     f'<code>{_esc(u["canonical"])}</code>{tag_str}</label></li>'
                 )
             embedded_html = (
-                '<div class="capture-detected-links">'
-                '<p class="meta"><strong>Detected links (save a link instead of text):</strong></p>'
-                '<form method="post" action="/capture">'
-                f'<ul class="capture-link-list">{"".join(items)}</ul>'
-                f'<input type="hidden" name="note" value="{_esc(note)}">'
-                '<button type="submit" class="btn sm">Save selected link only</button>'
-                '</form></div>'
+                '<form method="post" action="/capture/social" class="capture-social-fallback">'
+                '<fieldset><legend>Choose what to analyze</legend>'
+                '<label class="capture-link-choice"><input type="radio" name="mode" value="article_only" checked> '
+                '<strong>Linked article only</strong> — retains post as discovery context only</label>'
+                '<label class="capture-link-choice"><input type="radio" name="mode" value="post_only"> '
+                '<strong>Post itself only</strong> — analyzes pasted post with confirmed coverage; does not read the linked article</label>'
+                '<label class="capture-link-choice"><input type="radio" name="mode" value="both"> '
+                '<strong>Both (separate items)</strong> — creates or reuses distinct post and article items with separate evidence and citations</label>'
+                '</fieldset>'
+                '<fieldset><legend>Outbound destination link</legend>'
+                f'<ul class="capture-link-list">{"".join(items)}</ul></fieldset>'
+                '<label for="preview-post-permalink">Post permalink (optional — kept separate from outbound links)</label>'
+                f'<input id="preview-post-permalink" name="post_permalink" type="url" maxlength="2048" value="{_esc(payload["suggested_reference_url"])}">'
+                '<label for="preview-social-title">Title or heading (optional)</label>'
+                f'<input id="preview-social-title" name="title" type="text" maxlength="300" value="{_esc(payload["suggested_title"])}">'
+                '<label for="preview-social-attribution">Author or attribution (optional)</label>'
+                '<input id="preview-social-attribution" name="attribution" type="text" maxlength="200" placeholder="Author name or platform">'
+                '<label for="preview-social-coverage">Coverage of pasted post</label>'
+                '<select id="preview-social-coverage" name="coverage">'
+                '<option value="full">full — complete standalone post</option>'
+                '<option value="excerpt" selected>excerpt — partial text or selected passages</option>'
+                '<option value="abstract-only">abstract-only — abstract only</option></select>'
+                '<label for="preview-social-text">Pasted post text (preserved without clipping)</label>'
+                f'<textarea id="preview-social-text" name="source_text" rows="5" required>{_esc(raw_text)}</textarea>'
+                '<label for="preview-social-note">Private note (optional — separate and never sent for analysis)</label>'
+                f'<textarea id="preview-social-note" name="note" rows="2">{_esc(note)}</textarea>'
+                f'<input type="hidden" name="platform" value="{_esc(payload["suggested_platform"])}">'
+                '<div class="capture-preview-actions">'
+                '<button type="submit" class="btn primary sm">Confirm capture scope</button>'
+                '<a class="btn ghost sm" href="/inbox">Cancel</a>'
+                '</div></form>'
             )
         return (
             '<section id="capture-preview" class="capture-panel capture-outcome capture-outcome-warn" '
@@ -261,7 +287,7 @@ def render_preview_panel(payload: dict, *, raw_text: str, note: str = "") -> str
             'Private notes stay separate and are never sent for analysis.</p>'
             f'{embedded_html}'
             '<p class="capture-outcome-actions">'
-            '<a class="btn primary sm" href="#paste-source-text">Review pasted source text below ↓</a> '
+            '<a class="btn ghost sm" href="#paste-source-text">Or paste plain source text below ↓</a> '
             '<a class="btn ghost sm" href="/inbox">Cancel</a>'
             '</p></section>'
         )
@@ -495,4 +521,43 @@ def render_capture_error_outcome(
         f'<h2>{_esc(heading)}</h2>'
         f'{detail_html}{cta}'
         '</section>'
+    )
+
+
+def render_pair_outcome(connection, post_item_id: int, article_item_id: int) -> str:
+    """Render an immediately visible outcome banner after saving both post and linked article."""
+    post_row = connection.execute(
+        "SELECT i.id, i.status, "
+        "COALESCE((SELECT title FROM source_versions WHERE item_id=i.id ORDER BY id DESC LIMIT 1), "
+        "NULLIF(i.original_url, ''), 'Pasted social post'), "
+        "(SELECT coverage FROM source_versions WHERE item_id=i.id ORDER BY id DESC LIMIT 1) "
+        "FROM source_items i WHERE i.id = ?",
+        (post_item_id,),
+    ).fetchone()
+    article_row = connection.execute(
+        "SELECT i.id, i.status, "
+        "COALESCE((SELECT title FROM source_versions WHERE item_id=i.id ORDER BY id DESC LIMIT 1), "
+        "(SELECT title FROM discoveries WHERE item_id=i.id ORDER BY id LIMIT 1), "
+        "NULLIF(i.original_url, ''), 'Linked article'), "
+        "i.original_url "
+        "FROM source_items i WHERE i.id = ?",
+        (article_item_id,),
+    ).fetchone()
+    if not post_row or not article_row:
+        return ""
+    post_cov = post_row[3] or "excerpt"
+    return (
+        '<section id="capture-outcome" class="capture-panel capture-outcome capture-outcome-ok" '
+        'role="status" tabindex="-1" aria-label="Paired social capture saved">'
+        '<h2>Saved both items separately</h2>'
+        '<p class="meta">The pasted social post and the linked article are tracked as distinct source items '
+        'with separate evidence, analyses, and citations. Private notes stay separate and are never sent for analysis.</p>'
+        '<ol class="capture-outcome-list">'
+        f'<li><span class="pill neutral">Supplied post · {_esc(post_cov)}</span> '
+        f'<a href="/items/{post_row[0]}">{_esc(post_row[2])}</a> '
+        f'<span class="muted">({ _esc(post_row[1].replace("_", " ")) })</span></li>'
+        f'<li><span class="pill neutral">Linked article</span> '
+        f'<a href="/items/{article_row[0]}">{_esc(article_row[2])}</a> '
+        f'<span class="muted">({ _esc(article_row[1].replace("_", " ")) })</span></li>'
+        '</ol></section>'
     )

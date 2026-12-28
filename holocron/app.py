@@ -20,7 +20,7 @@ from .workspace import page
 from .supervisor import Supervisor
 from .db import connect, initialize
 from .schema import CORE_SCHEMA as SCHEMA
-from .capture import capture, capture_batch, recover_direct_link, select_social_source, supply_source_text
+from .capture import capture, capture_batch, capture_pasted_social_post, recover_direct_link, select_social_source, supply_source_text
 from .urls import canonical_url
 
 
@@ -468,12 +468,13 @@ class CaptureHandler(BaseHTTPRequestHandler):
         select_source_post = re.fullmatch(r"/items/(\d+)/select-source", self.path)
         capture_text_post = self.path == "/capture/text"
         capture_preview_post = self.path == "/capture/preview"
+        capture_social_post = self.path == "/capture/social"
         priority_route = priorities.match_post(self.path)
         exercise_route = exercises.match_post(self.path)
         rating_route = ratings.match_post(self.path)
         reading_route = reading.match_post(self.path)
         if (
-            self.path not in ("/capture", "/capture/preview", "/consult", "/learn/progress", "/learn/recall", "/learn/revisits", "/topics/change", "/topics/compile", "/topics/review")
+            self.path not in ("/capture", "/capture/preview", "/capture/social", "/consult", "/learn/progress", "/learn/recall", "/learn/revisits", "/topics/change", "/topics/compile", "/topics/review")
             and not review_post
             and not refresh_post
             and not control
@@ -548,6 +549,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 if (
                     self.path == "/capture"
                     or capture_preview_post
+                    or capture_social_post
                     or capture_text_post
                     or recover_text_post
                     or (recovery_route is not None and recovery_http.uses_large_text_limit(recovery_route))
@@ -787,6 +789,43 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         text_prefill=text_prefill,
                     )
                 self.respond(200, page(title, body, active="/inbox", shell=shell))
+                return
+            if capture_social_post:
+                allowed_fields = {
+                    "mode",
+                    "source_text",
+                    "coverage",
+                    "selected_url",
+                    "post_permalink",
+                    "title",
+                    "attribution",
+                    "platform",
+                    "note",
+                }
+                if set(fields) - allowed_fields or any(len(values) != 1 for values in fields.values()):
+                    raise ValueError("Submit each pasted social post field once.")
+                raw_source_text = fields.get("source_text", [""])[0]
+                detected_links = capture_triage.extract_embedded_urls(raw_source_text)
+                result = capture_pasted_social_post(
+                    self.server.database,
+                    mode=fields.get("mode", [""])[0].strip(),
+                    post_text=raw_source_text,
+                    coverage=fields.get("coverage", ["excerpt"])[0].strip(),
+                    selected_url=fields.get("selected_url", [""])[0],
+                    post_permalink=fields.get("post_permalink", [""])[0],
+                    title=fields.get("title", [""])[0],
+                    attribution=fields.get("attribution", [""])[0],
+                    platform=fields.get("platform", [""])[0],
+                    note=fields.get("note", [""])[0],
+                    outbound_links=detected_links,
+                )
+                if result["mode"] == "article_only":
+                    location = f"/items/{result['article_item_id']}"
+                elif result["mode"] == "post_only":
+                    location = f"/items/{result['post_item_id']}"
+                else:
+                    location = f"/inbox?pair={result['post_item_id']},{result['article_item_id']}"
+                self.respond(303, "", {"Location": location})
                 return
             if capture_text_post or recover_text_post:
                 allowed_fields = {"title", "attribution", "coverage", "source_text", "note"} | ({"url"} if capture_text_post else set())
@@ -1069,7 +1108,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     )
                 self.respond(400, page(title, body, active="/inbox", shell=shell))
                 return
-            if self.path == "/capture/text":
+            if self.path in ("/capture/text", "/capture/social"):
                 is_form_too_large = str(error) == "Form is too large."
                 display_message = (
                     "Form is too large. Your pasted source text exceeded the request size limit "
@@ -1081,7 +1120,11 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 text_prefill = {
                     "expanded": True,
                     "title": fields.get("title", [""])[0] if isinstance(fields.get("title"), list) else "",
-                    "url": fields.get("url", [""])[0] if isinstance(fields.get("url"), list) else "",
+                    "url": (
+                        fields.get("post_permalink", [""])[0]
+                        if self.path == "/capture/social" and isinstance(fields.get("post_permalink"), list)
+                        else (fields.get("url", [""])[0] if isinstance(fields.get("url"), list) else "")
+                    ),
                     "attribution": fields.get("attribution", [""])[0] if isinstance(fields.get("attribution"), list) else "",
                     "coverage": fields.get("coverage", ["excerpt"])[0] if isinstance(fields.get("coverage"), list) else "excerpt",
                     "source_text": fields.get("source_text", [""])[0] if isinstance(fields.get("source_text"), list) else "",
@@ -1100,6 +1143,8 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         credentials=self.server.credentials,
                         shell=shell,
                         capture_outcome_html=outcome_html,
+                        capture_url_value=text_prefill["source_text"] if self.path == "/capture/social" else "",
+                        capture_note_value=text_prefill["note"] if self.path == "/capture/social" else "",
                         text_prefill=text_prefill,
                     )
                 self.respond(400, page(title, body, active="/inbox", shell=shell))

@@ -308,6 +308,40 @@
     if (notesSection) {
       primary.appendChild(notesSection);
     }
+    if (data.scope_notice) {
+      var scopeCard = el("p", "hr-notice reader-scope-notice", data.scope_notice);
+      primary.insertBefore(scopeCard, primary.firstChild);
+    }
+    if (data.paired_articles && data.paired_articles.length) {
+      var paWrap = el("section", "hr-history reader-paired-links");
+      paWrap.appendChild(el("div", "reader-section-label", "Linked article (separate source item)"));
+      for (var pa = 0; pa < data.paired_articles.length; pa += 1) {
+        var paEntry = data.paired_articles[pa];
+        if (isSafeLocalUrl(paEntry.url)) {
+          var paP = el("p", "");
+          var paA = el("a", "", paEntry.title || ("Source item #" + paEntry.id));
+          paA.href = paEntry.url;
+          paP.appendChild(paA);
+          paWrap.appendChild(paP);
+        }
+      }
+      primary.appendChild(paWrap);
+    }
+    if (data.paired_posts && data.paired_posts.length) {
+      var ppWrap = el("section", "hr-history reader-paired-links");
+      ppWrap.appendChild(el("div", "reader-section-label", "Related pasted social post (separate source item)"));
+      for (var pp = 0; pp < data.paired_posts.length; pp += 1) {
+        var ppEntry = data.paired_posts[pp];
+        if (isSafeLocalUrl(ppEntry.url)) {
+          var ppP = el("p", "");
+          var ppA = el("a", "", ppEntry.title || ("Source item #" + ppEntry.id));
+          ppA.href = ppEntry.url;
+          ppP.appendChild(ppA);
+          ppWrap.appendChild(ppP);
+        }
+      }
+      primary.appendChild(ppWrap);
+    }
 
     secondary.appendChild(el("div", "reader-section-label", "Key takeaways & evidence"));
     if (data.takeaways && data.takeaways.length) {

@@ -365,3 +365,278 @@ def supply_source_text(
     return item_id
 
 
+VALID_SOCIAL_CAPTURE_MODES = ("article_only", "post_only", "both")
+
+
+def _clean_outbound_candidates(outbound_links, *, exclude_canonical=None):
+    cleaned = []
+    seen = set()
+    for raw in outbound_links or ():
+        url_val = raw["canonical"] if isinstance(raw, dict) else getattr(raw, "canonical", str(raw))
+        try:
+            canon = canonical_url(str(url_val).strip())
+        except ValueError:
+            continue
+        if exclude_canonical and canon == exclude_canonical:
+            continue
+        if canon in seen:
+            continue
+        seen.add(canon)
+        label = raw.get("label", canon) if isinstance(raw, dict) else canon
+        cleaned.append({"url": canon, "label": str(label)[:200]})
+    return cleaned
+
+
+def capture_pasted_social_post(
+    database,
+    *,
+    mode,
+    post_text,
+    coverage,
+    selected_url="",
+    post_permalink="",
+    title="",
+    attribution="",
+    platform="",
+    note="",
+    outbound_links=(),
+):
+    """Persist a pasted social post using one of three explicit scopes: article_only, post_only, both."""
+    if mode not in VALID_SOCIAL_CAPTURE_MODES:
+        raise ValueError("Choose a capture scope: linked article only, post itself only, or both.")
+    if coverage not in source_versions.VALID_COVERAGES:
+        raise ValueError("Choose coverage: full, excerpt, or abstract-only.")
+    if not isinstance(note, str) or len(note) > 4096:
+        raise ValueError("Note must be 4096 characters or fewer.")
+    if not isinstance(title, str) or len(title) > source_versions.MAX_TITLE_LENGTH:
+        raise ValueError("Title must be 300 characters or fewer.")
+    if not isinstance(attribution, str) or len(attribution) > source_versions.MAX_ATTRIBUTION_LENGTH:
+        raise ValueError("Attribution must be 200 characters or fewer.")
+
+    permalink_clean = (post_permalink or "").strip()
+    permalink_canon = canonical_url(permalink_clean) if permalink_clean else None
+    selected_clean = (selected_url or "").strip()
+    selected_canon = None
+    if mode in ("article_only", "both"):
+        if not selected_clean:
+            raise ValueError("Select the linked article URL to capture.")
+        selected_canon = canonical_url(selected_clean)
+        if permalink_canon and selected_canon == permalink_canon:
+            raise ValueError("Post permalink and linked article URL must be distinct.")
+    elif selected_clean:
+        selected_canon = canonical_url(selected_clean)
+
+    if mode in ("post_only", "both"):
+        prepared = source_versions.prepare_supplied_text(
+            post_text,
+            coverage=coverage,
+            title=title,
+            attribution=attribution,
+        )
+        normalized_post_text = prepared.normalized_text
+    else:
+        prepared = None
+        if not isinstance(post_text, str):
+            raise ValueError("Enter pasted post text.")
+        normalized_post_text, _ = source_versions.normalize_source_text(post_text)
+        if not normalized_post_text:
+            raise ValueError("Enter pasted post text to retain as discovery context.")
+        if len(normalized_post_text) > source_versions.MAX_SOURCE_TEXT_LENGTH:
+            raise ValueError(
+                f"Pasted post text is {len(normalized_post_text):,} characters, which exceeds the "
+                f"{source_versions.MAX_SOURCE_TEXT_LENGTH:,}-character limit. Nothing was clipped or saved."
+            )
+
+    resolved_platform = (
+        social.platform_name(permalink_canon)
+        if permalink_canon and social.is_social_host(permalink_canon)
+        else ((platform or "").strip()[:40] or "Social")
+    )
+    cleaned_candidates = _clean_outbound_candidates(outbound_links, exclude_canonical=permalink_canon)
+    if selected_canon and not any(c["url"] == selected_canon for c in cleaned_candidates):
+        cleaned_candidates.insert(0, {"url": selected_canon, "label": selected_canon})
+
+    now = datetime.now(timezone.utc).isoformat()
+    with connect(database) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+
+        if mode == "article_only":
+            connection.execute(
+                "INSERT OR IGNORE INTO source_items (canonical_url, original_url, created_at) VALUES (?, ?, ?)",
+                (selected_canon, selected_clean, now),
+            )
+            raw_article_id = connection.execute(
+                "SELECT id FROM source_items WHERE canonical_url = ?",
+                (selected_canon,),
+            ).fetchone()[0]
+            article_id = source_links.terminal_item(connection, raw_article_id)
+
+            origin_id = None
+            if permalink_canon:
+                existing_origin = connection.execute(
+                    "SELECT id, status FROM source_items WHERE canonical_url = ?",
+                    (permalink_canon,),
+                ).fetchone()
+                if existing_origin is None:
+                    origin_id = connection.execute(
+                        "INSERT INTO source_items (canonical_url, original_url, status, created_at) "
+                        "VALUES (?, ?, 'resolved', ?)",
+                        (permalink_canon, permalink_clean, now),
+                    ).lastrowid
+                elif existing_origin[1] == "resolved" or source_links.is_resolved(connection, existing_origin[0]):
+                    try:
+                        if source_links.terminal_item(connection, existing_origin[0]) == article_id:
+                            origin_id = existing_origin[0]
+                    except ValueError:
+                        origin_id = None
+                else:
+                    # Do not clobber an existing active standalone post into resolved.
+                    origin_id = None
+            if origin_id is None:
+                origin_id = connection.execute(
+                    "INSERT INTO source_items (canonical_url, original_url, status, created_at) "
+                    "VALUES (?, ?, 'resolved', ?)",
+                    (f"urn:holocron:discovery-post:{uuid.uuid4().hex}", permalink_clean, now),
+                ).lastrowid
+
+            social.save_context(
+                connection,
+                origin_id,
+                platform=resolved_platform,
+                author=attribution.strip(),
+                title=title.strip(),
+                commentary=normalized_post_text,
+                commentary_coverage=coverage,
+                observed_at=now,
+                resolution_state="resolved",
+                candidates=cleaned_candidates,
+            )
+            source_links.record_resolution_link(
+                connection,
+                origin_id,
+                article_id,
+                relation="social_post_resolution",
+                note=note,
+                now=now,
+            )
+            source_links.finalize_resolved_origin(connection, origin_id, now=now)
+            connection.execute(
+                "INSERT INTO captures (item_id, original_url, note, provenance, captured_at) "
+                "VALUES (?, ?, ?, 'pasted social post (article only)', ?)",
+                (article_id, selected_clean, note, now),
+            )
+            source_links.ensure_acquisition_job(connection, article_id, "personal", now=now)
+            connection.execute(
+                "UPDATE source_items SET status = 'captured' WHERE id = ? AND status = 'discovered'",
+                (article_id,),
+            )
+            return {
+                "mode": "article_only",
+                "article_item_id": article_id,
+                "origin_item_id": origin_id,
+            }
+
+        # Shared post item creation/reuse for post_only and both.
+        post_item_id = None
+        post_capture_url = permalink_clean
+        if permalink_canon:
+            existing_post = connection.execute(
+                "SELECT id, status FROM source_items WHERE canonical_url = ?",
+                (permalink_canon,),
+            ).fetchone()
+            if existing_post is None:
+                post_item_id = connection.execute(
+                    "INSERT INTO source_items (canonical_url, original_url, status, created_at) "
+                    "VALUES (?, ?, 'waiting_for_inference', ?)",
+                    (permalink_canon, permalink_clean, now),
+                ).lastrowid
+            elif existing_post[1] == "resolved" or source_links.is_resolved(connection, existing_post[0]):
+                if mode == "post_only":
+                    raise ValueError(
+                        "This post permalink is already linked as discovery context for a direct source; "
+                        "omit the permalink to analyze the pasted post separately."
+                    )
+                # In 'both' mode, keep the previously resolved discovery origin intact and create a distinct supplied item.
+                post_item_id = connection.execute(
+                    "INSERT INTO source_items (canonical_url, original_url, status, created_at) "
+                    "VALUES (?, ?, 'waiting_for_inference', ?)",
+                    (f"urn:holocron:supplied:{uuid.uuid4().hex}", permalink_clean, now),
+                ).lastrowid
+            else:
+                post_item_id = existing_post[0]
+                job = connection.execute(
+                    "SELECT status, lease_until FROM jobs WHERE item_id = ?",
+                    (post_item_id,),
+                ).fetchone()
+                if job and job[0] == "running" and job[1] and job[1] > now:
+                    raise ValueError("This post is currently processing; wait for the active worker attempt to finish.")
+        else:
+            post_item_id = connection.execute(
+                "INSERT INTO source_items (canonical_url, original_url, status, created_at) "
+                "VALUES (?, '', 'waiting_for_inference', ?)",
+                (f"urn:holocron:supplied:{uuid.uuid4().hex}", now),
+            ).lastrowid
+            post_capture_url = ""
+
+        capture_prov = (
+            "pasted social post (post only)"
+            if mode == "post_only"
+            else "pasted social post (post + article)"
+        )
+        connection.execute(
+            "INSERT INTO captures (item_id, original_url, note, provenance, captured_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (post_item_id, post_capture_url, note, capture_prov, now),
+        )
+        source_versions.retain_supplied_text(
+            connection,
+            post_item_id,
+            prepared,
+            observed_at=now,
+            reuse_policy="strict",
+        )
+        resolution_state = "pasted_post_only" if mode == "post_only" else "pasted_post_both"
+        social.save_context(
+            connection,
+            post_item_id,
+            platform=resolved_platform,
+            author=attribution.strip(),
+            title=title.strip(),
+            commentary=prepared.normalized_text,
+            commentary_coverage=coverage,
+            observed_at=now,
+            resolution_state=resolution_state,
+            candidates=cleaned_candidates,
+        )
+
+        if mode == "post_only":
+            return {"mode": "post_only", "post_item_id": post_item_id}
+
+        # mode == 'both': create/reuse separate article item and link with non-resolving pair relation.
+        connection.execute(
+            "INSERT OR IGNORE INTO source_items (canonical_url, original_url, created_at) VALUES (?, ?, ?)",
+            (selected_canon, selected_clean, now),
+        )
+        raw_article_id = connection.execute(
+            "SELECT id FROM source_items WHERE canonical_url = ?",
+            (selected_canon,),
+        ).fetchone()[0]
+        article_id = source_links.terminal_item(connection, raw_article_id)
+        connection.execute(
+            "INSERT INTO captures (item_id, original_url, note, provenance, captured_at) "
+            "VALUES (?, ?, ?, 'pasted social post (linked article)', ?)",
+            (article_id, selected_clean, note, now),
+        )
+        source_links.ensure_acquisition_job(connection, article_id, "personal", now=now)
+        connection.execute(
+            "UPDATE source_items SET status = 'captured' WHERE id = ? AND status = 'discovered'",
+            (article_id,),
+        )
+        source_links.record_reference_link(connection, post_item_id, article_id, note=note, now=now)
+        return {
+            "mode": "both",
+            "post_item_id": post_item_id,
+            "article_item_id": article_id,
+        }
+
+

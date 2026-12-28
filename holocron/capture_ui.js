@@ -705,33 +705,62 @@
     return form;
   }
 
-  function buildLinksModeForm(preview) {
+  function buildSocialPostForm(preview) {
     var form = document.createElement("form");
     form.method = "post";
-    form.action = "/capture";
+    form.action = "/capture/social";
     appendCsrf(form);
 
-    form.appendChild(
-      el("p", "meta", "Select one or more detected links to capture. Your original pasted text is kept if you switch modes.")
-    );
+    var embedded = preview.embedded_urls || [];
+    var outbound = embedded.filter(function (u) { return !u.is_social_permalink; });
+    var linkChoices = outbound.length ? outbound : embedded;
 
-    var list = el("ul", "capture-link-list");
-    var checkboxes = [];
-    for (var i = 0; i < preview.embedded_urls.length; i += 1) {
-      var u = preview.embedded_urls[i];
+    if (!sheetState.selectedArticleUrl && linkChoices.length) {
+      sheetState.selectedArticleUrl = linkChoices[0].canonical;
+    }
+    if (!sheetState.postPermalink && preview.suggested_reference_url) {
+      sheetState.postPermalink = preview.suggested_reference_url;
+    }
+
+    var modeInput = document.createElement("input");
+    modeInput.type = "hidden";
+    modeInput.name = "mode";
+    modeInput.value = sheetState.socialMode || "article_only";
+    form.appendChild(modeInput);
+
+    var platformInput = document.createElement("input");
+    platformInput.type = "hidden";
+    platformInput.name = "platform";
+    platformInput.value = preview.suggested_platform || "Social";
+    form.appendChild(platformInput);
+
+    var scopeBox = el("div", "capture-scope-preview");
+    scopeBox.setAttribute("role", "status");
+    scopeBox.setAttribute("aria-live", "polite");
+    form.appendChild(scopeBox);
+
+    var destFieldset = el("fieldset", "capture-fieldset");
+    destFieldset.appendChild(el("legend", "", "Outbound destination link"));
+    var destList = el("ul", "capture-link-list");
+    var destRadios = [];
+    for (var i = 0; i < linkChoices.length; i += 1) {
+      var u = linkChoices[i];
       var li = el("li", "");
       var label = el("label", "capture-link-choice");
-      var cb = document.createElement("input");
-      cb.type = "checkbox";
-      cb.value = u.canonical;
-      cb.checked = sheetState.selectedLinks[u.canonical] !== undefined ? sheetState.selectedLinks[u.canonical] : true;
-      (function (canon, checkbox) {
-        checkbox.addEventListener("change", function () {
-          sheetState.selectedLinks[canon] = checkbox.checked;
-          syncSelected();
+      var rb = document.createElement("input");
+      rb.type = "radio";
+      rb.name = "selected_url";
+      rb.value = u.canonical;
+      rb.checked = sheetState.selectedArticleUrl === u.canonical;
+      (function (canon, radio) {
+        radio.addEventListener("change", function () {
+          if (radio.checked) {
+            sheetState.selectedArticleUrl = canon;
+            syncSocial();
+          }
         });
-      })(u.canonical, cb);
-      label.appendChild(cb);
+      })(u.canonical, rb);
+      label.appendChild(rb);
       label.appendChild(document.createTextNode(" "));
       label.appendChild(el("code", "", u.canonical));
       if (u.is_social_permalink) {
@@ -749,45 +778,148 @@
         label.appendChild(a);
       }
       li.appendChild(label);
-      list.appendChild(li);
-      checkboxes.push(cb);
+      destList.appendChild(li);
+      destRadios.push(rb);
     }
-    form.appendChild(list);
+    destFieldset.appendChild(destList);
+    form.appendChild(destFieldset);
 
-    var hiddenUrl = document.createElement("input");
-    hiddenUrl.type = "hidden";
-    hiddenUrl.name = "url";
-    form.appendChild(hiddenUrl);
+    var permLabel = el("label", "", "Post permalink (optional — kept distinct from outbound article links)");
+    permLabel.setAttribute("for", "sheet-social-permalink");
+    var permInput = el("input", "field-input");
+    permInput.id = "sheet-social-permalink";
+    permInput.name = "post_permalink";
+    permInput.type = "url";
+    permInput.maxLength = 2048;
+    permInput.value = sheetState.postPermalink || "";
+    permInput.placeholder = "https://www.linkedin.com/posts/… or https://x.com/…";
+    form.appendChild(permLabel);
+    form.appendChild(permInput);
+
+    var titleLabel = el("label", "", "Title or heading (optional)");
+    titleLabel.setAttribute("for", "sheet-social-title");
+    var titleInput = el("input", "field-input");
+    titleInput.id = "sheet-social-title";
+    titleInput.name = "title";
+    titleInput.type = "text";
+    titleInput.maxLength = 300;
+    titleInput.value = sheetState.title || preview.suggested_title || "";
+    form.appendChild(titleLabel);
+    form.appendChild(titleInput);
+
+    var attrLabel = el("label", "", "Author or attribution (optional)");
+    attrLabel.setAttribute("for", "sheet-social-attribution");
+    var attrInput = el("input", "field-input");
+    attrInput.id = "sheet-social-attribution";
+    attrInput.name = "attribution";
+    attrInput.type = "text";
+    attrInput.maxLength = 200;
+    attrInput.value = sheetState.attribution || "";
+    attrInput.placeholder = "Author name or platform";
+    form.appendChild(attrLabel);
+    form.appendChild(attrInput);
+
+    var covLabel = el("label", "", "Coverage of pasted post");
+    covLabel.setAttribute("for", "sheet-social-coverage");
+    var covSelect = el("select", "field-input");
+    covSelect.id = "sheet-social-coverage";
+    covSelect.name = "coverage";
+    var covOpts = [
+      ["full", "full — complete standalone post"],
+      ["excerpt", "excerpt — partial text or selected passages"],
+      ["abstract-only", "abstract-only — abstract only"]
+    ];
+    for (var c = 0; c < covOpts.length; c += 1) {
+      var opt = document.createElement("option");
+      opt.value = covOpts[c][0];
+      opt.textContent = covOpts[c][1];
+      if (opt.value === sheetState.coverage) opt.selected = true;
+      covSelect.appendChild(opt);
+    }
+    form.appendChild(covLabel);
+    form.appendChild(covSelect);
+
+    var srcLabel = el("label", "", "Pasted post text (preserved across modes without clipping)");
+    srcLabel.setAttribute("for", "sheet-social-source");
+    var srcTa = el("textarea", "field-input sheet-textarea");
+    srcTa.id = "sheet-social-source";
+    srcTa.name = "source_text";
+    srcTa.rows = 4;
+    srcTa.required = true;
+    srcTa.value = sheetState.originalInput;
+    form.appendChild(srcLabel);
+    form.appendChild(srcTa);
 
     var noteLabel = el("label", "", "Private note (separate — never sent for analysis)");
-    noteLabel.setAttribute("for", "sheet-links-note");
+    noteLabel.setAttribute("for", "sheet-social-note");
     var noteTa = el("textarea", "field-input");
-    noteTa.id = "sheet-links-note";
+    noteTa.id = "sheet-social-note";
     noteTa.name = "note";
     noteTa.rows = 2;
     noteTa.value = sheetState.privateNote;
     form.appendChild(noteLabel);
     form.appendChild(noteTa);
 
+    var meter = el("div", "capture-char-meter");
+    form.appendChild(meter);
+
     var actions = el("div", "modal-actions");
     var cancelBtn = el("button", "btn ghost", "Cancel");
     cancelBtn.type = "button";
     cancelBtn.addEventListener("click", closeSheet);
-    var submitBtn = el("button", "btn primary", "Save selected link(s)");
+    var submitBtn = el("button", "btn primary", "Confirm capture scope");
     submitBtn.type = "submit";
     actions.appendChild(cancelBtn);
     actions.appendChild(submitBtn);
     form.appendChild(actions);
 
-    function syncSelected() {
-      var chosen = checkboxes.filter(function (c) { return c.checked; }).map(function (c) { return c.value; });
-      hiddenUrl.value = chosen.join("\n");
+    function syncSocial() {
+      var mode = sheetState.socialMode || "article_only";
+      modeInput.value = mode;
+      sheetState.postPermalink = permInput.value;
+      sheetState.title = titleInput.value;
+      sheetState.attribution = attrInput.value;
+      sheetState.coverage = covSelect.value;
+      sheetState.originalInput = srcTa.value;
       sheetState.privateNote = noteTa.value;
-      submitBtn.disabled = chosen.length === 0 || noteTa.value.length > MAX_NOTE_CHARS;
-      submitBtn.textContent = chosen.length > 1 ? "Save " + chosen.length + " selected links" : "Save selected link";
+      updateMeter(meter, srcTa.value, noteTa.value);
+
+      var needArticle = mode === "article_only" || mode === "both";
+      var needPostText = mode === "post_only" || mode === "both";
+      destFieldset.hidden = !needArticle;
+      var articleTarget = sheetState.selectedArticleUrl || "(choose a link above)";
+
+      if (mode === "article_only") {
+        scopeBox.textContent =
+          "Scope: Linked article only — queues " + articleTarget +
+          " for acquisition & analysis. The pasted post is retained only as discovery context and is NOT analyzed. Private notes stay separate.";
+        submitBtn.textContent = "Save linked article only";
+      } else if (mode === "post_only") {
+        scopeBox.textContent =
+          "Scope: Post itself only — retains and analyzes ONLY this pasted post (" + covSelect.value +
+          " coverage). Outbound links are NOT fetched or read. Private notes stay separate.";
+        submitBtn.textContent = "Save post itself only";
+      } else {
+        scopeBox.textContent =
+          "Scope: Both (separate items) — retains the pasted post (" + covSelect.value +
+          " coverage) AND queues " + articleTarget +
+          " as two distinct source items with separate evidence and citations. Private notes stay separate.";
+        submitBtn.textContent = "Save both separately";
+      }
+
+      var overLimit = srcTa.value.length > MAX_TEXT_CHARS || noteTa.value.length > MAX_NOTE_CHARS;
+      var tooShort = needPostText ? srcTa.value.trim().length < 20 : srcTa.value.trim().length === 0;
+      var missingLink = needArticle && !sheetState.selectedArticleUrl;
+      submitBtn.disabled = overLimit || tooShort || missingLink;
     }
-    noteTa.addEventListener("input", syncSelected);
-    syncSelected();
+
+    permInput.addEventListener("input", syncSocial);
+    titleInput.addEventListener("input", syncSocial);
+    attrInput.addEventListener("input", syncSocial);
+    covSelect.addEventListener("change", syncSocial);
+    srcTa.addEventListener("input", syncSocial);
+    noteTa.addEventListener("input", syncSocial);
+    syncSocial();
 
     return form;
   }
@@ -809,34 +941,32 @@
       if (subtitleEl) subtitleEl.textContent = "Review duplicates and invalid lines before saving — nothing queued yet.";
       previewContainer.appendChild(buildBatchPreviewView(preview));
     } else if (preview.kind === "prose_with_urls") {
-      if (titleEl) titleEl.textContent = "Links found in pasted text";
-      if (subtitleEl) subtitleEl.textContent = "Choose whether to save detected links or the pasted text.";
+      if (titleEl) titleEl.textContent = "Choose capture scope";
+      if (subtitleEl) subtitleEl.textContent = "Distinguish the pasted post from the article it links to before saving.";
 
       var tabs = el("div", "capture-mode-tabs");
       tabs.setAttribute("role", "tablist");
-      var linksTab = el("button", "btn sm" + (sheetState.mode === "links" ? " primary" : ""), "Save selected link(s)");
-      linksTab.type = "button";
-      linksTab.setAttribute("role", "tab");
-      linksTab.setAttribute("aria-selected", sheetState.mode === "links" ? "true" : "false");
-      var textTab = el("button", "btn sm" + (sheetState.mode === "text" ? " primary" : ""), "Save pasted text");
-      textTab.type = "button";
-      textTab.setAttribute("role", "tab");
-      textTab.setAttribute("aria-selected", sheetState.mode === "text" ? "true" : "false");
-
-      linksTab.addEventListener("click", function () {
-        sheetState.mode = "links";
-        renderPreview(preview);
-      });
-      textTab.addEventListener("click", function () {
-        sheetState.mode = "text";
-        renderPreview(preview);
-      });
-      tabs.appendChild(linksTab);
-      tabs.appendChild(textTab);
+      var modeDefs = [
+        { key: "article_only", label: "Linked article only" },
+        { key: "post_only", label: "Post itself only" },
+        { key: "both", label: "Both (separate)" }
+      ];
+      for (var m = 0; m < modeDefs.length; m += 1) {
+        (function (def) {
+          var isSel = (sheetState.socialMode || "article_only") === def.key;
+          var btn = el("button", "btn sm" + (isSel ? " primary" : ""), def.label);
+          btn.type = "button";
+          btn.setAttribute("role", "tab");
+          btn.setAttribute("aria-selected", isSel ? "true" : "false");
+          btn.addEventListener("click", function () {
+            sheetState.socialMode = def.key;
+            renderPreview(preview);
+          });
+          tabs.appendChild(btn);
+        })(modeDefs[m]);
+      }
       previewContainer.appendChild(tabs);
-      previewContainer.appendChild(
-        sheetState.mode === "links" ? buildLinksModeForm(preview) : buildSourceTextForm(preview, true)
-      );
+      previewContainer.appendChild(buildSocialPostForm(preview));
     } else if (preview.kind === "prose_plain") {
       if (titleEl) titleEl.textContent = "Review pasted source text";
       if (subtitleEl) subtitleEl.textContent = "Confirm title, attribution, and coverage before saving.";
@@ -890,6 +1020,9 @@
     sheetState.coverage = "excerpt";
     sheetState.selectedLinks = {};
     sheetState.mode = "links";
+    sheetState.socialMode = "article_only";
+    sheetState.selectedArticleUrl = "";
+    sheetState.postPermalink = "";
 
     var local = classifyLocal(rawText, sheetState.privateNote);
     if (hasConnectSrc() && (local.kind === "url_batch" || local.kind === "mixed_batch" || local.kind === "prose_with_urls")) {

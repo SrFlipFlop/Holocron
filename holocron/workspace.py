@@ -846,6 +846,21 @@ def _bento_grid(items, *, learn=False):
                 foot_right = 'Read →'
 
         topic_html = f'<span class="pill neutral bento-topic">{_esc(topic)}</span>' if topic else ''
+        prov_label = ''
+        cov_display = (item.get('coverage') or '').replace('-', ' ')
+        soc_state = item.get('social_context_state') or ''
+        if item.get('provenance') == 'owner-supplied' and soc_state in ('pasted_post_only', 'pasted_post_both'):
+            prov_label = f'Supplied post · {cov_display}' if cov_display else 'Supplied post'
+            if item.get('paired_article_count'):
+                prov_label += ' · article separate'
+            elif soc_state == 'pasted_post_only':
+                prov_label += ' · link not read'
+        elif item.get('provenance') == 'owner-supplied':
+            prov_label = f'Supplied text · {cov_display}' if cov_display else 'Supplied text'
+        elif item.get('has_discovery_post') or item.get('paired_post_count'):
+            via = item.get('discovery_platform') or 'social'
+            prov_label = f'Linked article · via {via} post'
+        prov_html = f'<span class="pill neutral bento-prov">{_esc(prov_label)}</span>' if prov_label else ''
         meta_html = f'<span class="muted bento-meta">{_esc(meta)}</span>' if meta else ''
         host_html = f'<span class="bento-host">{_esc(host)}</span>' if host else ''
         card_cls = f'bento-card {status_key}'
@@ -855,6 +870,7 @@ def _bento_grid(items, *, learn=False):
             '<div class="bento-badges">'
             f'<span class="pill {status_key}"><span class="dot {status_key}" aria-hidden="true"></span>{_esc(status_label)}</span>'
             f'{topic_html}'
+            f'{prov_html}'
             '</div>'
             f'{meta_html}'
             '</div>'
@@ -1317,9 +1333,14 @@ def render(
         return 'Home', body
 
     batch_param = fields.get('batch', [''])[0].strip()
+    pair_param = fields.get('pair', [''])[0].strip()
     outcome_html = capture_outcome_html
     if not outcome_html and batch_param.isdigit():
         outcome_html = _batch_report(connection, int(batch_param))
+    elif not outcome_html and ',' in pair_param:
+        parts = pair_param.split(',', 1)
+        if parts[0].isdigit() and parts[1].isdigit():
+            outcome_html = capture_ui.render_pair_outcome(connection, int(parts[0]), int(parts[1]))
     body = (
         '<p class="eyebrow">COLLECT → UNDERSTAND → CONNECT</p><h1>Your reading queue</h1>'
         '<p class="lead">Capture what matters. Connect it through retained evidence and your review.</p>'

@@ -94,33 +94,42 @@ def run_desktop(browser, viewport) -> None:
             page.wait_for_function("() => document.getElementById('capture-sheet').hidden === true")
             assert _item_count(database) == 1
 
-            # 4. Prose with links: mode switching preserves original text & separate private note
+            # 4. Pasted social post with links: 3-mode chooser preserves state across switches & saves Both separately
             page.goto(base + "/inbox")
             mixed_prose = (
                 "Great analysis of durable queues.\n"
+                "Post permalink: https://www.linkedin.com/posts/alice-queues-89.\n"
                 "Read https://publisher.example/queues-article. Also note https://example.com/quick-desktop."
             )
             page.fill("#url", mixed_prose)
             page.fill("#note", "PRIVATE-NOTE-DESKTOP-88")
             page.click('details.unified-capture-panel button[type="submit"].primary')
             page.wait_for_selector("#capture-sheet-preview:not([hidden])")
-            # Switch to pasted text tab and verify text & private note are preserved separately
-            page.click('#capture-sheet-preview button[role="tab"]:has-text("Save pasted text")')
-            assert page.input_value("#sheet-text-source") == mixed_prose
-            assert page.input_value("#sheet-text-note") == "PRIVATE-NOTE-DESKTOP-88"
-            assert "PRIVATE-NOTE-DESKTOP-88" not in page.input_value("#sheet-text-source")
-            # Switch back to links tab and verify links still detected
-            page.click('#capture-sheet-preview button[role="tab"]:has-text("Save selected link")')
-            assert "https://publisher.example/queues-article" in page.inner_text("#capture-sheet-preview")
-            assert page.input_value("#sheet-links-note") == "PRIVATE-NOTE-DESKTOP-88"
-            # Switch to text and save, then verify after restart
-            page.click('#capture-sheet-preview button[role="tab"]:has-text("Save pasted text")')
+            # Verify all 3 modes exist and permalink is separated from outbound links
+            for tab_label in ("Linked article only", "Post itself only", "Both (separate)"):
+                assert page.locator(f'#capture-sheet-preview button[role="tab"]:has-text("{tab_label}")').count() == 1
+            assert page.input_value("#sheet-social-permalink") == "https://www.linkedin.com/posts/alice-queues-89"
+            # Switch to Post itself only and verify text & private note are preserved separately
+            page.click('#capture-sheet-preview button[role="tab"]:has-text("Post itself only")')
+            assert page.input_value("#sheet-social-source") == mixed_prose
+            assert page.input_value("#sheet-social-note") == "PRIVATE-NOTE-DESKTOP-88"
+            assert "PRIVATE-NOTE-DESKTOP-88" not in page.input_value("#sheet-social-source")
+            assert "NOT fetched or read" in page.inner_text(".capture-scope-preview")
+            # Switch to Both (separate) and verify scope preview updates and state remains intact
+            page.click('#capture-sheet-preview button[role="tab"]:has-text("Both (separate)")')
+            assert "two distinct source items" in page.inner_text(".capture-scope-preview")
+            assert page.input_value("#sheet-social-source") == mixed_prose
+            assert page.input_value("#sheet-social-note") == "PRIVATE-NOTE-DESKTOP-88"
+            assert_layout_and_controls(page, viewport, "desktop:social-both-preview")
+            # Save Both separately
             page.click('#capture-sheet-preview button[type="submit"].primary')
-            page.wait_for_url("**/items/2")
-            assert "Owner-supplied source text" in page.inner_text("main")
-            assert "PRIVATE-NOTE-DESKTOP-88" in page.inner_text("main")
+            page.wait_for_url("**/inbox?pair=*")
+            assert "Saved both items separately" in page.inner_text("#capture-outcome")
+            post_href = page.locator("#capture-outcome li a").nth(0).get_attribute("href")
+            article_href = page.locator("#capture-outcome li a").nth(1).get_attribute("href")
+            assert post_href and article_href and post_href != article_href
 
-            # 5. Restart server and confirm saved item persists
+            # 5. Restart server and confirm saved post & article persist with honest provenance
             ctx.close()
             stop_loopback_server(server, thread)
             server, thread, base = start_loopback_server(database, password)
@@ -131,12 +140,17 @@ def run_desktop(browser, viewport) -> None:
             page = ctx.new_page()
             page.set_default_timeout(10000)
             attach_error_listeners(page, errors)
-            page.goto(base + "/items/2")
-            assert "Owner-supplied source text" in page.inner_text("main")
-            assert "Great analysis of durable queues." in page.inner_text("main")
-            assert "PRIVATE-NOTE-DESKTOP-88" in page.inner_text("main")
+            page.goto(base + post_href)
+            post_text = page.inner_text("main")
+            assert "Origin: Owner-supplied social post" in post_text
+            assert "any linked article was not read as part of this item" in post_text
+            assert "Linked article (separate source item)" in post_text
+            assert "PRIVATE-NOTE-DESKTOP-88" in post_text
+            page.goto(base + article_href)
+            assert "Related pasted social post (separate source item)" in page.inner_text("main")
 
             # 6. Oversized input on Inbox shows char meter warning without clipping
+            items_before = _item_count(database)
             page.goto(base + "/inbox")
             big = "x" * 40050
             page.fill("#url", big)
@@ -145,7 +159,7 @@ def run_desktop(browser, viewport) -> None:
             assert "40,050" in page.inner_text("#capture-sheet-preview")
             assert len(page.input_value("#sheet-error-text")) == 40050
             page.click('#capture-sheet-preview button:has-text("Cancel")')
-            assert _item_count(database) == 2
+            assert _item_count(database) == items_before
 
             assert not errors, f"Desktop capture UX errors: {errors}"
             ctx.close()
@@ -183,15 +197,15 @@ def run_mobile(browser, viewport) -> None:
             page.click('#capture-sheet button[type="submit"]')
             page.wait_for_selector("#capture-sheet-preview:not([hidden])")
             assert_layout_and_controls(page, viewport, "mobile:prose-with-links")
-            page.click('#capture-sheet-preview button[role="tab"]:has-text("Save pasted text")')
-            assert page.input_value("#sheet-text-source") == prose
-            assert page.input_value("#sheet-text-note") == "MOBILE-PRIVATE-NOTE-88"
+            page.click('#capture-sheet-preview button[role="tab"]:has-text("Post itself only")')
+            assert page.input_value("#sheet-social-source") == prose
+            assert page.input_value("#sheet-social-note") == "MOBILE-PRIVATE-NOTE-88"
             assert_layout_and_controls(page, viewport, "mobile:text-review")
 
-            # Save pasted source text from mobile sheet
+            # Save pasted post from mobile sheet
             page.click('#capture-sheet-preview button[type="submit"].primary')
             page.wait_for_url("**/items/1")
-            assert "Owner-supplied source text" in page.inner_text("main")
+            assert "Origin: Owner-supplied social post" in page.inner_text("main")
             assert "MOBILE-PRIVATE-NOTE-88" in page.inner_text("main")
             assert_layout_and_controls(page, viewport, "mobile:saved-item")
 
