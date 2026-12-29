@@ -17,10 +17,11 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import compilation, consultation, exercises, priorities, ratings, reading, draft_review, learning, recall, revisits, acquisition_policy, mcp, processing_actions, topics, review, discovery, kev, source_links, activity, workspace, reader_ui, runtime, recovery_http, recovery_ui
 from .workspace import page
+from . import capture_ui
 from .supervisor import Supervisor
 from .db import connect, initialize
 from .schema import CORE_SCHEMA as SCHEMA
-from .capture import capture, capture_batch, recover_direct_link, select_social_source, supply_source_text
+from .capture import capture_post, capture, capture_batch, recover_direct_link, select_social_source, supply_source_text
 from .urls import canonical_url
 
 
@@ -157,7 +158,19 @@ def revoke_personal_host(connection, raw_host):
     }
 
 
+class CaptureServer(ThreadingHTTPServer):
+    database: Path
+    password: str
+    credentials: Path
+    request_timeout: float
+    csrf_secret: bytes
+    csrf_token: str
+    supervisor: Supervisor
+
+
 class CaptureHandler(BaseHTTPRequestHandler):
+    server: CaptureServer
+
     def setup(self):
         self.request.settimeout(self.server.request_timeout)
         super().setup()
@@ -308,6 +321,13 @@ class CaptureHandler(BaseHTTPRequestHandler):
             return
         self.send_error(501, "Unsupported method ('DELETE')")
 
+    def show_engine(self, status=200, **options):
+        with connect(self.server.database) as connection:
+            shell = workspace.shell_context(connection, "/engine", credentials=self.server.credentials)
+            body = runtime.render(connection, self.server.credentials, getattr(self.server, "supervisor", None),
+                                  summary=workspace.engine_summary(shell), **options)
+        self.respond(status, page("Engine", body, active="/settings", shell=shell), csp=_INTERACTIVE_CSP)
+
     def do_GET(self):
         if self._handle_mcp_if_matched():
             return
@@ -389,11 +409,8 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 )
             )
             return
-        if route == "/settings":
-            with connect(self.server.database) as connection:
-                body = runtime.render(connection, self.server.credentials, getattr(self.server, "supervisor", None))
-                shell = workspace.shell_context(connection, self.path, credentials=self.server.credentials)
-            self.respond(200, page("Settings", body, active="/settings", shell=shell))
+        if route in ("/settings", "/engine"):
+            self.show_engine()
             return
         with connect(self.server.database) as connection:
             shell = workspace.shell_context(connection, self.path, credentials=self.server.credentials)
@@ -426,12 +443,14 @@ class CaptureHandler(BaseHTTPRequestHandler):
                       '/topics' if route.startswith('/topics') else
                       '/priorities' if route.startswith('/priorities') else
                       '/reading' if route == '/reading' else '')
-            self.respond(200, page(*rendered, active=active, shell=shell, include_reader=route in ("/", "/library", "/search")), headers)
+            title, body = rendered
+            self.respond(200, page(title, body, active=active, shell=shell, include_reader=route in ("/", "/library", "/search")), headers)
             return
         with connect(self.server.database) as connection:
             activity_page = activity.render(connection, self.path)
         if activity_page is not None:
-            self.respond(200, page(*activity_page, active="/backlog", shell=shell))
+            title, body = activity_page
+            self.respond(200, page(title, body, active="/backlog", shell=shell))
             return
         with connect(self.server.database) as connection:
             review_body = discovery.render(connection, self.path)
@@ -464,7 +483,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
         rating_route = ratings.match_post(self.path)
         reading_route = reading.match_post(self.path)
         if (
-            self.path not in ("/capture", "/consult", "/learn/progress", "/learn/recall", "/learn/revisits", "/topics/change", "/topics/compile", "/topics/review")
+            self.path not in ("/capture", "/capture/post", "/consult", "/learn/progress", "/learn/recall", "/learn/revisits", "/topics/change", "/topics/compile", "/topics/review")
             and not review_post
             and not refresh_post
             and not control
@@ -474,6 +493,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 "/sources/kev/register",
                 "/settings",
                 "/settings/mcp-token",
+                "/engine/models",
                 "/hosts/approve",
                 "/hosts/revoke",
             )
@@ -537,12 +557,15 @@ class CaptureHandler(BaseHTTPRequestHandler):
             max_size = (
                 text_form_max
                 if (
-                    capture_text_post
+                    self.path == "/capture"
+                    or capture_text_post
                     or recover_text_post
                     or (recovery_route is not None and recovery_http.uses_large_text_limit(recovery_route))
                 )
                 else 65536
             )
+            if self.path == "/capture/post":
+                max_size = text_form_max + 12 * 2048
             if self.path == "/topics/review":
                 max_size = 12 * 30 * 4000 + 4096
             if size < 0 or size > max_size:
@@ -619,6 +642,18 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 else:
                     self.respond(303, "", {"Location": location})
                 return
+            if self.path == "/engine/models":
+                if fields:
+                    raise ValueError("Refresh models without additional settings.")
+                try:
+                    models = runtime.discover_models(self.server.credentials)
+                except Exception:
+                    # Credential, refresh and catalog errors can contain private provider details.
+                    self.show_engine(error="Could not refresh models. Check the connection and owner-only file permissions, "
+                                           "sign in again if needed, then refresh. Saved settings are unchanged.")
+                else:
+                    self.show_engine(models=models)
+                return
             if self.path == "/settings/mcp-token":
                 if set(fields) != {"action"} or len(fields["action"]) != 1:
                     raise ValueError("Submit a single MCP token action (generate or revoke).")
@@ -626,15 +661,6 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 # acts on the response always sees the new token state.
                 with connect(self.server.database) as connection:
                     result = runtime.manage_mcp_token(connection, fields["action"][0])
-                    if not wants_json:
-                        body = runtime.render(
-                            connection,
-                            self.server.credentials,
-                            getattr(self.server, "supervisor", None),
-                            mcp_token=result.get("token"),
-                            mcp_notice="Local MCP bearer token revoked and endpoint disabled." if result.get("revoked") else None,
-                        )
-                        shell = workspace.shell_context(connection, "/settings", credentials=self.server.credentials)
                 if wants_json:
                     self.respond(
                         200,
@@ -643,7 +669,10 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         csp="default-src 'none'",
                     )
                 else:
-                    self.respond(200, page("Settings", body, active="/settings", shell=shell))
+                    self.show_engine(
+                        mcp_token=result.get("token"),
+                        mcp_notice="Local MCP bearer token revoked and endpoint disabled." if result.get("revoked") else None,
+                    )
                 return
             if self.path == "/settings":
                 if any(len(values) != 1 for values in fields.values()):
@@ -732,6 +761,14 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         wants_json=wants_json,
                     )
                 )
+                return
+            if self.path == "/capture/post":
+                allowed = {"title", "attribution", "coverage", "source_text", "note",
+                           "scope", "permalink", "destination"}
+                if set(fields) - allowed or any(len(values) != 1 for values in fields.values()):
+                    raise ValueError("Submit each post field once.")
+                target_id = capture_post(self.server.database, **{k: v[0] for k, v in fields.items()})
+                self.respond(303, "", {"Location": f"/items/{target_id}"})
                 return
             if capture_text_post or recover_text_post:
                 allowed_fields = {"title", "attribution", "coverage", "source_text", "note"} | ({"url"} if capture_text_post else set())
@@ -845,12 +882,31 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         location = f"/items/{item_id}"
                 self.respond(303, "", {"Location": location})
                 return
-            if set(fields) - {"url", "note"} or len(fields.get("url", [])) != 1 or len(fields.get("note", [""])) != 1:
-                raise ValueError("Enter one URL or batch of URLs and one optional note.")
+            review_capture = fields.get("intent") == ["review"]
+            if len(fields.get("note", [""])) != 1:
+                raise ValueError("Submit one private note.")
             note = fields.get("note", [""])[0]
-            lines = [line.strip() for line in fields["url"][0].splitlines() if line.strip()]
+            if fields.get("intent") == ["links"]:
+                lines = fields.get("link", [])
+                if set(fields) - {"intent", "link", "note", "original"} or not 1 <= len(lines) <= 100:
+                    raise ValueError("Select between one and 100 links.")
+                for url in lines:
+                    canonical_url(url)
+            else:
+                if review_capture:
+                    fields.pop("intent")
+                if set(fields) - {"url", "note"} or len(fields.get("url", [])) != 1:
+                    raise ValueError("Enter one URL or batch of URLs and one optional note.")
+                lines = [line.strip() for line in fields["url"][0].splitlines() if line.strip()]
             if not lines:
                 raise ValueError("Enter a public HTTP or HTTPS URL (up to 2048 characters).")
+            if review_capture:
+                with connect(self.server.database) as connection:
+                    body = capture_ui.render_review(connection, fields["url"][0], note)
+                    shell = workspace.shell_context(connection, "/inbox", credentials=self.server.credentials)
+                if body is not None:
+                    self.respond(200, page("Review capture", body, active="/inbox", shell=shell))
+                    return
             if len(lines) == 1:
                 item_id = capture(self.server.database, lines[0], note)
                 location = f"/items/{item_id}"
@@ -879,10 +935,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         csp="default-src 'none'",
                     )
                     return
-                with connect(self.server.database) as connection:
-                    body = runtime.render(connection, self.server.credentials, getattr(self.server, "supervisor", None))
-                    shell = workspace.shell_context(connection, "/settings", credentials=self.server.credentials)
-                self.respond(400, page("Settings", f'<p class="error" role="alert">{html.escape(str(error))}</p>' + body, active="/settings", shell=shell))
+                self.show_engine(400, error=error)
                 return
             if self.path in ("/hosts/approve", "/hosts/revoke") and wants_json:
                 self.respond(
@@ -907,7 +960,8 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     shell = workspace.shell_context(connection, self.path, credentials=self.server.credentials)
                     kept = recall.render_error(connection, fields, error) if self.path == "/learn/recall" else None
                 if kept is not None:
-                    self.respond(400, page(*kept, active="/library", shell=shell))
+                    title, body = kept
+                    self.respond(400, page(title, body, active="/library", shell=shell))
                     return
                 self.respond(400, page({"/learn/progress": "Learning progress", "/learn/recall": "Recall practice",
                                         "/learn/revisits": "Optional revisit"}[self.path], f'<p class="warning" role="alert">{html.escape(str(error))}</p>'
@@ -919,7 +973,8 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     shell = workspace.shell_context(connection, self.path, credentials=self.server.credentials)
                     kept = exercises.render_error(connection, exercise_route, fields, error)
                 if kept is not None:
-                    self.respond(400, page(*kept, active="/library", shell=shell))
+                    title, body = kept
+                    self.respond(400, page(title, body, active="/library", shell=shell))
                     return
                 self.respond(400, page("Practical exercise", f'<p class="warning" role="alert">{html.escape(str(error))}</p>'
                                        f'<a href="{back}">Back</a>', active="/library", shell=shell))
@@ -946,6 +1001,13 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 self.respond(400, page("Topic change", f'<p role="alert">{html.escape(str(error))}</p>'
                                        '<a href="/topics">Back to topics</a>'))
                 return
+            if self.path in ("/capture", "/capture/text", "/capture/post"):
+                with connect(self.server.database) as connection:
+                    shell = workspace.shell_context(connection, "/inbox", credentials=self.server.credentials)
+                body = capture_ui.rejected(fields, error, supplied=capture_text_post,
+                                           post=self.path == "/capture/post")
+                self.respond(400, page("Invalid capture", body, active="/inbox", shell=shell))
+                return
             self.respond(400, page("Invalid capture", f'<p>{html.escape(str(error))}</p><p><a href="/">Back to inbox</a></p>'))
             return
         self.respond(303, "", {"Location": location})
@@ -956,7 +1018,7 @@ def create_server(host, port, database, password, *, credentials=Path("data/chat
         raise ValueError("Set a nonempty owner password.")
     database = Path(database)
     initialize(database)
-    server = ThreadingHTTPServer((host, port), CaptureHandler)
+    server = CaptureServer((host, port), CaptureHandler)
     server.daemon_threads = True
     server.request_timeout = request_timeout
     server.database = database

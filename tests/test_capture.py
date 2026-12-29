@@ -66,6 +66,78 @@ class CaptureFlowTest(unittest.TestCase):
         except HTTPError as error:
             return error.code, error.read().decode(), error.geturl()
 
+    def test_rejected_post_returns_to_text_review_without_saving_or_mixing_notes(self):
+        post = "Read this https://example.com/a today.\n\n  More <here>."
+        status, body, _ = self.request("/capture", data={"url": post, "note": "Private idea"})
+        self.assertEqual(status, 400)
+        for message in ('role="alert"', "No source items were saved", "one URL per line", "Paste source text"):
+            self.assertIn(message, body)
+        self.assertRegex(body, r'id="text-source"[^>]*>Read this https://example.com/a today\.\n\n  More &lt;here&gt;\.</textarea>')
+        self.assertRegex(body, r'id="text-note"[^>]*>Private idea</textarea>')
+        self.assertIn("0 waiting jobs", self.request("/inbox")[1])
+
+    def test_batch_results_precede_forms_and_retry_only_rejected_lines(self):
+        rejected = "https://example.com/" + "x" * 2048
+        valid = "https://example.com/story"
+        _, body, _ = self.request("/capture", data={
+            "url": "\n".join([valid, valid, rejected, "bad"]), "note": "Try again",
+        })
+        self.assertIn("1 saved · 1 duplicate · 2 invalid", body)
+        self.assertLess(body.index("Batch capture summary"), body.index('id="url"'))
+        self.assertRegex(body, f'id="retry-url"[^>]*>{rejected}\nbad</textarea>')
+        self.assertRegex(body, r'id="retry-note"[^>]*>Try again</textarea>')
+
+    def test_capture_preview_identifies_duplicates_without_saving(self):
+        _, _, location = self.request("/capture", data={"intent": "review", "url": "https://example.com/first"})
+        self.assertTrue(location.endswith("/items/1"))
+        batch = "https://EXAMPLE.com/first#dup\nhttps://example.com/new\nhttps://example.com/new\nbad"
+        status, body, _ = self.request("/capture", data={"intent": "review", "url": batch, "note": "Idea"})
+        self.assertEqual(status, 200)
+        for label in ["Batch preview", "1 new · 2 duplicate · 1 invalid", "Save batch", "Cancel"]:
+            self.assertIn(label, body)
+        self.assertIn("1 waiting job", self.request("/inbox")[1])
+        self.assertNotIn("Idea", self.request("/items/1")[1])
+
+    def test_capture_preview_prose_preserves_text_and_requires_coverage(self):
+        text = "These lines are the entire pasted source.\n\nThis is the ending."
+        status, body, _ = self.request("/capture", data={"intent": "review", "url": text, "note": "Idea"})
+        self.assertEqual(status, 200)
+        self.assertIn("Review source text", body)
+        self.assertIn(f'>{text}</textarea>', body)
+        self.assertIn('<option value="" selected>', body)
+        self.assertIn("0 waiting jobs", self.request("/inbox")[1])
+
+    def test_capture_preview_presents_distinct_public_links_and_saves_selection_only(self):
+        text = "https://example.com/a is here.\nSee (https://example.com/b), https://EXAMPLE.com/a#same and http://localhost/private."
+        status, body, _ = self.request("/capture", data={"intent": "review", "url": text, "note": "Idea"})
+        self.assertEqual(status, 200)
+        self.assertEqual(re.findall(r'name="link" value="([^"]+)"', body), ["https://example.com/a", "https://example.com/b"])
+        self.assertIn(f'>{text}</textarea>', body)
+        self.assertIn("0 waiting jobs", self.request("/inbox")[1])
+        _, item, _ = self.request("/capture", data={"intent": "links", "link": "https://example.com/b", "note": "Idea"})
+        self.assertIn("https://example.com/b", item)
+        self.assertNotIn("https://example.com/a", item)
+        self.assertIn("Idea", item)
+        self.assertIn("1 waiting job", self.request("/inbox")[1])
+
+    def test_capture_preview_keeps_batch_option_when_invalid_line_has_spaces(self):
+        batch = "https://example.com/first\nnot a url\nhttps://example.com/second"
+        _, body, _ = self.request("/capture", data={"intent": "review", "url": batch})
+        self.assertIn("2 new · 0 duplicate · 1 invalid", body)
+        self.assertIn("Save batch", body)
+        self.assertIn(f'>{batch}</textarea>', body)
+        self.assertIn("0 waiting jobs", self.request("/inbox")[1])
+
+    def test_capture_preview_unicode_prose_and_validation_keep_entire_input(self):
+        text = "これは合成資料です。" * 4000
+        for pasted, expected in ((text, 200), (text + "文", 400)):
+            status, body, _ = self.request("/capture", data={"intent": "review", "url": pasted})
+            self.assertEqual(status, expected)
+            self.assertIn(f'>{pasted}</textarea>', body)
+            if expected == 400:
+                self.assertIn("40,000", body)
+        self.assertIn("0 waiting jobs", self.request("/inbox")[1])
+
     def test_oversized_form_is_answered_instead_of_reset(self):
         # Far larger than the socket buffers: the server must read and discard
         # the body before answering, or the upload hits a reset/broken pipe

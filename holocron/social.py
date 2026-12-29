@@ -187,3 +187,40 @@ def link_social_resolution(
         if target_job and target_job[1] not in ("running", "proposed", "resolved"):
             connection.execute("INSERT OR IGNORE INTO process_now(job_id) VALUES (?)", (target_job[0],))
     return target_item_id
+
+
+def _scope_label(item_id, post, article, coverage):
+    scope = "Both" if post and article else "Post only" if post else "Article only"
+    if item_id == post:
+        return f"{scope} · Supplied post ({coverage})"
+    return f"{scope} · Linked article · Discovery post ({coverage})"
+
+
+def pasted_labels(connection, ids):
+    """Fetch only labels for cards, including redirected article origins."""
+    markers = ",".join("?" for _ in ids)
+    rows = connection.execute(
+        "SELECT id, post_id, article_id, coverage FROM pasted_posts "
+        f"WHERE post_id IN ({markers}) OR article_id IN ({markers}) ORDER BY id",
+        (*ids, *ids),
+    )
+    labels = {}
+    for key, post, article, coverage in rows:
+        for item in (post, article):
+            if item in ids:
+                labels[item] = (key, _scope_label(item, post, article, coverage))
+    return labels
+
+
+def pasted_contexts(connection, item_id, linked_origins):
+    ids = [item_id, *(row[0] for row in linked_origins)]
+    markers = ",".join("?" for _ in ids)
+    rows = connection.execute(
+        "SELECT post_id, article_id, permalink, title, attribution, commentary, coverage "
+        f"FROM pasted_posts WHERE post_id=? OR article_id IN ({markers}) ORDER BY id DESC",
+        (item_id, *ids),
+    )
+    return [dict(label=_scope_label(item_id, post, article, coverage), permalink=permalink,
+                 title=title, attribution=author, commentary=text,
+                 related_id=article if item_id == post else post)
+            for post, article, permalink, title, author, text, coverage in rows]

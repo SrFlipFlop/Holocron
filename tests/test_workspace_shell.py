@@ -258,7 +258,7 @@ class WorkspaceShellHTTPTest(unittest.TestCase):
         self.assertIn('id="app-layout"', body)
         self.assertIn('id="sidebar-toggle"', body)
         self.assertIn("«", body)
-        for href in ("/", "/library", "/sources", "/?status=blocked", "/?status=ready", "/?status=working", "/backlog"):
+        for href in ("/", "/library", "/sources", "/?status=blocked", "/?status=ready", "/?status=working", "/engine"):
             self.assertIn(f'href="{href}"', body)
         self.assertIn("AI Systems", body)
 
@@ -306,12 +306,12 @@ class WorkspaceShellHTTPTest(unittest.TestCase):
         expected_reader_csp = (
             "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'"
         )
-        for route in ("/", "/library"):
+        for route in ("/", "/library", "/settings", "/engine"):
             with self.subTest(route=route):
                 st, hdrs, _ = self._raw_get(route)
                 self.assertEqual(st, 200)
                 self.assertEqual(hdrs.get("Content-Security-Policy"), expected_reader_csp)
-        for route in ("/inbox", "/sources", "/backlog", "/settings", f"/items/{item_id}"):
+        for route in ("/inbox", "/sources", "/backlog", f"/items/{item_id}"):
             with self.subTest(route=route):
                 st, hdrs, _ = self._raw_get(route)
                 self.assertEqual(st, 200)

@@ -468,6 +468,18 @@
     state.activeData = data;
     clear(bodyEl);
     bodyEl.appendChild(buildMetaRow(data));
+    (data.pasted_posts || []).forEach(function (post) {
+      var details = el("details", "reader-panel");
+      details.appendChild(el("summary", "", post.label));
+      details.appendChild(el("p", "muted", [post.title, post.attribution, post.permalink].filter(Boolean).join(" · ")));
+      details.appendChild(el("blockquote", "", post.commentary));
+      if (post.related_id) {
+        var related = el("a", "", "Open related source item");
+        related.href = "/items/" + post.related_id;
+        details.appendChild(related);
+      }
+      bodyEl.appendChild(details);
+    });
     var titleEl = el("h2", "reader-title", data.title || "Source item");
     titleEl.id = "reader-title";
     bodyEl.appendChild(titleEl);

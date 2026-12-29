@@ -1,5 +1,7 @@
 """Read retained direct-source recovery, social-resolution, and redirect chains without rewriting their history."""
 
+from .urls import canonical_url
+
 LINK_RELATIONS = ("direct_source_recovery", "social_post_resolution", "redirect_resolution")
 RELATIONS_SQL = "('direct_source_recovery', 'social_post_resolution', 'redirect_resolution')"
 _REL_SQL = RELATIONS_SQL
@@ -81,11 +83,29 @@ def linked_origins(connection, item_id):
     ).fetchall()
 
 
+def check_article_target(connection, article_id, target_id, permalink=""):
+    """A redirect or recovery of an article cannot substitute the post that linked it."""
+    target_url = connection.execute(
+        "SELECT canonical_url FROM source_items WHERE id=?", (target_id,)
+    ).fetchone()[0]
+    rows = connection.execute(
+        "WITH RECURSIVE origins(id) AS (SELECT ? UNION "
+        "SELECT a.origin_item_id FROM source_associations a JOIN origins o ON a.target_item_id=o.id "
+        f"WHERE a.relation IN {_REL_SQL}) "
+        "SELECT post_id, permalink FROM pasted_posts WHERE article_id IN origins",
+        (article_id,),
+    )
+    if ((permalink and canonical_url(permalink) == target_url)
+            or any(post == target_id or (url and canonical_url(url) == target_url) for post, url in rows)):
+        raise ValueError("This link leads back to the post. Choose a different article destination.")
+
+
 def record_resolution_link(connection, origin_item_id, target_item_id, *, relation, note, now):
     """Record or validate an origin->target resolution link, preventing silent relinking to a different target."""
     if relation not in LINK_RELATIONS:
         raise ValueError("Unsupported source association relation.")
     target_item_id = terminal_item(connection, target_item_id, forbidden=(origin_item_id,))
+    check_article_target(connection, origin_item_id, target_item_id)
     existing_link = connection.execute(
         "SELECT target_item_id FROM source_associations WHERE origin_item_id = ? "
         f"AND relation IN {_REL_SQL} ORDER BY id DESC LIMIT 1",

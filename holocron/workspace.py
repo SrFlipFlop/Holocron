@@ -5,7 +5,7 @@ from pathlib import Path
 from functools import lru_cache
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from . import compilation, draft_review, explanation_depth, learning, reading, recovery_ui, relationships, retrieval, runtime, scheduling, social, topics
+from . import capture_ui, compilation, draft_review, explanation_depth, learning, reading, recovery_ui, relationships, retrieval, runtime, scheduling, social, topics
 from .redaction import redact_text
 from .pagination import PAGE_SIZE, page_number, navigation
 from .workspace_queries import (
@@ -242,25 +242,6 @@ def _engine_status_info(ctx):
     return info
 
 
-def _engine_return_url(current_path):
-    raw = current_path if isinstance(current_path, str) else '/'
-    if not raw.startswith('/') or raw.startswith('//') or '\\' in raw or '\r' in raw or '\n' in raw:
-        return '/?engine=1'
-    parsed = urlsplit(raw)
-    if parsed.scheme or parsed.netloc:
-        return '/?engine=1'
-    pairs = [(k, v) for k, vals in parse_qs(parsed.query, keep_blank_values=True).items() if k != 'engine' for v in vals]
-    pairs.append(('engine', '1'))
-    return f'{parsed.path or "/"}?{urlencode(pairs)}'
-
-
-def _engine_inputs(return_to, setting):
-    return (
-        f'<input type="hidden" name="engine_setting" value="{_esc(setting)}">'
-        f'<input type="hidden" name="return_to" value="{_esc(return_to)}">'
-    )
-
-
 def _fmt_usage_qty(value, known, total, label, *, prefix=''):
     if not known or value is None:
         return f'unknown {label}'
@@ -277,12 +258,6 @@ def _attempt_word(count):
 def engine_status(ctx):
     """Expose only display values, never the settings or host records in the shell."""
     info = _engine_status_info(ctx)
-    auth = ctx.get("auth_pause")
-    pause = ctx.get("provider_pause")
-    if pause:
-        reason, retry_at = pause
-        reset = retry_at or "not supplied; owner retry required"
-        pause = f"Provider pause: {reason} · Observed reset (UTC): {reset}."
     error = ctx.get("last_analysis_error")
     # Honest usage & provider summary
     usage = {**_empty_usage(), **(ctx.get('usage') or {})}
@@ -329,8 +304,7 @@ def engine_status(ctx):
     return {
         **info,
         "usage_line": usage_line,
-        "auth": f"Provider authentication pause: {auth}. Reconnect or resolve eligibility, then retry the job in Queue." if auth else "",
-        "provider": pause or "",
+        **runtime.pause_messages(ctx),
         "error": f"Last analysis issue: {error}" if error else "",
         "paused": "" if ctx["analysis_enabled"] else (
             "Background analysis is paused. Links and notes are saved. Queued background work "
@@ -344,8 +318,8 @@ def engine_status(ctx):
     }
 
 
-def _render_engine_drawer(ctx, status_info):
-    return_to = _engine_return_url(ctx.get('current_path', '/'))
+def engine_summary(ctx):
+    status_info = engine_status(ctx)
 
     def alert(key, css):
         value = status_info[key]
@@ -356,105 +330,15 @@ def _render_engine_drawer(ctx, status_info):
     ready = status_info["ready"]
     working = status_info["working"]
 
-    # Background analysis control
-    if ctx['analysis_enabled']:
-        analysis_control = (
-            '<form class="eng-inline-form" method="post" action="/settings" data-form="analysis">'
-            + _engine_inputs(return_to, 'analysis_enabled')
-            + '<input type="hidden" name="analysis_enabled" value="no">'
-            '<button class="switch ok" type="submit" aria-label="Pause background analysis">Running</button>'
-            '</form>'
-        )
-        analysis_extra = ''
-    elif ctx['credentials_present']:
-        analysis_control = '<span class="pill neutral">Paused</span>'
-        analysis_extra = (
-            '<form class="eng-consent-form" method="post" action="/settings" data-form="analysis">'
-            + _engine_inputs(return_to, 'analysis_enabled')
-            + '<input type="hidden" name="analysis_enabled" value="yes">'
-            '<label class="eng-consent">'
-            '<input type="checkbox" name="plan_consent" value="yes" required>'
-            '<span>I authorize sending retained public source text to the selected ChatGPT model. '
-            'Private notes stay local.</span>'
-            '</label>'
-            '<button class="btn primary sm" type="submit">Resume analysis</button>'
-            '</form>'
-        )
-    else:
-        analysis_control = '<span class="pill neutral">Setup needed</span>'
-        analysis_extra = (
-            '<p class="muted eng-help">Connect ChatGPT first with '
-            '<code>python3 -m holocron.chatgpt_auth sign-in</code>, then return here or '
-            '<a href="/settings">open Settings</a> to enable analysis.</p>'
-        )
-
-    # Personal-capture policy controls (#38)
-    auto_on = bool(ctx['auto_approve_personal_links'])
-    auto_form = (
-        '<form class="eng-inline-form" method="post" action="/settings" data-form="auto-approve">'
-        + _engine_inputs(return_to, 'auto_approve_personal_links')
-        + f'<input type="hidden" name="auto_approve_personal_links" value="{"no" if auto_on else "yes"}">'
-        f'<button class="switch{" on" if auto_on else ""}" type="submit">'
-        f'{"On" if auto_on else "Off"}</button></form>'
-    )
-    robots_on = bool(ctx['respect_personal_robots'])
-    robots_form = (
-        '<form class="eng-inline-form" method="post" action="/settings" data-form="robots">'
-        + _engine_inputs(return_to, 'respect_personal_robots')
-        + f'<input type="hidden" name="respect_personal_robots" value="{"no" if robots_on else "yes"}">'
-        f'<button class="switch{" on" if robots_on else ""}" type="submit">'
-        f'{"Strict" if robots_on else "Off"}</button></form>'
-    )
-
-    # Explanation depth selector
-    depth_val = explanation_depth.normalize(ctx['explanation_depth'])
-    depth_options = ''.join(
-        f'<option value="{_esc(opt.key)}"{" selected" if opt.key == depth_val else ""}>{_esc(opt.label)}</option>'
-        for opt in explanation_depth.options()
-    )
-    depth_form = (
-        '<form class="eng-depth-form" method="post" action="/settings" data-form="depth">'
-        + _engine_inputs(return_to, 'explanation_depth')
-        + '<label class="visually-hidden" for="engine-depth">Explanation depth</label>'
-        f'<select class="eng-select" id="engine-depth" name="explanation_depth">{depth_options}</select>'
-        '<button class="btn sm" type="submit">Save</button></form>'
-    )
-
-    # Approved personal hosts list & strict POST /hosts/revoke (host only)
-    personal_hosts = ctx.get('personal_approved_hosts') or []
-    if personal_hosts:
-        host_items = ''.join(
-            '<li class="eng-host-item">'
-            '<div class="eng-host-meta">'
-            f'<strong>{_esc(entry["host"])}</strong>'
-            f'<span class="muted">Approved {_esc(entry["approved_at"])}'
-            + (f' · {_esc(entry["reason"])}' if entry.get('reason') else '')
-            + '</span></div>'
-            '<form class="eng-inline-form" method="post" action="/hosts/revoke">'
-            f'<input type="hidden" name="host" value="{_esc(entry["host"])}">'
-            '<button class="btn ghost sm" type="submit">Revoke</button></form></li>'
-            for entry in personal_hosts
-        )
-        hosts_html = f'<ul class="eng-host-list">{host_items}</ul>'
-    else:
-        hosts_html = '<p class="muted eng-empty">No individual personal-capture hosts approved yet.</p>'
-
     return (
-        '<div class="overlay right engine-drawer-overlay" id="engine-drawer" hidden '
-        'role="dialog" aria-modal="true" aria-labelledby="engine-drawer-title">'
-        '<aside class="sheet-panel engine-sheet">'
-        '<div class="sheet-head">'
-        '<div><div class="sheet-eyebrow">Engine &amp; Settings</div>'
-        '<h2 id="engine-drawer-title">Background Engine</h2></div>'
-        '<div class="sheet-head-actions">'
+        '<section class="rt-card" id="engine-summary">'
+        '<div class="sheet-head"><h2>Processing &amp; queue</h2>'
         f'<span class="pill {status_info["pill_cls"]}">'
         f'<span class="dot {status_info["dot_cls"]}" aria-hidden="true"></span>'
         f'<span data-engine-value="status_label">{_esc(status_info["status_label"])}</span></span>'
-        '<button type="button" class="btn ghost sm" data-close-engine aria-label="Close engine drawer">✕ Close</button>'
-        '</div></div>'
-        f'<a class="muted" href="{_esc(return_to)}">Refresh</a>'
+        '</div>'
         '<span class="muted" data-engine-offline hidden>Unable to refresh. Showing last known status.</span>'
-        f'{alert("auth", "eng-alert danger")}{alert("provider", "eng-alert")}{alert("paused", "eng-notice")}'
+        f'{alert("paused", "eng-notice")}'
         '<div class="stat-row" aria-label="Queue summary">'
         f'<a class="stat-tile" href="/?status=ready"><small>Ready</small><strong data-engine-value="ready">{ready}</strong></a>'
         f'<a class="stat-tile" href="/?status=working"><small>Working</small>'
@@ -465,35 +349,8 @@ def _render_engine_drawer(ctx, status_info):
         f'<p class="eng-admissions muted">Daily admissions (24h): '
         f'<strong data-engine-value="admissions_text">{_esc(status_info["admissions_text"])}</strong> · '
         f'<span data-engine-value="jobs">{_esc(status_info["jobs"])}</span></p>'
-        '<section class="eng-section" aria-label="Quick controls">'
-        '<div class="set-row-wrap">'
-        '<div class="set-row">'
-        '<div><strong>Background analysis</strong>'
-        '<p>Processes queued sources one at a time. Source capture continues even when paused.</p></div>'
-        f'{analysis_control}</div>'
-        f'{analysis_extra}'
-        '</div>'
-        '<div class="set-row">'
-        '<div><strong>Explanation depth</strong>'
-        '<p>Summary &amp; takeaway detail for future analyses.</p></div>'
-        f'{depth_form}</div>'
-        '<div class="set-row">'
-        '<div><strong>Auto-approve personal links</strong>'
-        '<p>Ordinary public HTTPS hosts on port 443 fetch per request without allowlisting.</p></div>'
-        f'{auto_form}</div>'
-        '<div class="set-row">'
-        '<div><strong>Respect robots.txt (personal)</strong>'
-        '<p>Off skips robots checks for personal captures. Strict enforces checks at every hop.</p></div>'
-        f'{robots_form}</div>'
-        '<p class="muted eng-policy-note">Changes apply on the next worker claim and never replay blocked jobs. '
-        'Scheduled discovery always requires approved hosts and strict robots checks.</p>'
-        '</section>'
-        '<section class="eng-section" aria-label="Approved personal hosts">'
-        '<h3>Approved personal hosts</h3>'
-        f'{hosts_html}'
-        '</section>'
         '<section class="eng-section eng-usage-card" aria-label="Usage and provider summary">'
-        '<h3>Usage &amp; provider summary</h3>'
+        '<h3>Usage &amp; limits</h3>'
         f'{alert("error", "eng-alert")}'
         '<dl class="eng-usage-list">'
         f'<div class="eng-usage-row"><dt>Model</dt><dd data-engine-value="model">{_esc(status_info["model"])}</dd></div>'
@@ -508,10 +365,10 @@ def _render_engine_drawer(ctx, status_info):
         '<p class="muted eng-policy-note">Private notes stay on this device and are never sent to the model.</p>'
         '<div class="eng-links">'
         '<a class="btn sm" href="/processing">Processing &amp; usage →</a>'
-        '<a class="btn ghost sm" href="/settings">Full Settings →</a>'
+        '<a class="btn ghost sm" href="/backlog">Queue &amp; retries →</a>'
         '</div>'
         '</section>'
-        '</aside></div>'
+        '</section>'
     )
 
 
@@ -519,7 +376,7 @@ def _render_first_run_setup(credentials_present, model):
     step1_cls = 'setup-step done' if credentials_present else 'setup-step'
     step1_badge = '<span class="pill ready">Connected</span>' if credentials_present else '<span class="pill neutral">Step 1</span>'
     step1_body = (
-        '<p class="muted">ChatGPT credential file detected. You are ready to enable background processing.</p>'
+        '<p class="muted">ChatGPT credential file detected. Refresh models in Engine to check account access.</p>'
         if credentials_present
         else (
             '<p class="muted">Sign in once locally to connect your ChatGPT plan (no API key required):</p>'
@@ -542,10 +399,9 @@ def _render_first_run_setup(credentials_present, model):
         '</article>'
         '<article class="setup-step">'
         '<div class="setup-step-top"><span class="setup-num">2</span><strong>Enable background processing</strong><span class="pill neutral">Step 2</span></div>'
-        f'<p class="muted">Review your consent and turn on background analysis (default model: <code>{_esc(model)}</code>). You can pause anytime.</p>'
+        f'<p class="muted">Choose a model and review plan usage before enabling analysis (current model: <code>{_esc(model)}</code>). You can pause anytime.</p>'
         '<div class="setup-actions">'
-        '<a class="btn primary sm" href="/settings" data-open-engine aria-controls="engine-drawer" aria-expanded="false">Open Engine drawer</a>'
-        '<a class="btn ghost sm" href="/settings">Open Settings</a>'
+        '<a class="btn primary sm" href="/engine">Open Engine</a>'
         '</div>'
         '</article>'
         '</div></section>'
@@ -584,7 +440,8 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
     src_active = active == '/sources'
     prio_active = active == '/priorities'
     read_active = active == '/reading'
-    eng_active = active == '/backlog'
+    eng_active = active == '/settings'
+    queue_active = active == '/backlog'
     blocked_count = ctx['blocked_count']
     blocked_badge = (
         f'<span class="pill blocked side-count">{blocked_count}</span>'
@@ -635,11 +492,15 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
         f'href="/?status=working"{_current_attr(status_filter == "working")} title="Working ({ctx["working_count"]})">'
         '<span class="side-btn-left"><span class="dot working" aria-hidden="true"></span>'
         f'<span class="side-label">Working</span></span><span class="muted side-count">{ctx["working_count"]}</span></a>'
+        f'<a class="side-btn{" active" if queue_active else ""}" '
+        f'href="/backlog"{_current_attr(queue_active)} title="Queue and retries">'
+        '<span class="side-btn-left"><span aria-hidden="true">☷</span>'
+        '<span class="side-label">Queue &amp; retries</span></span></a>'
         '<div class="side-group">Topics</div>'
         f'<div class="side-topics">{topics_html}</div>'
         '</nav>'
         f'<a class="engine-card{" active" if eng_active else ""}" id="sidebar-engine-trigger" '
-        f'href="/backlog"{_current_attr(eng_active)} data-open-engine aria-controls="engine-drawer" aria-expanded="false" '
+        f'href="/engine"{_current_attr(eng_active)} data-engine-link '
         f'title="Engine &amp; Settings ({_esc(status_info["admissions_text"])})">'
         f'<span class="engine-rail-icon">{_ICONS["engine"]}<span class="dot {dot_cls}" aria-hidden="true"></span></span>'
         f'<span class="engine-text"><span class="engine-title"><span class="dot {dot_cls}" aria-hidden="true"></span>'
@@ -652,8 +513,8 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
         '<header class="mob-header mobile-only">'
         f'<div class="mob-header-left">{_holocron_mark(is_live and bool(ctx["running_count"]))}'
         f'<strong class="mob-header-title">{_esc(title)}</strong></div>'
-        f'<a class="btn sm mob-status-pill" id="mob-engine-pill" href="/backlog" '
-        'data-open-engine aria-controls="engine-drawer" aria-expanded="false">'
+        f'<a class="btn sm mob-status-pill" id="mob-engine-pill" href="/engine" '
+        'data-engine-link>'
         f'<span class="dot {dot_cls}" aria-hidden="true"></span><span><span data-engine-value="mob_label">{_esc(mob_status)}</span> · <span data-engine-value="admissions_text">{_esc(status_info["admissions_text"])}</span></span></a>'
         '</header>'
     )
@@ -663,9 +524,10 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
         '<div class="drop-bar">'
         '<span class="drop-plus" aria-hidden="true">+</span>'
         '<form method="post" action="/capture">'
-        '<label class="visually-hidden" for="drop-url">Drop a URL or multiline batch</label>'
+        '<input type="hidden" name="intent" value="review">'
+        '<label class="visually-hidden" for="drop-url">Drop a URL, batch or source text</label>'
         '<textarea id="drop-url" class="drop-input" name="url" rows="1" required '
-        'placeholder="Drop a URL (article, paper, LinkedIn, X) and hit Enter — Holocron handles the rest…"></textarea>'
+        'placeholder="Paste a URL, batch or source text and hit Enter…"></textarea>'
         '<button class="btn primary sm" type="submit">Send</button>'
         '</form></div>'
         '<div class="search-box">'
@@ -678,7 +540,7 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
 
     mob_nav = (
         '<a class="mob-fab mobile-only" id="mob-capture-fab" href="/inbox#url" role="button" '
-        'aria-label="Capture URL or batch" aria-controls="capture-sheet" aria-expanded="false">+</a>'
+        'aria-label="Capture URL, batch or source text" aria-controls="capture-sheet" aria-expanded="false">+</a>'
         '<nav class="mob-tabbar mobile-only" aria-label="Mobile navigation">'
         f'<a class="{"active" if active == "/" else ""}" href="/"{_current_attr(active == "/")}>'
         f'{_ICONS["home"]}<span>Home</span>'
@@ -692,8 +554,8 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
         f'<a class="{"active" if read_active else ""}" href="/reading"{_current_attr(read_active)} '
         'aria-label="Read now">'
         f'{_ICONS["reading"]}<span>Read</span></a>'
-        f'<a class="{"active" if eng_active else ""}" id="mob-engine-tab" href="/backlog"{_current_attr(eng_active)} '
-        'data-open-engine aria-controls="engine-drawer" aria-expanded="false">'
+        f'<a class="{"active" if eng_active else ""}" id="mob-engine-tab" href="/engine"{_current_attr(eng_active)} '
+        'data-engine-link>'
         f'{_ICONS["engine"]}<span>Engine</span></a>'
         '</nav>'
     )
@@ -704,15 +566,16 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
         '<div class="modal-card">'
         '<div class="modal-head"><div>'
         '<h3 id="capture-sheet-title">Send to Holocron</h3>'
-        '<div class="muted">Paste URL(s) or a batch — saved durably in your archive</div></div>'
+        '<div class="muted">Send one URL immediately or review a batch or source text</div></div>'
         '<button type="button" class="btn ghost sm" data-close-capture aria-label="Close capture sheet">✕</button>'
         '</div>'
         '<form method="post" action="/capture">'
-        '<label class="visually-hidden" for="mobile-capture-url">Public URL or multiline batch</label>'
+        '<input type="hidden" name="intent" value="review">'
+        '<label class="visually-hidden" for="mobile-capture-url">Public URL, batch or source text</label>'
         '<textarea class="field-input sheet-textarea" id="mobile-capture-url" name="url" rows="4" required '
         'placeholder="https://arxiv.org/html/…&#10;https://lnkd.in/p/…"></textarea>'
         '<label class="visually-hidden" for="mobile-capture-note">Private note</label>'
-        '<input class="field-input" id="mobile-capture-note" name="note" type="text" maxlength="4096" '
+        '<input class="field-input" id="mobile-capture-note" name="note" type="text" '
         'placeholder="Optional private note (never sent to AI)…">'
         '<div class="modal-actions">'
         '<button type="button" class="btn ghost" data-close-capture>Cancel</button>'
@@ -740,7 +603,6 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
         if use_reader
         else ''
     )
-    engine_drawer = _render_engine_drawer(ctx, status_info) if include_script and shell else ''
     script_tag = '<script src="/assets/workspace-shell.js" defer></script>' if include_script else ''
     if use_reader:
         script_tag += '<script src="/assets/workspace-reader.js" defer></script>'
@@ -752,39 +614,13 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
         f'<div class="app-layout" id="app-layout">{sidebar}'
         f'<div class="main-area">{mob_header}{drop_header}'
         f'<main id="content" class="content-pad">{body}</main></div></div>'
-        f'{mob_nav}{capture_sheet}{engine_drawer}{reader_overlay}{script_tag}</body></html>'
+        f'{mob_nav}{capture_sheet}{reader_overlay}{script_tag}</body></html>'
     )
 
 
 def _capture(expanded=False):
-    return (f'<details class="capture-panel"{" open" if expanded else ""}><summary>Capture a link or batch</summary>'
-            '<form method="post" action="/capture"><label for="url">Public URL or multiline batch (one URL per line; all valid entries are saved without interest filtering)</label>'
-            '<textarea id="url" name="url" required rows="3" placeholder="https://publisher.example/article&#10;https://arxiv.org/abs/2612.02443v1"></textarea>'
-            '<label for="note">Private note (optional — stored separately and never sent for analysis)</label><textarea id="note" name="note" maxlength="4096" rows="2"></textarea>'
-            '<button type="submit">Capture link(s)</button></form></details>')
-
-
-def _text_capture():
-    return ('<details class="capture-panel text-capture-panel"><summary>Paste source text (standalone post or excerpt)</summary>'
-            '<p class="meta">Pasted source text is retained with owner-supplied provenance and sent to the configured analysis model when analysis runs. '
-            'Private notes stay separate and are never sent for analysis.</p>'
-            '<form method="post" action="/capture/text">'
-            '<label for="text-title">Title or post heading (optional)</label>'
-            '<input id="text-title" name="title" type="text" maxlength="300" placeholder="Standalone post or note title">'
-            '<label for="text-url">Reference URL (optional — leave blank for a standalone post without a link)</label>'
-            '<input id="text-url" name="url" type="url" maxlength="2048" placeholder="https://social.example/post">'
-            '<label for="text-attribution">Author or source attribution (optional — leave blank rather than guessing)</label>'
-            '<input id="text-attribution" name="attribution" type="text" maxlength="200" placeholder="Author name or platform">'
-            '<label for="text-coverage">Coverage of pasted text</label>'
-            '<select id="text-coverage" name="coverage" required>'
-            '<option value="full">full — complete standalone post or source</option>'
-            '<option value="excerpt" selected>excerpt — partial text or selected passages</option>'
-            '<option value="abstract-only">abstract-only — abstract only</option></select>'
-            '<label for="text-source">Source text to retain and analyze (sent to model; separate from private notes)</label>'
-            '<textarea id="text-source" name="source_text" required rows="6" maxlength="40000" placeholder="Paste the source text or standalone post here…"></textarea>'
-            '<label for="text-note">Private note (optional — stored separately and never sent for analysis)</label>'
-            '<textarea id="text-note" name="note" maxlength="4096" rows="2"></textarea>'
-            '<button type="submit">Retain pasted source text for analysis</button></form></details>')
+    return (f'<details class="capture-panel"{" open" if expanded else ""}><summary>Capture links or source text</summary>'
+            + capture_ui.link_form() + '</details>')
 
 
 def _batch_report(connection, batch_id):
@@ -800,7 +636,7 @@ def _batch_report(connection, batch_id):
     duplicates = sum(1 for _, _, o, _, _ in entries if o == 'duplicate')
     invalid = sum(1 for _, _, o, _, _ in entries if o == 'invalid')
     body = (f'<section class="capture-panel" aria-label="Batch capture summary"><h2>Batch capture summary · Batch #{bid}</h2>'
-            f'<p class="meta">Submitted {_esc(created_at)} · {saved} saved · {duplicates} duplicate · {invalid} invalid</p>')
+            f'<p class="meta" role="status">Submitted {_esc(created_at)} · {saved} saved · {duplicates} duplicate · {invalid} invalid</p>')
     if note:
         body += f'<p class="personal-note"><span>Batch note</span> {_esc(note)}</p>'
     body += '<ol>'
@@ -811,7 +647,11 @@ def _batch_report(connection, batch_id):
         else:
             body += (f'<li><strong class="warning">{_esc(label)}</strong> · {_esc(submitted_url)}'
                      f'<br><span class="warning">{_esc(error)}</span></li>')
-    return body + '</ol></section>'
+    body += '</ol>'
+    if invalid:
+        rejected = '\n'.join(url for _, url, outcome, _, _ in entries if outcome == 'invalid')
+        body += capture_ui.link_form(rejected, note, retry=True)
+    return body + '</section>'
 
 
 def _recent_batches(connection):
@@ -861,6 +701,8 @@ def _bento_grid(items, *, learn=False):
         host = item.get('host') or ''
         topic = item.get('topic') or ''
         meta = _card_meta(item, status_key)
+        if item.get("post_label"):
+            meta = item["post_label"]
         item_id = item['id']
         if status_key == 'blocked':
             body_text = _plain_blocker(item)
@@ -1322,6 +1164,8 @@ def render(connection, path, *, credentials=None, shell=None):
                 or (not snapshot.policy['analysis_enabled'] and not snapshot.policy['plan_consented_at'])
             )
         )
+        if not snapshot.policy['analysis_enabled'] and counts["running_count"]:
+            body += '<p class="muted">An active analysis may finish.</p>'
         if show_first_run:
             body += _render_first_run_setup(credentials_present, snapshot.policy['model'])
         if not status_filter and not topic_filter:
@@ -1351,11 +1195,11 @@ def render(connection, path, *, credentials=None, shell=None):
         '<p class="lead">Capture what matters. Connect it through retained evidence and your review.</p>'
         + _capture(expanded=True) + f'<p class="meta">{waiting} waiting {"job" if waiting == 1 else "jobs"} · '
         '<a href="/backlog">View work backlog</a></p>'
-        + _text_capture()
+        + capture_ui.text_form()
     )
     batch_param = fields.get('batch', [''])[0].strip()
     if batch_param.isdigit():
-        body += _batch_report(connection, int(batch_param))
+        body = _batch_report(connection, int(batch_param)) + body
     body += _recent_batches(connection)
     if not snapshot.policy['analysis_enabled']:
         body += ('<p class="warning"><strong>Background analysis is paused.</strong> '
