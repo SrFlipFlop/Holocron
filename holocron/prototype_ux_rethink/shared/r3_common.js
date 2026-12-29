@@ -503,9 +503,6 @@
         </div>
         <button type="button" class="r3-fix-title-btn" data-open-item="${item.id}">${esc(item.title)}</button>
         <p class="r3-fix-desc">${esc(item.blockerHeadline)}</p>
-        ${item.url ? `
-          <a class="r3-fix-url" href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">${esc(extLabel)} · ${esc(truncate(item.url.replace(/^https?:\/\//, ""), 42))}</a>
-        ` : ""}
         ${isOversize ? `
           <div class="r3-fix-actions">
             <button type="button" class="r2-btn gold sm" data-r3-retry-oversize="${item.id}">Retry 4 MB (once)</button>
@@ -556,10 +553,7 @@
       <div class="r3-workbench">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px">
           <button type="button" class="r2-btn ghost sm" data-back>← Back</button>
-          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-            <span class="r3-status-pill is-needs_fix">Needs fix</span>
-            ${item.url ? `<a class="r2-btn primary sm" href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">${esc(extLabel)}</a>` : ""}
-          </div>
+          <span class="r3-status-pill is-needs_fix">Needs fix</span>
         </div>
 
         <p class="r2-eyebrow">${esc(item.domain)} · Recovery Workbench · ${esc(item.id)}</p>
@@ -572,10 +566,10 @@
 
         ${item.url ? `
           <div class="r3-wb-card">
-            <p class="r3-wb-step">Original link</p>
+            <p class="r3-wb-step">Original source</p>
             <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
-              <a class="r3-fix-url" style="margin:0;font-size:12px" href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">${esc(item.url)}</a>
-              <a class="r2-btn sm" href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">${esc(extLabel)}</a>
+              <code class="r2-mono r2-muted" style="word-break:break-all">${esc(item.url)}</code>
+              <a class="r2-btn primary sm" href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">${esc(extLabel)}</a>
             </div>
             <div class="r2-muted" style="font-size:11.5px;margin-top:8px">Publisher: ${esc(item.publisher)} · Observed ${esc(item.observedAt)}</div>
           </div>
@@ -616,9 +610,8 @@
         ` : `
           <div class="r3-wb-card">
             <p class="r3-wb-step">Step 1 · Open the post in your browser</p>
-            <p class="r2-muted" style="font-size:12.5px;margin:0 0 10px">Holocron never imports browser cookies or scrapes signed-in sessions. Open the post yourself, then return with either the direct article URL, the post text, or both.</p>
+            <p class="r2-muted" style="font-size:12.5px;margin:0 0 10px">Holocron never imports browser cookies or scrapes signed-in sessions. Use the button above to open the post yourself, then return with either the direct article URL, the post text, or both.</p>
             <div style="display:flex;gap:8px;flex-wrap:wrap">
-              ${item.url ? `<a class="r2-btn sm" href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">${esc(extLabel)}</a>` : ""}
               <button type="button" class="r2-btn ghost sm" data-r3-fill-sample="${item.id}">Fill sample post + link</button>
             </div>
           </div>

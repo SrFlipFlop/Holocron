@@ -10,6 +10,8 @@ All content, timing, provider calls, and usage counts are **synthetic and in-mem
 python3 holocron/prototype_ux_rethink/serve.py --port 48787
 ```
 
+> **Selected direction:** **R3-A · Wiki Prism** — see [DECISION.md](./DECISION.md) for the full validated UX/UI rationale and next-step breakdown. All Round 1, Round 2, and Round 3 concepts remain preserved on branch `prototype/87-ux-rethink`.
+
 ### Round 3 — Refined Finalists (current default)
 - **R3-A · Wiki Prism (recommended):** `http://127.0.0.1:48787/prototype/ux-rethink/?variant=R3-A`
 - **R3-B · Clean Desk (minimalist):** `http://127.0.0.1:48787/prototype/ux-rethink/?variant=R3-B`
