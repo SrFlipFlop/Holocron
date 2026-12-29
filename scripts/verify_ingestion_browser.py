@@ -105,6 +105,8 @@ def run_flow(browser, name, viewport):
                                                        BLOCKED_TEXT, ARTICLE + '#duplicate', 'not-a-url')))
             form.locator('[name="note"]').fill(PRIVATE)
             form.locator('button').click()
+            require_text(page, "Batch preview", "5 new", "1 duplicate", "1 invalid")
+            page.get_by_role("button", name="Save batch").click()
             page.wait_for_url('**/inbox?batch=*')
             batch_path = page.url.removeprefix(base)
             require_text(page, 'Batch capture summary', '5 saved', '1 duplicate', '1 invalid', 'not-a-url')
@@ -112,10 +114,9 @@ def run_flow(browser, name, viewport):
 
             # Approvals below apply only to dummy credentials and the disposable fixture database.
             page.goto(base + '/settings')
-            page.fill('[name="model"]', 'fixture')
             page.fill('[name="allowed_hosts"]', 'example.com,arxiv.org')
             page.check('main [name="hosts_consent"]')
-            page.get_by_role('button', name='Save runtime settings').click()
+            page.get_by_role('button', name='Save approved hosts').click()
             with patch('holocron.worker._read_public', side_effect=fixture_transport):
                 supervisor.start()
                 for item, coverage in ((1, 'full'), (2, 'abstract-only'), (3, 'truncated')):
@@ -160,9 +161,8 @@ def run_flow(browser, name, viewport):
                 page.wait_for_url('**/items/6')
                 assert 'Read original source' not in require_text(page, 'Coverage: full')
                 page.goto(base + '/settings')
-                page.check('main [name="analysis_enabled"]')
                 page.check('main [name="plan_consent"]')
-                page.get_by_role('button', name='Save runtime settings').click()
+                page.get_by_role('button', name='Enable analysis').click()
                 for item in (1, 2, 3, 5, 6):
                     await_text(page, base + f'/items/{item}', 'Deterministic source explanation.')
                     page.get_by_text('Detailed summary', exact=True).click()

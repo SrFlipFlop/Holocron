@@ -142,6 +142,8 @@ def run_desktop(browser, viewport) -> None:
                 "https://example.com/desktop-batch-1\nhttps://example.com/desktop-batch-2\nnot-a-valid-url",
             )
             page.press("#drop-url", "Enter")
+            assert "Batch preview" in page.inner_text("main")
+            page.get_by_role("button", name="Save batch").click()
             page.wait_for_url("**/inbox?batch=*")
             batch_text = page.inner_text("main")
             assert "Batch capture summary" in batch_text
@@ -249,7 +251,7 @@ def run_mobile(browser, viewport) -> None:
             assert header_box is not None and header_box["height"] <= 60, header_box
             assert "Home" in page.locator(".mob-header").inner_text()
             tab_labels = page.locator(".mob-tabbar a").all_inner_texts()
-            assert [t.strip() for t in tab_labels] == ["Home", "Library", "Sources", "Engine"], tab_labels
+            assert [t.strip() for t in tab_labels] == ["Home", "Library", "Sources", "Priorities", "Read", "Engine"], tab_labels
 
             # Open capture sheet via FAB -> Escape closes -> reopen -> backdrop closes
             page.click("#mob-capture-fab")
@@ -293,6 +295,8 @@ def run_mobile(browser, viewport) -> None:
                 "https://example.com/mobile-batch-1\nhttps://example.com/mobile-batch-2",
             )
             page.click("#capture-sheet button[type='submit']")
+            assert "Batch preview" in page.inner_text("main")
+            page.get_by_role("button", name="Save batch").click()
             page.wait_for_url("**/inbox?batch=*")
             assert "2 saved" in page.inner_text("main")
             _assert_obsidian_and_single_style(page, "mobile:batch")
@@ -306,10 +310,8 @@ def run_mobile(browser, viewport) -> None:
                 assert_layout_and_controls(page, viewport, f"mobile:tab-{tab_href}")
 
             page.click("#mob-engine-tab")
-            _assert_visible(page, "#engine-drawer", "mobile:engine")
+            _assert_visible(page, "#engine-summary", "mobile:engine")
             assert_layout_and_controls(page, viewport, "mobile:engine")
-            page.keyboard.press("Escape")
-            _assert_hidden(page, "#engine-drawer", "mobile:engine-closed")
 
             for route in ("/backlog", "/settings", "/items/1", "/items/1/recover", "/inbox", "/review"):
                 page.goto(base + route)

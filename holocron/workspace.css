@@ -378,7 +378,9 @@ small, .meta, .muted { color: var(--ink-3); font-size: 12.5px; }
   box-shadow: 0 0 0 3px rgba(76, 201, 240, 0.14);
 }
 .drop-plus { color: var(--kyber); font-weight: 700; font-size: 16px; flex: 0 0 auto; line-height: 1; }
+.drop-bar .capture-error { flex-basis: 100%; margin: 0; }
 .drop-bar form {
+  flex-wrap: wrap;
   flex: 1;
   min-width: 0;
   margin: 0;
@@ -451,6 +453,7 @@ small, .meta, .muted { color: var(--ink-3); font-size: 12.5px; }
    WORKSPACE CONTENT (Home, Inbox, Library, Topics)
    ============================================================================ */
 .capture-panel {
+  overflow-wrap: anywhere;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 13px;
@@ -520,7 +523,7 @@ small, .meta, .muted { color: var(--ink-3); font-size: 12.5px; }
 }
 .bento-meta {
   font-size: 11.5px;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .bento-title {
   margin: 0;
@@ -1149,20 +1152,9 @@ blockquote footer { font-size: 12px; color: var(--ink-3); }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
 
 /* ============================================================================
-   ENGINE & SETTINGS SLIDE-OVER DRAWER
+   ENGINE & SETTINGS
    ============================================================================ */
 .overlay.right { justify-content: flex-end; align-items: stretch; padding: 0; }
-.sheet-panel.engine-sheet {
-  position: relative;
-  width: min(460px, 100%);
-  max-width: 100vw;
-  height: 100%;
-  overflow-y: auto;
-  background: #10141e;
-  border-left: 1px solid var(--border-strong);
-  padding: 22px 22px 48px;
-  box-shadow: -20px 0 60px rgba(0, 0, 0, 0.6);
-}
 .sheet-head {
   display: flex;
   align-items: flex-start;
@@ -1255,20 +1247,22 @@ blockquote footer { font-size: 12px; color: var(--ink-3); }
 .set-row p { margin: 2px 0 0; font-size: 12px; color: var(--ink-3); line-height: 1.45; }
 .eng-inline-form { margin: 0; flex: 0 0 auto; }
 .eng-depth-form {
-  margin: 0;
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 6px;
-  flex: 0 0 auto;
+  margin: 14px 0;
 }
-.eng-select {
-  width: auto;
-  min-width: 96px;
-  margin: 0;
-  padding: 5px 10px;
-  font-size: 12.5px;
-  border-radius: 8px;
-}
+.eng-depth-form label { grid-column: 1 / -1; margin: 0; font-weight: 600; }
+.eng-depth-form select { min-width: 0; margin: 0; }
+.rt-wrap > *, .rt-card > * { min-width: 0; overflow-wrap: anywhere; }
+.rt-wrap [id] { scroll-margin-top: 110px; }
+.rt-wrap :disabled { opacity: .65; cursor: not-allowed; }
+.rt-wrap .eng-links { margin: 0; gap: 10px 18px; }
+.rt-wrap h1 { margin-bottom: 0; }
+.rt-card h3 { margin-top: 22px; }
+.rt-card .setup-code { margin-bottom: 10px; }
+.rt-card .sheet-head { flex-wrap: wrap; }
 .eng-consent-form {
   margin: 10px 0 0;
   display: grid;
@@ -1278,18 +1272,6 @@ blockquote footer { font-size: 12px; color: var(--ink-3); }
   background: var(--surface);
   border: 1px solid var(--border);
 }
-.eng-consent {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  margin: 0;
-  font-size: 12px;
-  color: var(--ink-2);
-  cursor: pointer;
-}
-.eng-consent input[type=checkbox] { width: auto; margin: 3px 0 0; flex: 0 0 auto; }
-.eng-help { margin: 8px 0 0; font-size: 12px; line-height: 1.5; }
-.eng-help code { overflow-wrap: anywhere; word-break: break-word; }
 .eng-policy-note { margin: 10px 0 0; font-size: 11.5px; line-height: 1.45; }
 
 .switch {
@@ -1305,23 +1287,6 @@ blockquote footer { font-size: 12px; color: var(--ink-3); }
 }
 .switch.on { background: var(--kyber-soft); border-color: var(--kyber-ring); color: #8ce0fa; }
 .switch.ok { background: var(--ok-soft); border-color: rgba(52, 211, 153, 0.4); color: #6ee7b7; }
-
-.eng-host-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
-.eng-host-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 9px 11px;
-  margin: 0;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-}
-.eng-host-meta { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.eng-host-meta strong { font-size: 13px; overflow-wrap: anywhere; }
-.eng-host-meta span { font-size: 11.5px; overflow-wrap: anywhere; }
-.eng-empty { margin: 0; font-size: 12.5px; }
 
 .eng-usage-list { margin: 0; display: grid; gap: 8px; }
 .eng-usage-row {
@@ -1550,11 +1515,6 @@ blockquote footer { font-size: 12px; color: var(--ink-3); }
   .pu-kv { grid-template-columns: minmax(0, 1fr); }
   .overlay { align-items: flex-end; padding: 0; }
   .overlay.right { align-items: stretch; }
-  .sheet-panel.engine-sheet {
-    width: 100%;
-    border-left: 0;
-    padding: 18px 16px calc(92px + env(safe-area-inset-bottom, 0));
-  }
   .setup-card { padding: 16px 14px; }
   .setup-steps { grid-template-columns: minmax(0, 1fr); }
   .eng-usage-row { flex-direction: column; gap: 2px; }

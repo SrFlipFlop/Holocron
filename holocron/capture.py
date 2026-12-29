@@ -1,10 +1,29 @@
 """Durable owner capture and recovery operations, independent of HTTP rendering."""
 import hashlib
+import re
 import uuid
 from datetime import datetime, timezone
 from .db import connect
 from .urls import canonical_url
 from . import social, source_links, source_versions
+
+
+def detected_links(text):
+    """Distinct public links in reading order, retaining the first spelling."""
+    links: dict[str, str] = {}
+    for match in re.finditer(r"""\bhttps?://[^\s<>"'“”‘’]+""", text, re.IGNORECASE):
+        url = match.group().rstrip(".,;:!?…")
+        for opening, closing in (("(", ")"), ("[", "]"), ("{", "}")):
+            extra = url.count(closing) - url.count(opening)
+            if extra > 0:
+                url = url[:max(len(url.rstrip(closing)), len(url) - extra)]
+        try:
+            identity = canonical_url(url)
+        except ValueError:
+            continue
+        links.setdefault(identity, url)
+    return list(links.values())
+
 
 def _capture_one(connection, url, note, now):
     identity = canonical_url(url)
@@ -65,8 +84,12 @@ def capture_batch(database, urls, note):
             connection.execute(
                 "INSERT INTO capture_batch_entries (batch_id, ordinal, submitted_url, outcome, item_id, error) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
-                (batch_id, ordinal, raw_url[:2048], outcome, item_id, error),
+                (batch_id, ordinal, raw_url, outcome, item_id, error),
             )
+        if not connection.execute(
+            "SELECT 1 FROM capture_batch_entries WHERE batch_id = ? AND item_id IS NOT NULL", (batch_id,)
+        ).fetchone():
+            raise ValueError("No valid public HTTP or HTTPS links found.")
     return batch_id
 
 
@@ -288,70 +311,9 @@ def supply_source_text(
     if not isinstance(note, str) or len(note) > 4096:
         raise ValueError("Note must be 4096 characters or fewer.")
     now = datetime.now(timezone.utc).isoformat()
-    url_clean = url.strip()
-    if url_clean:
-        url_identity = canonical_url(url_clean)
-    else:
-        url_identity = None
-
     with connect(database) as connection:
         connection.execute("BEGIN IMMEDIATE")
-        if item_id is not None:
-            existing = connection.execute(
-                "SELECT id, original_url, status FROM source_items WHERE id = ?", (item_id,)
-            ).fetchone()
-            if not existing:
-                raise ValueError("Source item not found.")
-            if existing[2] == "resolved" or source_links.is_resolved(connection, item_id):
-                raise ValueError("This capture is already linked to a direct source item; supply text there instead.")
-            job = connection.execute(
-                "SELECT status, lease_until FROM jobs WHERE item_id = ?", (item_id,)
-            ).fetchone()
-            if job and job[0] == "running" and job[1] and job[1] > now:
-                raise ValueError("Source is currently processing; wait for the active worker attempt to finish.")
-            capture_url = existing[1]
-        elif url_identity is not None:
-            connection.execute(
-                "INSERT OR IGNORE INTO source_items (canonical_url, original_url, created_at) VALUES (?, ?, ?)",
-                (url_identity, url_clean, now),
-            )
-            existing = connection.execute(
-                "SELECT id, original_url, status FROM source_items WHERE canonical_url = ?", (url_identity,)
-            ).fetchone()
-            item_id = existing[0]
-            if existing[2] == "resolved" or source_links.is_resolved(connection, item_id):
-                raise ValueError("This URL is already linked to a direct source item; supply text there instead.")
-            job = connection.execute(
-                "SELECT status, lease_until FROM jobs WHERE item_id = ?", (item_id,)
-            ).fetchone()
-            if job and job[0] == "running" and job[1] and job[1] > now:
-                raise ValueError("Source is currently processing; wait for the active worker attempt to finish.")
-            capture_url = url_clean
-        else:
-            canonical = f"urn:holocron:supplied:{uuid.uuid4().hex}"
-            item_id = connection.execute(
-                "INSERT INTO source_items (canonical_url, original_url, status, created_at) VALUES (?, '', 'waiting_for_inference', ?)",
-                (canonical, now),
-            ).lastrowid
-            capture_url = ""
-
-        connection.execute(
-            "INSERT INTO captures (item_id, original_url, note, provenance, captured_at) "
-            "VALUES (?, ?, ?, 'owner-supplied source text', ?)",
-            (item_id, capture_url, note, now),
-        )
-        source_versions.retain_supplied_text(
-            connection,
-            item_id,
-            prepared,
-            observed_at=now,
-            reuse_policy="strict",
-        )
-        connection.execute(
-            "UPDATE social_post_contexts SET resolution_state = 'standalone_post', candidates_json = '[]' "
-            "WHERE item_id = ? AND resolution_state = 'needs_selection'",
-            (item_id,),
-        )
+        item_id = _retain_text(connection, prepared, note, now, item_id=item_id, url=url.strip())
         connection.execute(
             "INSERT INTO recovery_drafts "
             "(item_id, target_url, title, attribution, coverage, source_text, note, "
@@ -365,3 +327,89 @@ def supply_source_text(
     return item_id
 
 
+def _retain_text(connection, prepared, note, now, *, item_id=None, url="", standalone_post=False):
+    identity = canonical_url(url) if url else None
+    if item_id is None:
+        if not identity:
+            identity = (f"urn:holocron:post:{prepared.fingerprint}" if standalone_post
+                        else f"urn:holocron:supplied:{uuid.uuid4().hex}")
+        connection.execute(
+            "INSERT OR IGNORE INTO source_items (canonical_url, original_url, created_at) VALUES (?, ?, ?)",
+            (identity, url, now),
+        )
+        item_id = connection.execute(
+            "SELECT id FROM source_items WHERE canonical_url = ?", (identity,)
+        ).fetchone()[0]
+        capture_url = url
+    else:
+        existing = connection.execute(
+            "SELECT original_url FROM source_items WHERE id = ?", (item_id,)
+        ).fetchone()
+        if not existing:
+            raise ValueError("Source item not found.")
+        capture_url = existing[0]
+
+    if source_links.is_resolved(connection, item_id):
+        raise ValueError("This capture is already linked to a direct source item; supply text there instead.")
+    job = connection.execute(
+        "SELECT status, lease_until FROM jobs WHERE item_id = ?", (item_id,)
+    ).fetchone()
+    if job and job[0] == "running" and job[1] and job[1] > now:
+        raise ValueError("Source is currently processing; wait for the active worker attempt to finish.")
+
+    connection.execute(
+        "INSERT INTO captures (item_id, original_url, note, provenance, captured_at) "
+        "VALUES (?, ?, ?, 'owner-supplied source text', ?)",
+        (item_id, capture_url, note, now),
+    )
+    source_versions.retain_supplied_text(
+        connection,
+        item_id,
+        prepared,
+        observed_at=now,
+        reuse_policy="strict",
+    )
+    connection.execute(
+        "UPDATE social_post_contexts SET resolution_state = 'standalone_post', candidates_json = '[]' "
+        "WHERE item_id = ? AND resolution_state = 'needs_selection'",
+        (item_id,),
+    )
+    return item_id
+
+
+def capture_post(database, *, source_text="", scope="", destination="", permalink="",
+                 title="", attribution="", coverage="", note=""):
+    """Keep the supplied discovery context out of the article's source versions."""
+    include_article = scope in {"article", "both"}
+    include_post = scope in {"post", "both"}
+    if not (include_article or include_post):
+        raise ValueError("Choose the evidence to analyze.")
+    source_text = source_text.replace("\r\n", "\n")
+    if len(note) > 4096 or len(source_text) > 40_000:
+        raise ValueError("Use up to 40,000 post characters and 4,096 private note characters.")
+    prepared = source_versions.prepare_supplied_text(
+        source_text, coverage=coverage, title=title, attribution=attribution,
+    )
+    permalink = permalink.strip()
+    identity = canonical_url(permalink) if permalink else None
+    if include_article and destination not in detected_links(source_text):
+        raise ValueError("Choose one article link from the supplied post.")
+    if include_article and canonical_url(destination) == identity:
+        raise ValueError("Choose an article distinct from the post permalink.")
+    now = datetime.now(timezone.utc).isoformat()
+    with connect(database) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        article_id = post_id = None
+        if include_article:
+            article_id, _ = _capture_one(connection, destination, note, now)
+        if include_post:
+            post_id = _retain_text(connection, prepared, note, now, url=permalink, standalone_post=True)
+        if article_id:
+            target = source_links.terminal_item(connection, article_id)
+            source_links.check_article_target(connection, article_id, target, permalink)
+        connection.execute(
+            "INSERT INTO pasted_posts(post_id, article_id, permalink, title, attribution, "
+            "commentary, coverage, captured_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (post_id, article_id, permalink, title, attribution, source_text, prepared.coverage, now),
+        )
+        return article_id or post_id

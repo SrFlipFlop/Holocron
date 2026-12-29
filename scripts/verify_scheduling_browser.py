@@ -102,14 +102,25 @@ def run_flow(browser, name, viewport):
 
         def configure(enabled=True, **policy):
             page.goto(base + '/settings')
-            for field, value in policy.items():
-                page.locator(f'main [name="{field}"]').fill(value)
-            page.locator('main [name="analysis_enabled"]').set_checked(enabled)
-            if enabled:
+            if model := policy.pop("model", None):
+                catalog = {"models": [{"slug": model, "visibility": "list"}]}
+                with patch("holocron.chatgpt_auth.urlopen", return_value=io.BytesIO(json.dumps(catalog).encode())):
+                    page.get_by_role("button", name="Refresh models").click()
+                page.locator("#rt-model").select_option(model)
+                page.get_by_role("button", name="Save model").click()
+            if hosts := policy.pop("allowed_hosts", None):
+                page.fill('[name="allowed_hosts"]', hosts)
+                page.check('main [name="hosts_consent"]')
+                page.get_by_role("button", name="Save approved hosts").click()
+            if policy:
+                for field, value in policy.items():
+                    page.locator(f'main [name="{field}"]').fill(value)
+                page.get_by_role("button", name="Save schedule").click()
+            if enabled and page.locator('main [name="plan_consent"]').count():
                 page.check('main [name="plan_consent"]')
-            page.check('main [name="hosts_consent"]')
-            page.get_by_role('button', name='Save runtime settings').click()
-            page.wait_for_url('**/settings')
+                page.locator('[data-form="analysis"] button').click()
+            elif not enabled:
+                page.get_by_role("button", name="Pause background analysis").click()
             layout('settings')
 
         def capture(*numbers):
@@ -121,6 +132,8 @@ def run_flow(browser, name, viewport):
             form.locator('[name="url"]').fill('\n'.join(f'https://example.com/schedule-{n}' for n in numbers))
             form.locator('[name="note"]').fill(PRIVATE)
             form.locator('button').click()
+            if len(numbers) > 1:
+                page.get_by_role("button", name="Save batch").click()
 
         def control(item, action):
             page.goto(base + '/processing')

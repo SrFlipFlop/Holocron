@@ -69,10 +69,10 @@ class MVPAppTests(unittest.TestCase):
         status, body = self.request('/settings')
         self.assertEqual(status, 200)
         self.assertIn('www.sqlite.org', body)
-        self.assertRegex(body, r'name="analysis_enabled"[^>]*checked')
+        self.assertIn("Pause background analysis", body)
         status, body = self.request('/settings', {'model': 'gpt-6.2-sol', 'allowed_hosts': 'www.sqlite.org'})
         self.assertEqual(status, 200)
-        self.assertNotRegex(body, r'name="analysis_enabled"[^>]*checked')
+        self.assertNotIn("Pause background analysis", body)
 
     def test_capture_is_processed_in_background_reviewed_and_read_after_restart(self):
         from holocron.runtime import Supervisor
@@ -126,7 +126,7 @@ class MVPAppTests(unittest.TestCase):
         self.assertEqual(self.request('/settings', fields, origin='https://attacker.example')[0], 403)
         status, body = self.request('/settings')
         self.assertEqual(status, 200)
-        self.assertNotRegex(body, r'name="analysis_enabled"[^>]*checked')
+        self.assertNotIn("Pause background analysis", body)
 
 
 if __name__ == '__main__':

@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Exercise first-run setup and Engine controls on a private loopback app."""
 
+import json
+from io import BytesIO
 import sys
+from unittest.mock import patch
 import tempfile
 from pathlib import Path
 
@@ -26,6 +29,7 @@ def verify(browser, width, height):
         password = "engine-test"
         database = Path(tmp) / "engine.sqlite3"
         server, thread, base = start_loopback_server(database, password)
+        server.credentials = Path(tmp) / "fixture.json"
         context = browser.new_context(viewport=viewport, http_credentials={"username": "owner", "password": password})
         try:
             page = context.new_page()
@@ -37,27 +41,44 @@ def verify(browser, width, height):
             page.reload()
             expect(page.locator("#first-run-setup-card")).to_be_hidden()
             assert_layout_and_controls(page, viewport, "first run")
-            drawer = page.locator("#engine-drawer")
+            engine = page.locator("main")
             triggers = ["#mob-engine-pill", "#mob-engine-tab"] if width <= 860 else ["#sidebar-engine-trigger"]
             for trigger in triggers:
-                page.locator(trigger).click()
-                expect(drawer).to_be_visible()
+                page.locator(trigger).focus()
+                page.keyboard.press("Enter")
+                expect(page).to_have_url(base + "/engine")
+                expect(engine.get_by_role("heading", name="Engine", exact=True)).to_be_visible()
+                expect(engine.get_by_role("button", name="Enable analysis")).to_be_disabled()
                 assert_layout_and_controls(page, viewport, trigger)
-                page.keyboard.press("Escape")
-                expect(drawer).to_be_hidden()
+                page.go_back()
             page.locator(triggers[0]).click()
-            drawer.locator("#engine-depth").select_option("deep")
-            drawer.locator('[data-form="depth"] button').click()
-            expect(drawer.locator("#engine-depth")).to_have_value("deep")
-            drawer.locator('[data-form="robots"] button').click()
-            expect(drawer.locator('[data-form="robots"] button')).to_have_text("Strict")
-            expect(drawer.locator("#engine-depth")).to_have_value("deep")
+            server.credentials.write_text(json.dumps({
+                "client_id": "fixture", "scopes": ["chatgpt.tokens.use.direct"],
+                "access_token": "fixture", "expires_at": 4102444800,
+            }))
+            server.credentials.chmod(0o600)
+            catalog = {"models": [{"slug": slug, "visibility": "list"} for slug in ("first", "second")]}
+            with patch("holocron.chatgpt_auth.urlopen", return_value=BytesIO(json.dumps(catalog).encode())):
+                engine.get_by_role("button", name="Refresh models").press("Enter")
+                expect(engine.locator("#rt-model")).to_be_enabled()
+            engine.locator("#rt-model").select_option("second")
+            engine.get_by_role("button", name="Save model").press("Enter")
+            expect(engine.locator("#setup")).to_contain_text("second")
+            engine.locator('[name="plan_consent"]').press("Space")
+            engine.get_by_role("button", name="Enable analysis").press("Enter")
+            expect(engine.get_by_role("button", name="Pause background analysis")).to_be_visible()
+            engine.locator("#engine-depth").select_option("deep")
+            engine.locator('[data-form="depth"] button').click()
+            expect(engine.locator("#engine-depth")).to_have_value("deep")
+            engine.locator('[data-form="robots"] button').click()
+            expect(engine.locator('[data-form="robots"] button')).to_have_text("Strict")
+            expect(engine.locator("#engine-depth")).to_have_value("deep")
             assert_layout_and_controls(page, viewport, "saved settings")
             app.capture(database, "https://example.com/engine", "Personal note")
             page.goto(base)
             page.locator(triggers[0]).click()
-            drawer.locator("#engine-depth").select_option("modest")
-            expect(drawer.locator('a[href="/?status=working"] strong')).to_have_text("1")
+            engine.locator("#engine-depth").select_option("modest")
+            expect(engine.locator('a[href="/?status=working"] strong')).to_have_text("1")
             assert process_next(
                 database,
                 fetcher=lambda _: {"title": "Report", "publisher": "Example", "text": "The project launched in June."},
@@ -68,12 +89,10 @@ def verify(browser, width, height):
                     "topic": "Projects", "page_change": "The project launched in June.",
                 },
             ) == "proposed"
-            expect(drawer.locator('a[href="/?status=ready"] strong')).to_have_text("1", timeout=8000)
-            expect(drawer.locator("#engine-depth")).to_have_value("modest")
+            expect(engine.locator('a[href="/?status=ready"] strong')).to_have_text("1", timeout=8000)
+            expect(engine.locator("#engine-depth")).to_have_value("modest")
             page.goto(base + "/settings")
-            page.locator(triggers[0]).click()
-            drawer.get_by_role("link", name="Refresh").click()
-            expect(drawer).to_be_visible()
+            expect(engine.locator("#setup")).to_contain_text("second")
             assert not errors, errors
             print(f"Engine {width}x{height} passed")
         finally:

@@ -126,10 +126,9 @@ def run_flow(browser, name, viewport):
                 # Capture direct source first; two distinct redirect discoveries must converge here.
                 paths = {url: capture(url) for url in (ARTICLE, POST_A, POST_B, AMBIGUOUS, LONG, STANDALONE, GATED, SHELL)}
                 page.goto(base + '/settings')
-                page.fill('[name="model"]', 'fixture')
                 page.fill('[name="allowed_hosts"]', 'x.com,www.linkedin.com,t.co,publisher.example')
                 page.check('main [name="hosts_consent"]')
-                page.get_by_role('button', name='Save runtime settings').click()
+                page.get_by_role('button', name='Save approved hosts').click()
                 supervisor.start()
                 await_text(page, base + paths[ARTICLE], 'Retained readable content')
                 for url in (POST_A, POST_B):
@@ -186,9 +185,8 @@ def run_flow(browser, name, viewport):
                     form.locator('.su-submit-btn').click()
                 require_text(page, 'Owner-supplied source text', 'Coverage: excerpt')
                 page.goto(base + '/settings')
-                page.check('main [name="analysis_enabled"]')
                 page.check('main [name="plan_consent"]')
-                page.get_by_role('button', name='Save runtime settings').click()
+                page.get_by_role('button', name='Enable analysis').click()
                 supervisor.start()
                 analyzed = (paths[ARTICLE], paths[LONG], paths[STANDALONE], paths[SHELL], selected_path)
                 for path in analyzed:

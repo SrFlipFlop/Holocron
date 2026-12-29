@@ -1,6 +1,7 @@
 """Batched source-library metadata and search queries."""
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
+from typing import Any
 from urllib.parse import urlsplit
 from . import activity_queries, recovery, scheduling, social, source_links
 from .redaction import redact_text
@@ -67,7 +68,7 @@ _STATUS_SQL = {
 def _usage_rollup(connection, now_iso):
     """Combine provider aggregate buckets while keeping measured, estimated, and unavailable separate."""
     buckets = activity_queries.aggregates(connection, None, None, now_iso, "provider")
-    rollup = {
+    rollup: dict[str, Any] = {
         "total_attempts": 0,
         "measured_attempts": 0,
         "estimated_attempts": 0,
@@ -412,6 +413,7 @@ def source_items(
     ):
         notes[item_id].append((note,))
     contexts = social.linked_contexts(connection, context_ids)
+    labels = social.pasted_labels(connection, context_ids) if include_card_metadata else {}
     draft_ids = recovery.draft_item_ids(connection, ids)
     targets = {}
     if terminals:
@@ -531,6 +533,8 @@ def source_items(
             needs_selection=bool(contexts.get(i, {}).get('resolution_state') == 'needs_selection' and contexts[i]['candidates']),
             has_recovery_draft=i in draft_ids,
             notes=notes[i], linked_notes=[note for origin in origins[i] for note in notes[origin]],
+            post_label=max((labels[key] for key in (i, *origins[i]) if key in labels),
+                           default=(0, ""))[1],
             linked_commentary=[contexts[origin]['commentary'] for origin in origins[i]
                                if origin in contexts and contexts[origin]['commentary']],
             host=extract_host(url),
