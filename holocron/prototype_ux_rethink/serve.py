@@ -5,7 +5,7 @@ Usage:
     python3 holocron/prototype_ux_rethink/serve.py [--port 48787]
 
 Routes:
-    /                               -> 302 redirect to /prototype/ux-rethink/?variant=A
+    /                               -> 302 redirect to /prototype/ux-rethink/?variant=R3-A
     /prototype/ux-rethink           -> 302 redirect to /prototype/ux-rethink/
     /prototype/ux-rethink/          -> index.html
     /prototype/ux-rethink/<asset>   -> static file from this directory (no-store)
@@ -72,7 +72,7 @@ class PrototypeHandler(BaseHTTPRequestHandler):
             return
 
         if not path.startswith(f"{PREFIX}/"):
-            self._send_bytes(404, "text/plain; charset=utf-8", b"Not found. Open /prototype/ux-rethink/?variant=A\n")
+            self._send_bytes(404, "text/plain; charset=utf-8", b"Not found. Open /prototype/ux-rethink/?variant=R3-A\n")
             return
 
         rel = path[len(f"{PREFIX}/"):]
@@ -109,7 +109,7 @@ def main() -> int:
     server.daemon_threads = True
 
     def _stop(_signum, _frame) -> None:
-        server.shutdown()
+        raise SystemExit(0)
 
     signal.signal(signal.SIGINT, _stop)
     signal.signal(signal.SIGTERM, _stop)

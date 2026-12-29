@@ -16,8 +16,7 @@
 
     const ui = {
       view: "today", // today | reader | topic | library | map | engine
-      previousView: "today",
-      previousScroll: 0,
+      trail: [],
       todayTab: "active", // active | archive
       archiveFilter: "all", // all | read | dismissed
       activeItemId: null,
@@ -152,7 +151,13 @@
       });
     }
 
+    function rememberLocation() {
+      const { view, activeItemId, activeTopicId, spotlightPassageId, returnClaimId } = ui;
+      ui.trail.push({ view, activeItemId, activeTopicId, spotlightPassageId, returnClaimId, scroll: window.scrollY });
+    }
+
     function navigate(dest) {
+      ui.trail.length = 0;
       const changed = ui.view !== dest;
       ui.view = dest;
       ui.capSearchOpen = false;
@@ -186,10 +191,7 @@
     function openItem(id) {
       const it = store.getItem(id);
       if (!it) return;
-      if (ui.view !== "reader") {
-        ui.previousView = ui.view;
-        ui.previousScroll = window.scrollY;
-      }
+      rememberLocation();
       ui.view = "reader";
       ui.activeItemId = id;
       ui.spotlightPassageId = null;
@@ -204,10 +206,7 @@
     }
 
     function openTopic(kpId) {
-      if (ui.view !== "topic") {
-        ui.previousView = ui.view;
-        ui.previousScroll = window.scrollY;
-      }
+      rememberLocation();
       ui.view = "topic";
       ui.activeTopicId = kpId;
       updateHeaderStatus();
@@ -452,7 +451,7 @@
 
       return `
         <div class="r3a-wiki-bar">
-          <button type="button" class="r2-btn ghost sm" data-back>← Back to ${esc(ui.previousView)}</button>
+          <button type="button" class="r2-btn ghost sm" data-back>← Back to ${esc(ui.trail.at(-1)?.view || "today")}</button>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <span class="r2-mono r2-muted">Coverage: <strong style="color:${it.coverage === "full" ? "#34d399" : "var(--r2-gold)"}">${esc(it.coverage)}</strong></span>
             ${it.inToday ? (it.readDone
@@ -841,10 +840,11 @@
       // Reader & Topic
       const back = mainEl.querySelector("[data-back]");
       if (back) back.addEventListener("click", () => {
-        ui.view = ui.previousView || "today";
+        const { scroll, ...location } = ui.trail.pop() || { view: "today", scroll: 0 };
+        Object.assign(ui, location);
         updateHeaderStatus();
         renderMain(true);
-        requestAnimationFrame(() => window.scrollTo({ top: ui.previousScroll || 0, behavior: "instant" }));
+        requestAnimationFrame(() => window.scrollTo({ top: scroll, behavior: "instant" }));
       });
       mainEl.querySelectorAll("[data-open-item],[data-r2-open-item]").forEach((btn) => {
         btn.addEventListener("click", () => openItem(btn.dataset.openItem || btn.dataset.r2OpenItem));
@@ -964,7 +964,15 @@
         if (transitions.length > 0) R3.patchEngineUsageZone(mainEl, store);
         return;
       }
-      // library & map: never rebuild main on background ticks
+      if (!transitions.length) return;
+      if (ui.view === "library") {
+        const counts = store.getCounts();
+        mainEl.querySelector('[data-folder="all:all:working"] .r2-mono').textContent = counts.working;
+        mainEl.querySelector('[data-folder="all:all:needs_fix"] .r2-mono').textContent = counts.needsFix;
+        patchLibResults();
+      } else if (ui.view === "map") {
+        patchMapZone();
+      }
     }
 
     function onKeyDown(e) {
@@ -1002,6 +1010,7 @@
       } else if (kind === "engine" || kind === "reset" || kind === "scale") {
         updateHeaderStatus();
         if (kind === "reset") {
+          ui.trail.length = 0;
           ui.view = "today";
           ui.todayTab = "active";
           ui.libPage = 1;
