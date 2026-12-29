@@ -3,10 +3,14 @@
   "use strict";
 
   const ROUNDS = {
+    R3: [
+      { key: "R3-A", short: "A", name: "Wiki Prism", tagline: "Round 3 · Mark Read & Archive + zero-glitch ticks + full Needs Fix recovery + 2-button Capture/Advanced + upgraded Map" },
+      { key: "R3-B", short: "B", name: "Clean Desk", tagline: "Round 3 · Minimalist slate + 1-col Wikipedia Reader + Mark Read & Archive + zero-glitch ticks + upgraded Map" },
+    ],
     R2: [
-      { key: "R2-A", short: "A", name: "Wiki Prism", tagline: "C's simplicity + 3-col Wikipedia Reader + Folder-Tree Library (1,000 items) + full Engine" },
-      { key: "R2-B", short: "B", name: "Clean Desk", tagline: "B's precision + zero sidebar + 1-col Wikipedia Reader w/ inline quotes + Cluster Library" },
-      { key: "R2-C", short: "C", name: "Atlas Wiki", tagline: "Warm editorial Wikipedia + Related rail + 3-mode Explorer (Shelves / Table / Map)" },
+      { key: "R2-A", short: "A", name: "Wiki Prism", tagline: "Round 2 · C's simplicity + 3-col Wikipedia Reader + Folder-Tree Library (1,000 items) + full Engine" },
+      { key: "R2-B", short: "B", name: "Clean Desk", tagline: "Round 2 · B's precision + zero sidebar + 1-col Wikipedia Reader w/ inline quotes + Cluster Library" },
+      { key: "R2-C", short: "C", name: "Atlas Wiki", tagline: "Round 2 · Warm editorial Wikipedia + Related rail + 3-mode Explorer (Shelves / Table / Map)" },
     ],
     R1: [
       { key: "A", short: "A", name: "Archive", tagline: "Round 1 · Editorial Dark Archive · Serif reader + Evidence Margin" },
@@ -15,7 +19,7 @@
     ],
   };
 
-  const ALL_VARIANTS = [...ROUNDS.R2, ...ROUNDS.R1];
+  const ALL_VARIANTS = [...ROUNDS.R3, ...ROUNDS.R2, ...ROUNDS.R1];
   const appEl = document.getElementById("app");
   const switcherEl = document.getElementById("proto-switcher");
 
@@ -26,13 +30,15 @@
   let guideEl = null;
 
   function roundForVariant(key) {
-    return key && key.startsWith("R2-") ? "R2" : "R1";
+    if (key && key.startsWith("R3-")) return "R3";
+    if (key && key.startsWith("R2-")) return "R2";
+    return "R1";
   }
 
   function getVariantFromUrl() {
     const params = new URLSearchParams(window.location.search);
-    const raw = (params.get("variant") || "R2-A").toUpperCase();
-    return ALL_VARIANTS.some((x) => x.key === raw) ? raw : "R2-A";
+    const raw = (params.get("variant") || "R3-A").toUpperCase();
+    return ALL_VARIANTS.some((x) => x.key === raw) ? raw : "R3-A";
   }
 
   function setVariantInUrl(key) {
@@ -62,7 +68,22 @@
       document.body.appendChild(el);
     }
     el.className = `proto-toast is-${toast.tone || "default"}`;
-    el.textContent = toast.message;
+    el.innerHTML = "";
+    const msg = document.createElement("span");
+    msg.className = "proto-toast-msg";
+    msg.textContent = toast.message;
+    el.appendChild(msg);
+    if (toast.action && typeof toast.action.onClick === "function") {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "proto-toast-btn";
+      btn.textContent = toast.action.label || "Undo";
+      btn.addEventListener("click", () => {
+        toast.action.onClick();
+        renderToast(null);
+      });
+      el.appendChild(btn);
+    }
   }
 
   function renderGuide() {
@@ -77,32 +98,29 @@
       <div class="ps-guide-dialog" role="dialog" aria-modal="true" aria-labelledby="ps-guide-title">
         <div class="ps-guide-head">
           <div>
-            <h2 id="ps-guide-title">Holocron UX/UI Rethink · Round 2 Hybrids (#87)</h2>
-            <p class="ps-guide-sub">Combining C’s simplicity and Knowledge Map with B’s full Engine usability, plus Wikipedia-style reading and a 1,000-item scalable Library.</p>
+            <h2 id="ps-guide-title">Holocron UX/UI Rethink · Round 3 Polish (#87)</h2>
+            <p class="ps-guide-sub">Refining Wiki Prism (R3-A) and Clean Desk (R3-B) with Mark Read + Archive, glitch-free live updates, complete Needs Fix recovery, natural 2-button Capture / Advanced bar, and an upgraded Knowledge Map.</p>
           </div>
           <button type="button" class="ps-guide-close" data-guide-close>Close (Esc)</button>
         </div>
-        <div class="ps-guide-grid">
+        <div class="ps-guide-grid" style="grid-template-columns:repeat(2,1fr)">
           <div class="ps-guide-col">
-            <h3>R2-A · Wiki Prism</h3>
-            <p>No sidebar. Classic 3-column Wikipedia Reader (TOC · 70ch doc with [1] jumps &amp; ↩ return · Infobox), Domain→Topic Folder Tree Library, Map, and full Engine.</p>
+            <h3>R3-A · Wiki Prism (Recommended)</h3>
+            <p>No sidebar. 3-column Wikipedia Reader (sticky TOC · 70ch doc w/ [1] jumps &amp; ↩ Return · Infobox with live sliders), Domain→Topic Folder Tree Library (1,000 items), full Needs Fix recovery, upgraded Map, and full Engine.</p>
           </div>
           <div class="ps-guide-col">
-            <h3>R2-B · Clean Desk</h3>
-            <p>Crisp B slate with zero sidebar. Single-column Wikipedia Reader with sticky section bar and inline expandable [1] quote callouts, plus Cluster Ribbon / Group-By Library.</p>
-          </div>
-          <div class="ps-guide-col">
-            <h3>R2-C · Atlas Wiki</h3>
-            <p>Warm editorial Wikipedia titles + clean sans body. 2-column Reader with Related Sources rail, and a unified 3-mode Explorer (Topic Shelves / Table / Map).</p>
+            <h3>R3-B · Clean Desk (Minimalist)</h3>
+            <p>Crisp slate with zero sidebar. Single-column Wikipedia Reader with sticky section bar &amp; inline [1] quote callouts, Cluster Ribbon + Group-By Library with List | Map switch, and J/K/Enter Today triage.</p>
           </div>
         </div>
         <ol class="ps-guide-list">
-          <li><strong>Test Wikipedia reading:</strong> Open <em>Test-Time Compute Scaling</em> in R2-A, R2-B, and R2-C. Notice calm full-page flow and click <code>[3]</code> or <code>[6]</code> citations to inspect exact passages with zero sliding panels.</li>
-          <li><strong>Test 1,000-item scale:</strong> Open <strong>Library / Explorer</strong> and click <strong>Preview 1,000-item scale</strong>. Compare Folder Tree (R2-A), Cluster Ribbon + Group-By (R2-B), and Topic Shelves / Table / Map (R2-C).</li>
-          <li><strong>Open full Engine settings:</strong> Check ChatGPT vs. Antigravity CLI, refresh models, adjust schedule hours, workload cap, personal capture policy, and honest usage ledger.</li>
-          <li><strong>Compare with Round 1:</strong> Toggle <strong>R1</strong> in the bottom bar anytime to revisit Archive, Instrument, and Prism.</li>
+          <li><strong>Mark Read &amp; Archive:</strong> On Today, click <strong>✓ Mark read</strong> or <strong>Dismiss</strong>. Either triggers an <strong>Undo</strong> toast and moves the item into the <strong>Archive</strong> tab where you can filter and restore anytime.</li>
+          <li><strong>Natural 2-button Capture bar:</strong> Focus the top input — zero popup! Paste a single URL and hit <strong>Capture</strong> (or Enter) to save silently. Type words to search. Click <strong>Advanced</strong> (or paste a batch / LinkedIn post) for full options.</li>
+          <li><strong>Complete Needs Fix recovery:</strong> Check <em>Needs Fix</em> on Today or click either blocked item to see the original external link (<code>Open original ↗</code> / <code>Open LinkedIn post ↗</code>), 4 MB one-time override, manual text paste, and social unblock helper.</li>
+          <li><strong>Zero-glitch live updates:</strong> Watch the background queue item advance in real time — progress bars animate smoothly in place with zero full-page flicker.</li>
+          <li><strong>Upgraded Knowledge Map:</strong> Explore 4 domain quadrants, curved Bezier edges, active-node focus dimming, pill-backed labels, and a structured Inspector with clickable neighbors.</li>
         </ol>
-        <p class="ps-guide-note">All data is synthetic and in-memory only. Zero live inference calls or production changes.</p>
+        <p class="ps-guide-note">Toggle <strong>R2</strong> or <strong>R1</strong> in the bottom bar anytime to compare earlier rounds. All data is synthetic and in-memory only.</p>
       </div>
     `;
     guideEl.addEventListener("click", (e) => {
@@ -127,6 +145,7 @@
 
     switcherEl.innerHTML = `
       <div class="ps-round-toggle" role="group" aria-label="Prototype round">
+        <button type="button" class="ps-round-btn ${r === "R3" ? "is-active" : ""}" data-ps-round="R3">R3</button>
         <button type="button" class="ps-round-btn ${r === "R2" ? "is-active" : ""}" data-ps-round="R2">R2</button>
         <button type="button" class="ps-round-btn ${r === "R1" ? "is-active" : ""}" data-ps-round="R1">R1</button>
       </div>
@@ -142,7 +161,7 @@
     switcherEl.querySelectorAll("[data-ps-round]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const target = btn.dataset.psRound;
-        mountVariant(target === "R2" ? "R2-A" : "A");
+        mountVariant(target === "R3" ? "R3-A" : target === "R2" ? "R2-A" : "A");
       });
     });
     switcherEl.querySelectorAll("[data-ps-variant]").forEach((btn) => {
@@ -168,7 +187,7 @@
   let toastUnsub = null;
 
   function mountVariant(key) {
-    if (!ALL_VARIANTS.some((v) => v.key === key)) key = "R2-A";
+    if (!ALL_VARIANTS.some((v) => v.key === key)) key = "R3-A";
     if (activeController && activeController.destroy) {
       activeController.destroy();
       activeController = null;

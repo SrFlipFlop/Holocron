@@ -232,14 +232,14 @@
       }
     }
 
-    function notify(message, tone) {
-      lastToast = { message, tone: tone || "default", at: Date.now() };
+    function notify(message, tone, action) {
+      lastToast = { message, tone: tone || "default", action: action || null, at: Date.now() };
       emit("toast", lastToast);
       if (toastTimer) clearTimeout(toastTimer);
       toastTimer = setTimeout(() => {
         lastToast = null;
         emit("toast", null);
-      }, 4200);
+      }, action ? 6200 : 4200);
     }
 
     function counts() {
@@ -253,7 +253,10 @@
         analyzing: core.filter((i) => ["queued", "acquiring", "analyzing"].includes(i.status)).length,
         waiting: core.filter((i) => i.status === "waiting_for_inference").length,
         needsFix: core.filter((i) => i.status === "needs_fix").length,
-        today: core.filter((i) => i.inToday && !i.dismissed && i.status === "ready").length,
+        today: core.filter((i) => i.inToday && !i.dismissed && !i.readDone && i.status === "ready").length,
+        archivedToday: core.filter((i) => i.inToday && (i.dismissed || i.readDone) && i.status === "ready").length,
+        readToday: core.filter((i) => i.inToday && i.readDone && i.status === "ready").length,
+        dismissedToday: core.filter((i) => i.inToday && i.dismissed && i.status === "ready").length,
       };
     }
 
@@ -324,7 +327,10 @@
         provenance: fields.provenance || "pending",
         depth: state.engine.depth,
         opened: false,
+        readDone: false,
         dismissed: false,
+        archivedReason: null,
+        archivedAt: null,
         feedback: null,
         rating: null,
         discoveryContext: fields.discoveryContext || null,
@@ -667,9 +673,11 @@
 
     function tick() {
       let changed = false;
+      const transitions = [];
       const pInfo = activeProviderInfo();
 
       for (const item of state.items) {
+        const prevStatus = item.status;
         if (item.status === "queued") {
           item.status = "acquiring";
           item.progress = 26;
@@ -717,20 +725,23 @@
             item.status = "waiting_for_inference";
             item.stageLabel = "Waiting — analysis paused";
             changed = true;
-            continue;
-          }
-          item.progress = (item.progress || 40) + 18;
-          if (item.progress >= 100) {
-            completeAnalysis(item);
           } else {
-            item.stageLabel = `Analyzing via ${pInfo.shortLabel} · ${pInfo.activeModel}`;
+            item.progress = (item.progress || 40) + 18;
+            if (item.progress >= 100) {
+              completeAnalysis(item);
+            } else {
+              item.stageLabel = `Analyzing via ${pInfo.shortLabel} · ${pInfo.activeModel}`;
+            }
+            changed = true;
           }
-          changed = true;
+        }
+        if (item.status !== prevStatus) {
+          transitions.push({ id: item.id, from: prevStatus, to: item.status });
         }
       }
 
       if (changed) {
-        emit("tick", { counts: counts() });
+        emit("tick", { counts: counts(), transitions });
       }
     }
 
@@ -836,11 +847,32 @@
       emit("state", { reason: "mark_read", itemId });
     }
 
+    function markTodayRead(itemId) {
+      const item = state.items.find((i) => i.id === itemId);
+      if (!item) return;
+      item.readDone = true;
+      item.opened = true;
+      item.dismissed = false;
+      item.archivedReason = "read";
+      item.archivedAt = formatTimeNow().slice(0, 5);
+      notify(`Marked "${item.title}" as read · Saved in Archive`, "ok", {
+        label: "Undo",
+        onClick: () => restoreToToday(item.id),
+      });
+      emit("state", { reason: "mark_today_read", itemId });
+    }
+
     function dismissFromToday(itemId) {
       const item = state.items.find((i) => i.id === itemId);
       if (!item) return;
       item.dismissed = true;
-      notify(`Removed "${item.title}" from today's selection. Still saved in Library.`, "default");
+      item.readDone = false;
+      item.archivedReason = "dismissed";
+      item.archivedAt = formatTimeNow().slice(0, 5);
+      notify(`Dismissed "${item.title}" · Recover anytime in Archive`, "default", {
+        label: "Undo",
+        onClick: () => restoreToToday(item.id),
+      });
       emit("state", { reason: "dismiss", itemId });
     }
 
@@ -848,7 +880,11 @@
       const item = state.items.find((i) => i.id === itemId);
       if (!item) return;
       item.dismissed = false;
+      item.readDone = false;
+      item.archivedReason = null;
+      item.archivedAt = null;
       item.inToday = true;
+      notify(`Restored "${item.title}" to Today`, "kyber");
       emit("state", { reason: "restore", itemId });
     }
 
@@ -975,6 +1011,7 @@
       toggleCapturePolicy,
       revokeHost,
       markRead,
+      markTodayRead,
       dismissFromToday,
       restoreToToday,
       giveFeedback,

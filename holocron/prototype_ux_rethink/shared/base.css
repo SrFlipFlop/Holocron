@@ -368,8 +368,8 @@ a {
   top: 18px;
   right: 18px;
   z-index: 9400;
-  max-width: min(380px, calc(100vw - 32px));
-  padding: 11px 14px;
+  max-width: min(440px, calc(100vw - 32px));
+  padding: 10px 14px;
   border-radius: 10px;
   background: rgba(18, 22, 30, 0.96);
   border: 1px solid rgba(255, 255, 255, 0.16);
@@ -377,7 +377,34 @@ a {
   color: #edf1f7;
   font-size: 12.5px;
   line-height: 1.45;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   animation: proto-fade-in 0.16s ease;
+}
+
+.proto-toast-msg {
+  flex: 1;
+  min-width: 0;
+}
+
+.proto-toast-btn {
+  flex-shrink: 0;
+  border: 1px solid rgba(90, 210, 244, 0.5);
+  background: rgba(90, 210, 244, 0.14);
+  color: #8ee3fb;
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.proto-toast-btn:hover {
+  background: rgba(90, 210, 244, 0.24);
+  color: #fff;
 }
 
 .proto-toast.is-gold {

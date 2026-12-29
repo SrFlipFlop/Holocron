@@ -61,7 +61,7 @@ class PrototypeHandler(BaseHTTPRequestHandler):
         path = parsed.path
 
         if path == "/" or path == "":
-            self._redirect(f"{PREFIX}/?variant=R2-A")
+            self._redirect(f"{PREFIX}/?variant=R3-A")
             return
         if path == PREFIX:
             query = f"?{parsed.query}" if parsed.query else ""
@@ -116,9 +116,9 @@ def main() -> int:
 
     base = f"http://{args.host}:{args.port}{PREFIX}/"
     print(f"Holocron UX Rethink Prototype (#87) running at:")
-    print(f"  Round 2 — R2-A (Wiki Prism): {base}?variant=R2-A")
-    print(f"  Round 2 — R2-B (Clean Desk): {base}?variant=R2-B")
-    print(f"  Round 2 — R2-C (Atlas Wiki): {base}?variant=R2-C")
+    print(f"  Round 3 — R3-A (Wiki Prism): {base}?variant=R3-A")
+    print(f"  Round 3 — R3-B (Clean Desk): {base}?variant=R3-B")
+    print(f"  Round 2 preserved at ?variant=R2-A, ?variant=R2-B, ?variant=R2-C")
     print(f"  Round 1 preserved at ?variant=A, ?variant=B, ?variant=C")
     sys.stdout.flush()
 
