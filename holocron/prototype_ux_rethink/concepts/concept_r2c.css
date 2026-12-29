@@ -1,0 +1,250 @@
+/* R2-C · ATLAS WIKI — Warm-slate Wikipedia-meets-Notion editorial clarity
+ * Zero sidebar + serif titles / clean sans body + 2-column Wikipedia Reader
+ * (Document + Context/Related column) + unified 3-mode Explorer (Shelves | Table | Map).
+ */
+
+.r2c-shell {
+  --r2-bg: #0b0d12;
+  --r2-surface: #131620;
+  --r2-surface-2: #1a1f2d;
+  --r2-line: rgba(235, 230, 220, 0.1);
+  --r2-line-strong: rgba(235, 230, 220, 0.17);
+  --r2-ink: #f1eee8;
+  --r2-ink-2: #b4afa7;
+  --r2-ink-3: #7f7b74;
+  --r2-accent: #52c7eb;
+  --r2-gold: #e6b84c;
+  --r2c-serif: "Newsreader", Georgia, serif;
+
+  min-height: 100vh;
+  background: var(--r2-bg);
+  color: var(--r2-ink);
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  padding-bottom: 84px;
+}
+
+.r2c-top {
+  position: sticky;
+  top: 0;
+  z-index: 45;
+  background: rgba(11, 13, 18, 0.92);
+  backdrop-filter: blur(14px);
+  border-bottom: 1px solid var(--r2-line);
+  padding: 9px 22px;
+}
+.r2c-top-row {
+  max-width: 1320px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: auto minmax(0, 480px) auto;
+  align-items: center;
+  gap: 16px;
+}
+.r2c-brand-group { display: flex; align-items: center; gap: 18px; }
+.r2c-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-family: var(--r2c-serif);
+  font-size: 20px;
+  font-weight: 500;
+  color: var(--r2-ink);
+}
+.r2c-nav { display: inline-flex; gap: 16px; }
+.r2c-nav button {
+  border: 0;
+  background: transparent;
+  color: var(--r2-ink-2);
+  padding: 8px 0;
+  font-size: 13px;
+  position: relative;
+  white-space: nowrap;
+}
+.r2c-nav button:hover { color: var(--r2-ink); }
+.r2c-nav button.is-active { color: var(--r2-ink); font-weight: 550; }
+.r2c-nav button.is-active::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  background: var(--r2-gold);
+}
+.r2c-chip-eng {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--r2-line);
+  background: var(--r2-surface);
+  color: var(--r2-ink-2);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.r2c-chip-eng:hover { border-color: var(--r2-gold); color: var(--r2-ink); }
+
+.r2c-main {
+  max-width: 1320px;
+  margin: 0 auto;
+  padding: 28px 22px 24px;
+  animation: proto-fade-in 0.16s ease;
+}
+
+.r2c-serif-h {
+  font-family: var(--r2c-serif);
+  font-weight: 500;
+  letter-spacing: -0.02em;
+}
+
+/* Home */
+.r2c-today-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  margin: 18px 0 28px;
+}
+.r2c-pick-card {
+  background: var(--r2-surface);
+  border: 1px solid var(--r2-line);
+  border-radius: 10px;
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.r2c-pick-card h3 {
+  font-family: var(--r2c-serif);
+  font-size: 20px;
+  font-weight: 500;
+  margin: 0;
+  line-height: 1.25;
+}
+.r2c-pick-card p { font-size: 13px; color: var(--r2-ink-2); margin: 0; line-height: 1.52; flex: 1; }
+
+.r2c-lower-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(300px, 0.9fr);
+  gap: 20px;
+}
+.r2c-panel {
+  background: var(--r2-surface);
+  border: 1px solid var(--r2-line);
+  border-radius: 10px;
+  padding: 18px;
+}
+.r2c-topic-tile {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: var(--r2-bg);
+  border: 1px solid var(--r2-line);
+  border-radius: 8px;
+  padding: 12px 14px;
+  margin-bottom: 8px;
+  color: var(--r2-ink);
+}
+.r2c-topic-tile:hover { border-color: var(--r2-gold); }
+
+/* 2-Column Wikipedia Reader + Related Rabbit-Hole Column */
+.r2c-wiki-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 290px;
+  gap: 38px;
+  align-items: start;
+}
+.r2c-related-rail {
+  position: sticky;
+  top: 76px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.r2c-rel-link {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: var(--r2-bg);
+  border: 1px solid var(--r2-line);
+  border-radius: 7px;
+  padding: 9px 11px;
+  font-size: 12.5px;
+  color: var(--r2-ink);
+  margin-bottom: 6px;
+}
+.r2c-rel-link:hover { border-color: var(--r2-accent); }
+
+/* Unified 3-Mode Explorer: Topic Shelves */
+.r2c-shelves {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.r2c-shelf {
+  background: var(--r2-surface);
+  border: 1px solid var(--r2-line);
+  border-radius: 10px;
+  padding: 16px;
+}
+.r2c-shelf-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--r2-line);
+}
+.r2c-shelf-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--r2-line);
+  padding: 7px 0;
+  color: var(--r2-ink);
+  font-size: 13px;
+}
+.r2c-shelf-item:hover { color: var(--r2-gold); }
+
+.r2c-mob-nav { display: none; }
+
+@media (max-width: 1020px) {
+  .r2c-top-row { grid-template-columns: 1fr auto; }
+  .r2c-top-row .r2-omni-wrap { grid-column: 1 / -1; order: 3; }
+  .r2c-today-grid { grid-template-columns: 1fr; }
+  .r2c-lower-grid, .r2c-wiki-grid, .r2c-shelves { grid-template-columns: 1fr; }
+  .r2c-related-rail { position: static; }
+}
+
+@media (max-width: 820px) {
+  .r2c-shell { padding-bottom: 122px; }
+  .r2c-top { padding: 8px 12px; }
+  .r2c-nav { display: none; }
+  .r2c-main { padding: 16px 12px; }
+  .r2c-mob-nav {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 60;
+    height: 58px;
+    background: rgba(11, 13, 18, 0.96);
+    backdrop-filter: blur(14px);
+    border-top: 1px solid var(--r2-line-strong);
+  }
+  .r2c-mob-nav button {
+    border: 0;
+    background: transparent;
+    color: var(--r2-ink-3);
+    font-size: 11px;
+  }
+  .r2c-mob-nav button.is-active { color: var(--r2-gold); }
+}
