@@ -1,8 +1,8 @@
 # Holocron UX/UI Rethink Prototypes (Issue #87)
 
-Three radically different, interactive browser concepts built in an isolated branch (`prototype/87-ux-rethink`) to rethink Holocron before making production changes.
+Interactive multi-round browser prototypes built in an isolated branch (`prototype/87-ux-rethink`) to discover the best UX/UI for Holocron before making production changes.
 
-All content, timing, provider calls, and usage counts are **synthetic and in-memory only**. No live inference calls, private captures, or database writes occur.
+All content, timing, provider calls, and usage counts are **synthetic and in-memory only**.
 
 ## Run
 
@@ -10,27 +10,26 @@ All content, timing, provider calls, and usage counts are **synthetic and in-mem
 python3 holocron/prototype_ux_rethink/serve.py --port 48787
 ```
 
-- **Concept A — Archive:** `http://127.0.0.1:48787/prototype/ux-rethink/?variant=A`
-- **Concept B — Instrument:** `http://127.0.0.1:48787/prototype/ux-rethink/?variant=B`
-- **Concept C — Prism:** `http://127.0.0.1:48787/prototype/ux-rethink/?variant=C`
+### Round 2 — Hybrids (combining C's simplicity + B's usability + Wikipedia reading)
+- **R2-A · Wiki Prism:** `http://127.0.0.1:48787/prototype/ux-rethink/?variant=R2-A`
+- **R2-B · Clean Desk:** `http://127.0.0.1:48787/prototype/ux-rethink/?variant=R2-B`
+- **R2-C · Atlas Wiki:** `http://127.0.0.1:48787/prototype/ux-rethink/?variant=R2-C`
 
-Use the floating bottom bar or `←` / `→` arrow keys (when not typing) to switch concepts. Each concept keeps its own independent in-memory dataset; click **Reset** to restore the initial state.
+### Round 1 — Preserved for Comparison
+Toggle **`R1`** in the bottom switcher pill, or visit `?variant=A` (Archive), `?variant=B` (Instrument), or `?variant=C` (Prism).
 
-## Design Hypotheses
+## Round 1 Owner Feedback Summary
 
-| Concept | Center of Gravity | Reader Architecture | Visual Identity | Best For | Key Trade-off |
-| --- | --- | --- | --- | --- | --- |
-| **A · Archive** | Curated ~15-minute Daily Edition | Full-page editorial document (`68ch` serif) + quiet right-hand **Evidence Margin** | Warm obsidian (`#0D0C0B`), alabaster ink, `Newsreader` serif, burnished gold & glacier blue | Deep, calm reading and careful citation checking | Queue disappears while reading; more trips back for batch triage |
-| **B · Instrument** | Unified Today & Live Queue | Persistent index pane + **full-height native reader / recovery canvas** (`Focus` toggle) | Crisp slate (`#090B10`), hairline dividers, `Inter` + `JetBrains Mono`, Kyber & amber | Fast triage, watching batches, keyboard (`J`/`K`) navigation, dense Engine console | Higher chrome density on smaller laptops |
-| **C · Prism** | Asymmetric Daily Prism + Live Pulse | **Horizontally stacked spatial panes** (Synthesis → Original → Topic) + zero sidebar | Nocturnal void (`#070911`), faceted translucent panels, morphing **Omni-Lens**, interactive SVG Constellation | Continuous non-linear exploration across sources and topics | Stacked horizontal panes require deliberate scrolling/trail awareness |
+- Best directions: **B (Instrument)** and **C (Prism)**.
+- Loved from **C**: Simplicity, clean header, metadata presentation, and the Constellation / Knowledge Map for connecting related knowledge.
+- Loved from **B**: Usability, rich Engine settings, telemetry, and folder-like Library feel.
+- Fixed from **C**: Replaced cramped stacked reading panes with calm **Wikipedia-style full-page reading**, and upgraded **Engine settings** to full B-grade capability.
+- Fixed from **B**: Removed the sparse 4-button left sidebar, and redesigned **Library** to scale cleanly to **1,000+ items** (with a working **"Preview 1,000-item scale"** toggle and direct bridge to the Knowledge Map).
 
-None of the three concepts use a right-hand slide-over drawer.
+## Round 2 Comparison
 
-## What to Try
-
-1. **Live background updates (#84):** Wait ~6 seconds after opening — *Memory-Safe Parsers* advances from `46% analyzing` to `Ready` automatically without reloading or stealing focus.
-2. **Oversized article recovery (#85):** Find *Incremental Static Analysis* (hit the 512 KB HTML limit) and approve the **one-time 4 MB download**. Global defaults stay 512 KB; extraction caps separately at 40,000 chars (`truncated`).
-3. **Universal & social capture (#83, #88, #89):** Click the sample presets (*Single URL*, *Mixed batch*, *LinkedIn post w/ links*, *Oversized HTML URL*, *Plain excerpt*). Verify invalid lines stay editable after submitting a mixed batch and that social posts require choosing *Article only / Post only / Both*.
-4. **Citations & Original Text (#87):** Open *Test-Time Compute Scaling*, compare Brief / Detailed / Takeaways / Original, and click any citation to inspect its exact retained passage.
-5. **Unresolved disagreement:** Inspect *AI Economics & Capex* in Atlas / Knowledge / Constellation to compare Brookings (full text) vs. NBER (abstract-only).
-6. **Engine & Antigravity CLI (#86, #90):** Open Engine, switch between **ChatGPT** (provider-reported tokens) and **Antigravity CLI** (isolated mode, local estimate), refresh models, and pause/resume background analysis.
+| Concept | Visual Feel | Wikipedia Reader Layout | 1,000-Item Library Strategy |
+| --- | --- | --- | --- |
+| **R2-A · Wiki Prism** | C's nocturnal dark (`#070911`), Kyber + gold | Classic **3-column Wikipedia** (TOC · `70ch` doc w/ `[1]` jumps & `↩ return` · Infobox) | **Domain → Topic Folder Tree** + paginated sortable table + Map bridge |
+| **R2-B · Clean Desk** | B's crisp slate (`#0A0C10`), 1px hairlines | **Single-column Wikipedia** + sticky jump bar + inline expandable `[1]` quote callouts | **Topic Cluster Ribbon** + `Group By` (`Topic`/`Domain`/`Status`/`Flat`) + `List | Map` toggle |
+| **R2-C · Atlas Wiki** | Warm slate (`#0B0D12`), serif titles + sans body | **2-column Wikipedia** (doc + Related & Rabbit-Hole rail) | **Unified 3-Mode Explorer** (`Topic Shelves` | `Compact Table` | `Knowledge Map`) |

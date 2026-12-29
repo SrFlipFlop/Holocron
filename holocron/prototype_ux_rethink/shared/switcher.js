@@ -1,13 +1,21 @@
-/* Variant router, floating bottom switcher, live worker clock, and Study Guide overlay. */
+/* Variant router, floating bottom switcher (R2 / R1), live worker clock, and Study Guide overlay. */
 (function () {
   "use strict";
 
-  const VARIANTS = [
-    { key: "A", name: "Archive", tagline: "Editorial Dark Archive · Full-page serif reader + evidence margin" },
-    { key: "B", name: "Instrument", tagline: "Precision Split Desk · Persistent list + native full-height canvas" },
-    { key: "C", name: "Prism", tagline: "Spatial Faceted Holocron · Omni-Lens + horizontally stacked panes" },
-  ];
+  const ROUNDS = {
+    R2: [
+      { key: "R2-A", short: "A", name: "Wiki Prism", tagline: "C's simplicity + 3-col Wikipedia Reader + Folder-Tree Library (1,000 items) + full Engine" },
+      { key: "R2-B", short: "B", name: "Clean Desk", tagline: "B's precision + zero sidebar + 1-col Wikipedia Reader w/ inline quotes + Cluster Library" },
+      { key: "R2-C", short: "C", name: "Atlas Wiki", tagline: "Warm editorial Wikipedia + Related rail + 3-mode Explorer (Shelves / Table / Map)" },
+    ],
+    R1: [
+      { key: "A", short: "A", name: "Archive", tagline: "Round 1 · Editorial Dark Archive · Serif reader + Evidence Margin" },
+      { key: "B", short: "B", name: "Instrument", tagline: "Round 1 · Precision Split Desk · Collapsible rail + persistent list" },
+      { key: "C", short: "C", name: "Prism", tagline: "Round 1 · Spatial Faceted Holocron · Stacked horizontal panes" },
+    ],
+  };
 
+  const ALL_VARIANTS = [...ROUNDS.R2, ...ROUNDS.R1];
   const appEl = document.getElementById("app");
   const switcherEl = document.getElementById("proto-switcher");
 
@@ -17,10 +25,14 @@
   let guideOpen = false;
   let guideEl = null;
 
+  function roundForVariant(key) {
+    return key && key.startsWith("R2-") ? "R2" : "R1";
+  }
+
   function getVariantFromUrl() {
     const params = new URLSearchParams(window.location.search);
-    const v = (params.get("variant") || "A").toUpperCase();
-    return VARIANTS.some((x) => x.key === v) ? v : "A";
+    const raw = (params.get("variant") || "R2-A").toUpperCase();
+    return ALL_VARIANTS.some((x) => x.key === raw) ? raw : "R2-A";
   }
 
   function setVariantInUrl(key) {
@@ -55,10 +67,7 @@
 
   function renderGuide() {
     if (!guideOpen) {
-      if (guideEl) {
-        guideEl.remove();
-        guideEl = null;
-      }
+      if (guideEl) { guideEl.remove(); guideEl = null; }
       return;
     }
     if (guideEl) return;
@@ -68,34 +77,32 @@
       <div class="ps-guide-dialog" role="dialog" aria-modal="true" aria-labelledby="ps-guide-title">
         <div class="ps-guide-head">
           <div>
-            <h2 id="ps-guide-title">Holocron UX/UI Rethink · Issue #87</h2>
-            <p class="ps-guide-sub">Three independent, synthetic prototypes — zero live inference, zero production edits.</p>
+            <h2 id="ps-guide-title">Holocron UX/UI Rethink · Round 2 Hybrids (#87)</h2>
+            <p class="ps-guide-sub">Combining C’s simplicity and Knowledge Map with B’s full Engine usability, plus Wikipedia-style reading and a 1,000-item scalable Library.</p>
           </div>
           <button type="button" class="ps-guide-close" data-guide-close>Close (Esc)</button>
         </div>
         <div class="ps-guide-grid">
           <div class="ps-guide-col">
-            <h3>A · Archive</h3>
-            <p>Editorial calm for deliberate reading. Top masthead, serif full-page reader, quiet right-hand Evidence Margin that illuminates citations in place without any overlay drawer.</p>
+            <h3>R2-A · Wiki Prism</h3>
+            <p>No sidebar. Classic 3-column Wikipedia Reader (TOC · 70ch doc with [1] jumps &amp; ↩ return · Infobox), Domain→Topic Folder Tree Library, Map, and full Engine.</p>
           </div>
           <div class="ps-guide-col">
-            <h3>B · Instrument</h3>
-            <p>High-density precision split desk. Slim collapsible rail, persistent index beside a full-height native reader / recovery canvas, J/K triage, Focus toggle, and structured Engine console.</p>
+            <h3>R2-B · Clean Desk</h3>
+            <p>Crisp B slate with zero sidebar. Single-column Wikipedia Reader with sticky section bar and inline expandable [1] quote callouts, plus Cluster Ribbon / Group-By Library.</p>
           </div>
           <div class="ps-guide-col">
-            <h3>C · Prism</h3>
-            <p>Spatial faceted departure. No sidebar — centered Omni-Lens morphs between search &amp; universal capture, and reading unfolds as horizontally stacked panes (Source → Original → Topic).</p>
+            <h3>R2-C · Atlas Wiki</h3>
+            <p>Warm editorial Wikipedia titles + clean sans body. 2-column Reader with Related Sources rail, and a unified 3-mode Explorer (Topic Shelves / Table / Map).</p>
           </div>
         </div>
         <ol class="ps-guide-list">
-          <li><strong>Watch live updates (#84):</strong> Source item <em>Memory-Safe Parsers</em> starts at 46% analyzing and completes automatically within ~6 seconds.</li>
-          <li><strong>Recover an oversized article (#85):</strong> Open <em>Incremental Static Analysis</em> (hit 512 KB limit) and approve the <strong>one-time 4 MB download</strong> — notice global defaults stay 512 KB and extraction caps separately at 40k chars.</li>
-          <li><strong>Universal &amp; social capture (#83, #88, #89):</strong> Use the 1-click presets (<em>Mixed batch</em>, <em>LinkedIn post w/ links</em>, <em>Plain excerpt</em>) to verify per-line triage and explicit <em>Article / Post / Both</em> scope.</li>
-          <li><strong>Read &amp; verify citations (#87):</strong> Open <em>Test-Time Compute Scaling</em>, switch Brief / Detailed / Takeaways / Original, and click any citation to jump straight to its passage.</li>
-          <li><strong>Explore disagreement:</strong> Open <em>AI Economics &amp; Capex</em> in Atlas / Knowledge / Constellation to inspect the Brookings (full) vs. NBER (abstract-only) disagreement.</li>
-          <li><strong>Switch Engine providers (#86, #90):</strong> Visit Engine, toggle between <strong>ChatGPT</strong> (measured tokens) and <strong>Antigravity CLI</strong> (isolated, local estimate), refresh models, and pause/resume.</li>
+          <li><strong>Test Wikipedia reading:</strong> Open <em>Test-Time Compute Scaling</em> in R2-A, R2-B, and R2-C. Notice calm full-page flow and click <code>[3]</code> or <code>[6]</code> citations to inspect exact passages with zero sliding panels.</li>
+          <li><strong>Test 1,000-item scale:</strong> Open <strong>Library / Explorer</strong> and click <strong>Preview 1,000-item scale</strong>. Compare Folder Tree (R2-A), Cluster Ribbon + Group-By (R2-B), and Topic Shelves / Table / Map (R2-C).</li>
+          <li><strong>Open full Engine settings:</strong> Check ChatGPT vs. Antigravity CLI, refresh models, adjust schedule hours, workload cap, personal capture policy, and honest usage ledger.</li>
+          <li><strong>Compare with Round 1:</strong> Toggle <strong>R1</strong> in the bottom bar anytime to revisit Archive, Instrument, and Prism.</li>
         </ol>
-        <p class="ps-guide-note">Tip: Use <strong>←</strong> / <strong>→</strong> arrow keys (when not typing) to cycle concepts. Each variant keeps its own in-memory state; click <strong>Reset</strong> to restore the starting dataset.</p>
+        <p class="ps-guide-note">All data is synthetic and in-memory only. Zero live inference calls or production changes.</p>
       </div>
     `;
     guideEl.addEventListener("click", (e) => {
@@ -108,30 +115,43 @@
   }
 
   function renderSwitcher() {
-    const idx = VARIANTS.findIndex((v) => v.key === activeVariant);
-    const pills = VARIANTS.map((v) => `
+    const r = roundForVariant(activeVariant);
+    const list = ROUNDS[r];
+    const idx = list.findIndex((v) => v.key === activeVariant);
+
+    const pills = list.map((v) => `
       <button type="button" class="ps-pill ${v.key === activeVariant ? "is-active" : ""}" data-ps-variant="${v.key}" title="${v.tagline}">
-        <span class="ps-key">${v.key}</span><span class="ps-name">${v.name}</span>
+        <span class="ps-key">${v.short}</span><span class="ps-name">${v.name}</span>
       </button>
     `).join("");
 
     switcherEl.innerHTML = `
-      <span class="ps-badge">Proto</span>
+      <div class="ps-round-toggle" role="group" aria-label="Prototype round">
+        <button type="button" class="ps-round-btn ${r === "R2" ? "is-active" : ""}" data-ps-round="R2">R2</button>
+        <button type="button" class="ps-round-btn ${r === "R1" ? "is-active" : ""}" data-ps-round="R1">R1</button>
+      </div>
+      <span class="ps-divider" aria-hidden="true"></span>
       <button type="button" class="ps-arrow" data-ps-step="-1" aria-label="Previous concept" title="Previous (←)">←</button>
       <div class="ps-variants">${pills}</div>
       <button type="button" class="ps-arrow" data-ps-step="1" aria-label="Next concept" title="Next (→)">→</button>
       <span class="ps-divider" aria-hidden="true"></span>
-      <button type="button" class="ps-action" data-ps-reset title="Reset this concept's synthetic dataset">↺ <span class="ps-action-label">Reset</span></button>
-      <button type="button" class="ps-action" data-ps-guide title="Open design hypotheses & try-it checklist">? <span class="ps-action-label">Guide</span></button>
+      <button type="button" class="ps-action" data-ps-reset title="Reset dataset">↺ <span class="ps-action-label">Reset</span></button>
+      <button type="button" class="ps-action" data-ps-guide title="Open guide">? <span class="ps-action-label">Guide</span></button>
     `;
 
+    switcherEl.querySelectorAll("[data-ps-round]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const target = btn.dataset.psRound;
+        mountVariant(target === "R2" ? "R2-A" : "A");
+      });
+    });
     switcherEl.querySelectorAll("[data-ps-variant]").forEach((btn) => {
       btn.addEventListener("click", () => mountVariant(btn.dataset.psVariant));
     });
     switcherEl.querySelectorAll("[data-ps-step]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const delta = Number(btn.dataset.psStep);
-        const next = VARIANTS[(idx + delta + VARIANTS.length) % VARIANTS.length];
+        const next = list[(idx + delta + list.length) % list.length];
         mountVariant(next.key);
       });
     });
@@ -148,15 +168,12 @@
   let toastUnsub = null;
 
   function mountVariant(key) {
-    if (!VARIANTS.some((v) => v.key === key)) key = "A";
+    if (!ALL_VARIANTS.some((v) => v.key === key)) key = "R2-A";
     if (activeController && activeController.destroy) {
       activeController.destroy();
       activeController = null;
     }
-    if (toastUnsub) {
-      toastUnsub();
-      toastUnsub = null;
-    }
+    if (toastUnsub) { toastUnsub(); toastUnsub = null; }
 
     activeVariant = key;
     setVariantInUrl(key);
@@ -176,18 +193,14 @@
       appEl.innerHTML = `<div style="padding:40px">Missing concept renderer: ${key}</div>`;
     }
 
-    document.title = `Holocron · ${VARIANTS.find((v) => v.key === key).name} (${key}) — Prototype #87`;
+    const meta = ALL_VARIANTS.find((v) => v.key === key);
+    document.title = `Holocron · ${meta.name} (${meta.key}) — Prototype #87`;
     renderSwitcher();
     window.scrollTo({ top: 0, behavior: "instant" });
   }
 
-  // Global keyboard switching (ignored inside inputs/textareas/selects/contenteditable)
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && guideOpen) {
-      guideOpen = false;
-      renderGuide();
-      return;
-    }
+    if (e.key === "Escape" && guideOpen) { guideOpen = false; renderGuide(); return; }
     const target = e.target;
     const isEditing =
       target &&
@@ -197,20 +210,19 @@
         target.isContentEditable);
     if (isEditing || e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
-      const idx = VARIANTS.findIndex((v) => v.key === activeVariant);
+      const list = ROUNDS[roundForVariant(activeVariant)];
+      const idx = list.findIndex((v) => v.key === activeVariant);
       const delta = e.key === "ArrowRight" ? 1 : -1;
-      const next = VARIANTS[(idx + delta + VARIANTS.length) % VARIANTS.length];
+      const next = list[(idx + delta + list.length) % list.length];
       mountVariant(next.key);
     }
   });
 
-  // Live background worker ticks every 1.6s for the active variant
   setInterval(() => {
     if (activeVariant && !document.hidden) {
       getStore(activeVariant).tick();
     }
   }, 1600);
 
-  // Initial mount
   mountVariant(getVariantFromUrl());
 })();

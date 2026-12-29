@@ -192,6 +192,35 @@
     let nextAttNum = 105;
     let toastTimer = null;
     let lastToast = null;
+    let scaleMode = false;
+    let scaleItemsCache = null;
+
+    function getScaleItems() {
+      if (!scaleMode) return [];
+      if (!scaleItemsCache && window.HolocronData.generateScaleLibraryItems) {
+        scaleItemsCache = window.HolocronData.generateScaleLibraryItems(990);
+      }
+      return scaleItemsCache || [];
+    }
+
+    function getAllItems() {
+      return scaleMode ? state.items.concat(getScaleItems()) : state.items;
+    }
+
+    function findItem(id) {
+      return state.items.find((i) => i.id === id) || (scaleMode ? getScaleItems().find((i) => i.id === id) : null) || null;
+    }
+
+    function setScaleMode(enabled) {
+      scaleMode = Boolean(enabled);
+      notify(
+        scaleMode
+          ? `1,000-item scale preview enabled (${getAllItems().length.toLocaleString()} total sources indexed).`
+          : `Returned to compact synthetic set (${state.items.length} sources).`,
+        "kyber"
+      );
+      emit("scale", { scaleMode, total: getAllItems().length });
+    }
 
     function emit(kind, detail) {
       for (const fn of listeners) {
@@ -214,15 +243,17 @@
     }
 
     function counts() {
-      const items = state.items;
+      const core = state.items;
+      const all = getAllItems();
       return {
-        total: items.length,
-        ready: items.filter((i) => i.status === "ready").length,
-        working: items.filter((i) => ["queued", "acquiring", "analyzing", "waiting_for_inference"].includes(i.status)).length,
-        analyzing: items.filter((i) => ["queued", "acquiring", "analyzing"].includes(i.status)).length,
-        waiting: items.filter((i) => i.status === "waiting_for_inference").length,
-        needsFix: items.filter((i) => i.status === "needs_fix").length,
-        today: items.filter((i) => i.inToday && !i.dismissed && i.status === "ready").length,
+        total: all.length,
+        coreTotal: core.length,
+        ready: all.filter((i) => i.status === "ready").length,
+        working: core.filter((i) => ["queued", "acquiring", "analyzing", "waiting_for_inference"].includes(i.status)).length,
+        analyzing: core.filter((i) => ["queued", "acquiring", "analyzing"].includes(i.status)).length,
+        waiting: core.filter((i) => i.status === "waiting_for_inference").length,
+        needsFix: core.filter((i) => i.status === "needs_fix").length,
+        today: core.filter((i) => i.inToday && !i.dismissed && i.status === "ready").length,
       };
     }
 
@@ -837,7 +868,7 @@
     }
 
     function updateRating(itemId, dim, value) {
-      const item = state.items.find((i) => i.id === itemId);
+      const item = findItem(itemId);
       if (!item || !item.rating) return;
       const v = Math.max(1, Math.min(5, Number(value)));
       item.rating[dim] = Number(v.toFixed(1));
@@ -849,7 +880,7 @@
     }
 
     function savePrivateNote(itemId, note) {
-      const item = state.items.find((i) => i.id === itemId);
+      const item = findItem(itemId);
       if (!item) return;
       item.privateNote = note;
       emit("note", { itemId });
@@ -858,7 +889,8 @@
     function searchLibrary(query, filters) {
       const q = String(query || "").trim().toLowerCase();
       const f = filters || {};
-      return state.items.filter((item) => {
+      const all = getAllItems();
+      const matched = all.filter((item) => {
         if (f.status && f.status !== "all") {
           if (f.status === "working" && !["queued", "acquiring", "analyzing", "waiting_for_inference"].includes(item.status)) return false;
           if (f.status !== "working" && item.status !== f.status) return false;
@@ -867,6 +899,7 @@
         if (f.coverage && f.coverage !== "all" && item.coverage !== f.coverage) return false;
         if (f.domain && f.domain !== "all" && item.domain !== f.domain) return false;
         if (!q) return true;
+        if (item._searchHay) return item._searchHay.includes(q);
         const hay = [
           item.title,
           item.publisher,
@@ -885,12 +918,23 @@
           .toLowerCase();
         return hay.includes(q);
       });
+
+      const sort = f.sort || "recent";
+      if (sort === "rating") {
+        matched.sort((a, b) => ((b.rating && b.rating.overall) || 0) - ((a.rating && a.rating.overall) || 0));
+      } else if (sort === "shortest") {
+        matched.sort((a, b) => (a.readMinutes || 99) - (b.readMinutes || 99));
+      } else if (sort === "title") {
+        matched.sort((a, b) => a.title.localeCompare(b.title));
+      }
+      return matched;
     }
 
     function reset() {
       state = window.HolocronData.createInitialDataset();
       nextItemNum = 11;
       nextAttNum = 105;
+      scaleMode = false;
       notify("Prototype dataset reset to initial synthetic state.", "kyber");
       emit("reset", {});
     }
@@ -898,7 +942,10 @@
     return {
       variantKey,
       getState: () => state,
-      getItem: (id) => state.items.find((i) => i.id === id) || null,
+      getAllItems,
+      getScaleMode: () => scaleMode,
+      setScaleMode,
+      getItem: findItem,
       getKnowledgePage: (id) => state.knowledgePages.find((k) => k.id === id) || null,
       getTopicPage: (topic) => state.knowledgePages.find((k) => k.topic === topic) || null,
       getCounts: counts,

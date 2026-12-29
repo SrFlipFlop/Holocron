@@ -756,10 +756,129 @@
     };
   }
 
+  function generateScaleLibraryItems(count) {
+    const total = typeof count === "number" ? count : 990;
+    const tax = [
+      {
+        domain: "AI Research",
+        topics: ["Inference Scaling & Verification", "Eval Benchmarks", "Formal Verification"],
+        publishers: ["arXiv · cs.LG", "arXiv · cs.CL", "OpenReview", "Distill Notes", "DeepMind Research"],
+        authors: ["A. Nair, L. Gómez", "S. Park, R. Brooks", "M. Haddad, K. Li", "E. Vance, T. Mori", "C. Moreau, J. Silva"],
+        nouns: ["verifier calibration", "test-time search", "abstention gating", "sparse reward critics", "speculative decoding", "eval saturation", "preference drift", "retrieval precision"],
+      },
+      {
+        domain: "Cybersecurity",
+        topics: ["Agent Security Boundaries", "Sandbox Isolation", "Cryptographic Protocols"],
+        publishers: ["USENIX Security", "Trail of Bits", "ACM CCS", "Project Zero Notes", "IEEE S&P"],
+        authors: ["R. Kowalski, D. Park", "L. Fernández, M. Sato", "T. Al-Mansoor", "N. Berg, H. Patel", "K. Novak, S. Osei"],
+        nouns: ["capability manifests", "memory-safe HTML parsing", "indirect prompt injection", "ephemeral sandboxes", "stream byte budgets", "credential isolation", "supply-chain attestation", "confused-deputy limits"],
+      },
+      {
+        domain: "Software Engineering",
+        topics: ["Local-First Architecture", "Distributed Storage", "Compiler Engineering"],
+        publishers: ["Ink & Switch", "ACM Queue", "Systems Journal", "SQLite Field Notes", "LWN Digest"],
+        authors: ["H. Bergmann, D. Osei", "P. Lindberg, E. Cho", "J. Watanabe", "M. Torres, A. Kim", "R. Fischer, L. Chen"],
+        nouns: ["WAL lease queues", "incremental type checking", "single-file snapshots", "signature memoization", "idempotent commits", "query plan stability", "local-first replication", "backpressure bounds"],
+      },
+      {
+        domain: "Economics",
+        topics: ["AI Economics & Capex", "Labor & Productivity", "Hardware & Accelerators"],
+        publishers: ["Brookings Papers", "NBER Working Papers", "IMF Staff Notes", "Fed Finance Series", "MIT Econ Review"],
+        authors: ["A. Varma, K. Okafor", "K. Takahashi", "H. Lind, P. Rossi", "D. Alvarez, M. Grant", "S. Subramanian"],
+        nouns: ["depreciation schedules", "Jevons elasticity", "datacenter capex lag", "firm-level TFP", "accelerator utilization", "workflow integration cost", "token market pricing", "capital replacement cycles"],
+      },
+    ];
+    const verbs = [
+      "Empirical Study of",
+      "Design Patterns for",
+      "Failure Modes in",
+      "Longitudinal Analysis of",
+      "Bounded Trade-offs in",
+      "Field Report on",
+      "Benchmarking",
+      "Revisiting",
+    ];
+    const coverages = ["full", "full", "full", "full", "full", "truncated", "abstract-only"];
+
+    const out = [];
+    for (let i = 0; i < total; i++) {
+      const cat = tax[i % tax.length];
+      const slot = Math.floor(i / tax.length);
+      const topic = cat.topics[slot % cat.topics.length];
+      const pub = cat.publishers[(slot * 3) % cat.publishers.length];
+      const auth = cat.authors[(slot * 7) % cat.authors.length];
+      const noun = cat.nouns[(slot * 5) % cat.nouns.length];
+      const verb = verbs[(slot * 11 + (i % 4)) % verbs.length];
+      const cov = coverages[i % coverages.length];
+      const month = String(((i * 5) % 12) + 1).padStart(2, "0");
+      const day = String(((i * 7) % 28) + 1).padStart(2, "0");
+      const year = i < 420 ? 2026 : i < 760 ? 2025 : 2024;
+      const readMinutes = 3 + ((i * 3) % 9);
+      const q = Number((3.4 + ((i * 13) % 16) * 0.1).toFixed(1));
+      const n = Number((3.2 + ((i * 17) % 17) * 0.1).toFixed(1));
+      const a = Number((3.3 + ((i * 19) % 16) * 0.1).toFixed(1));
+      const u = Number((3.4 + ((i * 23) % 15) * 0.1).toFixed(1));
+      const overall = Number(((q + n + a + u) / 4).toFixed(1));
+      const id = `lib-${String(i + 1).padStart(4, "0")}`;
+      const title = `${verb} ${noun.replace(/\b\w/g, (c) => c.toUpperCase())} (#${i + 1})`;
+      const briefSummary = `Synthetic archive entry examining ${noun} in ${cat.domain.toLowerCase()} contexts (${pub}, ${year}). Focuses on measurable operational constraints, clear provenance, and honest boundary conditions under real workloads.`;
+
+      out.push({
+        id,
+        title,
+        publisher: pub,
+        authors: auth,
+        publishedAt: `${year}-${month}-${day}`,
+        observedAt: `${year}-${month}-${day} 09:00`,
+        url: `https://archive.example/${cat.domain.toLowerCase().replace(/\s+/g, "-")}/${id}`,
+        domain: cat.domain,
+        topics: [topic],
+        status: "ready",
+        inToday: false,
+        readMinutes,
+        coverage: cov,
+        coverageNote: cov === "truncated"
+          ? "Retained text truncated at the 40,000-character extraction limit."
+          : cov === "abstract-only"
+            ? "Abstract-only entry; full text not retained."
+            : null,
+        provenance: "fetched-html",
+        depth: "fuller",
+        opened: i % 5 === 0,
+        dismissed: false,
+        feedback: null,
+        originalAddsValue: cov === "full" ? "Full text retained locally." : "Open original for omitted sections or full PDF.",
+        whySelected: `Indexed under ${topic} (${cat.domain}).`,
+        rating: { overall, quality: q, novelty: n, alignment: a, usefulness: u, ownerEdited: false },
+        discoveryContext: null,
+        briefSummary,
+        detailedSummary: `${briefSummary}\n\nAcross comparable benchmarks, teams that enforced explicit thresholds for ${noun} avoided silent degradation and lowered recovery effort. Evidence here is synthetic scale data generated so you can test navigating 1,000+ items across folders, filters, pagination, and the Knowledge Map.`,
+        takeaways: [
+          { kind: "claim", text: `Explicit constraints around ${noun} reduce tail-case operational surprises.` },
+          { kind: "application", text: `Track ${noun} metrics alongside coverage and provenance when reviewing ${topic}.` },
+        ],
+        claims: [
+          { id: `${id}-c1`, text: `Measured runs show explicit boundaries improve predictability for ${noun}.`, passageId: 1 },
+          { id: `${id}-c2`, text: `Scope remains bounded by retained coverage (${cov}).`, passageId: 3 },
+        ],
+        passages: [
+          { id: 1, text: `We examine how ${noun} behaves under realistic production variance in ${cat.domain.toLowerCase()} pipelines, emphasizing reproducible measurement over heuristic assumptions.` },
+          { id: 2, text: `Teams adopting incremental checks and transparent failure states resolved anomalies significantly faster than teams relying on implicit defaults or silent retries.` },
+          { id: 3, text: `Retained synthetic passage (${cov} coverage) — generated to demonstrate Wikipedia-style full-page reading inside a 1,000-item Holocron library.` },
+        ],
+        privateNote: "",
+        isScaleItem: true,
+        _searchHay: `${title} ${pub} ${auth} ${cat.domain} ${topic} ${noun} ${cov}`.toLowerCase(),
+      });
+    }
+    return out;
+  }
+
   window.HolocronData = {
     PROVIDERS,
     DEPTH_PROFILES,
     CAPTURE_PRESETS,
+    generateScaleLibraryItems,
     createInitialDataset() {
       return {
         priorities: createPriorities(),
