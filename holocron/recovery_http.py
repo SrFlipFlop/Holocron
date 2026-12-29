@@ -7,7 +7,7 @@ import re
 import sqlite3
 from urllib.parse import parse_qs
 
-from . import reader_ui, recovery, recovery_ui, workspace
+from . import processing_actions, reader_ui, recovery, recovery_ui, workspace
 from .db import connect
 from .workspace import page
 
@@ -23,6 +23,7 @@ _POST_ROUTES = (
     ("confirm", re.compile(r"/items/(\d+)/recover/confirm")),
     ("discard", re.compile(r"/items/(\d+)/recover/discard")),
     ("smart", re.compile(r"/items/([1-9][0-9]{0,18})/recover/smart")),
+    ("larger_download", re.compile(r"/items/([1-9][0-9]{0,18})/recover/larger-download")),
 )
 
 _CONTENT_FIELDS = frozenset({"target_url", "title", "attribution", "coverage", "source_text", "note"})
@@ -41,6 +42,7 @@ _POST_ALLOWLISTS = {
     "confirm": _CONTENT_FIELDS | {"confirm_token"},
     "discard": frozenset(),
     "smart": _SMART_FIELDS,
+    "larger_download": frozenset({"expected_attempts"}),
 }
 _FIELD_VALIDATION_MESSAGES = {
     "draft": "Submit each recovery draft field once.",
@@ -48,6 +50,7 @@ _FIELD_VALIDATION_MESSAGES = {
     "confirm": "Submit each recovery confirmation field once.",
     "discard": "Discard accepts no fields.",
     "smart": "Submit each smart unblock field once.",
+    "larger_download": "Submit only the optional attempt check for a larger download retry.",
 }
 _STORAGE_ERROR_MESSAGES = {
     "draft": "Unable to save recovery draft to local storage. Try again.",
@@ -66,6 +69,10 @@ _STORAGE_ERROR_MESSAGES = {
     "smart": (
         "Unable to commit recovery due to a local storage error. "
         "Any previously saved draft remains intact; retry or return to edit."
+    ),
+    "larger_download": (
+        "Unable to queue a larger download retry due to a local storage error. "
+        "Your original capture is untouched; try again."
     ),
 }
 _LARGE_TEXT_ACTIONS = frozenset({"draft", "review", "confirm", "smart"})
@@ -104,7 +111,7 @@ def match_post_route(path):
         if not match:
             continue
         item_id = int(match[1])
-        if action == "smart" and item_id > _MAX_ITEM_ID:
+        if action in ("smart", "larger_download") and item_id > _MAX_ITEM_ID:
             return None
         return RecoveryRoute(action=action, item_id=item_id)
     return None
@@ -135,13 +142,16 @@ def _parse_content_fields(fields):
     }
 
 
-def _parse_nonneg_int(fields, name, error_message, *, default=None):
+def _parse_nonneg_int(fields, name, error_message, *, default=None, max_value=_MAX_ITEM_ID):
     raw = fields.get(name, [""])[0].strip()
     if not raw:
         return default
     if not raw.isascii() or not raw.isdigit():
         raise ValueError(error_message)
-    return int(raw)
+    value = int(raw)
+    if max_value is not None and value > max_value:
+        raise ValueError(error_message)
+    return value
 
 
 def _json_response(status, payload):
@@ -242,7 +252,7 @@ def _render_validation_error(
             shell = _recovery_error_shell(connection, request_path, credentials)
         if rendered is not None:
             return HttpResponse(400, page(*rendered, active="/inbox", shell=shell))
-    elif route.action == "smart":
+    elif route.action in ("smart", "larger_download"):
         if wants_json:
             return _json_response(400, {"ok": False, "error": str(error)})
         with connect(database) as connection:
@@ -397,6 +407,37 @@ def handle_post(route, fields, *, database, credentials, request_path, wants_jso
             recovery.discard_draft(database, route.item_id)
             return _redirect(f"/items/{route.item_id}")
 
+        if route.action == "larger_download":
+            expected_attempts = _parse_nonneg_int(
+                fields, "expected_attempts", "Invalid attempt count."
+            )
+            if expected_attempts is None:
+                raise ValueError("Reload the page and retry with the current attempt check.")
+            with connect(database) as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                result = processing_actions.retry_with_larger_limit(
+                    connection,
+                    route.item_id,
+                    expected_attempts=expected_attempts,
+                )
+            location = f"/items/{result.item_id}"
+            if wants_json:
+                return _json_response(
+                    200,
+                    {
+                        "ok": True,
+                        "item_id": result.item_id,
+                        "job_id": result.job_id,
+                        "status": result.status,
+                        "retry_at": result.retry_at,
+                        "max_bytes": result.max_bytes,
+                        "applied": result.applied,
+                        "already_queued": result.already_queued,
+                        "location": location,
+                    },
+                )
+            return _redirect(location)
+
         smart_input = fields.get("smart_input", [""])[0]
         submitted_client_revision = _parse_nonneg_int(
             fields, "draft_revision", "Invalid draft revision."
@@ -432,6 +473,25 @@ def handle_post(route, fields, *, database, credentials, request_path, wants_jso
             )
         return _redirect(location)
 
+    except processing_actions.LargerDownloadConflictError as error:
+        if wants_json:
+            return _json_response(409, {"ok": False, "conflict": True, "error": str(error)})
+        with connect(database) as connection:
+            rendered = reader_ui.render_item(
+                connection,
+                route.item_id,
+                smart_error=str(error),
+            )
+            shell = _recovery_error_shell(connection, request_path, credentials)
+        if rendered is not None:
+            return HttpResponse(409, page(*rendered, active="/inbox", shell=shell))
+        return HttpResponse(
+            409,
+            page(
+                "Source status changed",
+                f'<p role="alert">{html.escape(str(error))}</p><p><a href="/">Back to inbox</a></p>',
+            ),
+        )
     except recovery.StaleDraftError as error:
         return _render_stale_error(
             route,
@@ -459,7 +519,7 @@ def handle_post(route, fields, *, database, credentials, request_path, wants_jso
         message = _STORAGE_ERROR_MESSAGES[route.action]
         if route.action == "draft" and wants_json:
             return _json_response(500, {"saved": False, "error": message})
-        if route.action == "smart" and wants_json:
+        if route.action in ("smart", "larger_download") and wants_json:
             return _json_response(500, {"ok": False, "error": message})
         if route.action == "confirm":
             return _render_storage_error(

@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     retry_at TEXT, claim_token TEXT, refresh_requested INTEGER NOT NULL DEFAULT 0,
     acquisition_scope TEXT NOT NULL DEFAULT 'restricted',
     blocked_host TEXT, blocked_host_reason TEXT, blocked_host_approvable INTEGER NOT NULL DEFAULT 0,
+    blocked_size_limit INTEGER, blocked_size_declared INTEGER, next_max_bytes INTEGER,
     task_type TEXT NOT NULL DEFAULT 'source_analysis',
     topic TEXT, inputs TEXT,
     consultation_id INTEGER UNIQUE REFERENCES consultations(id),
@@ -762,6 +763,14 @@ def initialize_connection(connection):
             connection.execute("ALTER TABLE upgraded_jobs RENAME TO jobs")
             if connection.execute("PRAGMA foreign_key_check").fetchone():
                 raise sqlite3.IntegrityError("Broken reference during job migration")
+        job_columns = {row[1] for row in connection.execute("PRAGMA table_info(jobs)")}
+        for name, declaration in (
+            ("blocked_size_limit", "INTEGER"),
+            ("blocked_size_declared", "INTEGER"),
+            ("next_max_bytes", "INTEGER"),
+        ):
+            if name not in job_columns:
+                connection.execute(f"ALTER TABLE jobs ADD COLUMN {name} {declaration}")
         connection.execute("CREATE INDEX IF NOT EXISTS idx_jobs_status_lease ON jobs(status, lease_until)")
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_jobs_claim_token ON jobs(claim_token) WHERE claim_token IS NOT NULL"

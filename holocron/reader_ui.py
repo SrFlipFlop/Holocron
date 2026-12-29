@@ -22,11 +22,44 @@ def _citation(c):
             f'Source version #{c["version"]}, passage #{c["passage"]}</a>')
 
 
-def _analysis(connection, aid, version_id):
+def _coverage_explanation(coverage):
+    if coverage == 'truncated':
+        return (
+            'Coverage: truncated (capped at the 40,000-character extraction limit). '
+            'Partial analysis: summaries, takeaways, and claims cover only the retained first '
+            '40,000 extracted characters; omitted text was not retained or analyzed.'
+        )
+    if coverage in ('excerpt', 'abstract-only'):
+        return (
+            f'Coverage: {coverage}. Partial analysis: explanations apply only to retained material, '
+            'not the complete source.'
+        )
+    if coverage == 'full':
+        return 'Coverage: full. Explanations apply only to retained material.'
+    return f'Coverage: {coverage}. Explanations apply only to retained material.'
+
+
+def _coverage_note(coverage):
+    if coverage == 'truncated':
+        return (
+            'Truncated at the 40,000-character extraction limit. Partial analysis: '
+            'explanations cover only the retained first 40,000 extracted characters.'
+        )
+    if coverage in ('excerpt', 'abstract-only'):
+        return (
+            f'Coverage: {coverage}. Partial analysis: explanations apply only to retained '
+            'material, not the complete source.'
+        )
+    return ''
+
+
+def _analysis(connection, aid, version_id, coverage=None):
     analysis = connection.execute('SELECT brief_summary,detailed_summary,explanation_depth FROM analyses WHERE id=?', (aid,)).fetchone()
     brief, detailed, depth = analysis
     label = explanation_depth.reader_label(depth)
     body = f'<p class="hr-byline">Requested explanation depth: {esc(label)}</p>'
+    if coverage and coverage != 'full':
+        body += f'<p class="hr-notice">{esc(_coverage_explanation(coverage))}</p>'
     body += f'<h2>Brief summary</h2><p class="hr-brief">{esc(brief)}</p>'
     body += '<h2>Takeaways</h2><ol class="hr-takeaways">'
     for kind, text in connection.execute('SELECT kind,text FROM takeaways WHERE analysis_id=? ORDER BY ordinal', (aid,)):
@@ -72,7 +105,7 @@ def _reader(
     if version:
         body += (f'<p class="hr-byline">{esc(version[2])} · {esc(version[3] or "Publication date not retained")}<br>'
                  f'Observed {esc(version[4])} · <a href="/sources/{version[0]}">Retained source version #{version[0]}</a></p>')
-    if item[0].startswith(('http://', 'https://')):
+    if acquisition_policy.is_download_url(item[0]):
         body += f'<p><a href="{esc(item[0])}">Read original source ↗</a></p>'
     else:
         body += '<p class="hr-byline">Origin: Owner-supplied standalone text (no external URL)</p>'
@@ -94,15 +127,16 @@ def _reader(
         body += (f'<div class="hr-notice"><h2>Resolved to direct source</h2>'
                  f'<p>This capture is linked to <a href="/items/{tid}">{esc(ttitle)}</a> ({esc(tstate)}). '
                  'Your original encounter and personal notes remain retained here and on the linked source item.</p></div>')
+    latest_coverage = None
     latest_provenance = None
     if version:
-        coverage, latest_provenance = connection.execute('SELECT coverage, provenance FROM source_versions WHERE id=?', (version[0],)).fetchone()
+        latest_coverage, latest_provenance = connection.execute('SELECT coverage, provenance FROM source_versions WHERE id=?', (version[0],)).fetchone()
         origin_label = (
             'Origin: Owner-supplied source text · ' if latest_provenance == 'owner-supplied'
             else 'Origin: Accessible social post · ' if latest_provenance == 'fetched-social-post'
             else ''
         )
-        body += f'<p class="hr-notice">{origin_label}Coverage: {esc(coverage)}. Explanations apply only to retained material; partial evidence is not a complete-paper analysis.</p>'
+        body += f'<p class="hr-notice">{origin_label}{esc(_coverage_explanation(latest_coverage))}</p>'
         body += '<details open><summary>Retained readable content</summary>'
         for pid, text in connection.execute('SELECT id,text FROM passages WHERE version_id=? ORDER BY ordinal', (version[0],)):
             body += f'<p id="retained-passage-{pid}">{esc(text)} <a href="/sources/{version[0]}#passage-{pid}">Exact passage</a></p>'
@@ -124,7 +158,7 @@ def _reader(
             f'<blockquote>{esc(social_context["commentary"])}</blockquote></section>'
         )
     if aid:
-        body += _analysis(connection, aid, version[0])
+        body += _analysis(connection, aid, version[0], coverage=latest_coverage)
     elif not resolved_target and not (social_context and social_context['resolution_state'] == 'needs_selection'):
         body += '<div class="hr-notice"><h2>Waiting for analysis</h2><p>No summary or takeaways have been generated for this retained item.</p></div>'
     if (
@@ -168,7 +202,15 @@ def _reader(
             'when their host is approved in <a href="/settings">Settings</a> and permitted by robots rules; '
             'if access is blocked or login-gated, use the direct-source-link or pasted-text recovery actions below.</p>'
         )
-    job = connection.execute('SELECT status,last_error,id,retry_at FROM jobs WHERE item_id=?', (item_id,)).fetchone()
+    job = connection.execute('SELECT status,last_error,id,retry_at,next_max_bytes FROM jobs WHERE item_id=?', (item_id,)).fetchone()
+    if analysis_id is None and not resolved_target and job and job[4] is not None and job[0] in ('waiting', 'retry_at'):
+        queued_limit = int(job[4])
+        body += (
+            '<div class="hr-notice"><strong>One-time larger download queued</strong> · '
+            f'The next download attempt for this item only is approved up to {queued_limit:,} bytes (4 MiB). '
+            'Ordinary limits apply to future attempts and other items; extracted text remains capped at '
+            '40,000 characters.</div>'
+        )
     if analysis_id is None and not resolved_target:
         host_approval = acquisition_policy.blocked_host_summary(connection, item_id)
         failure = recovery.explain_acquisition_failure(
@@ -332,7 +374,7 @@ def _reader(
             side += f' · <a href="/analyses/{old_aid}">Analysis #{old_aid}</a>'
         side += '</p>'
     side += '</details>'
-    if analysis_id is None and not resolved_target and latest_provenance != 'owner-supplied' and item[0].startswith(('http://', 'https://')):
+    if analysis_id is None and not resolved_target and latest_provenance != 'owner-supplied' and acquisition_policy.is_download_url(item[0]):
         side += f'<form method="post" action="/items/{item_id}/refresh"><button>Check source revision</button></form>'
     return title, CSS + f'<div class="hr-reader"><article class="hr-paper">{body}</article><aside class="hr-side" aria-label="Source review and history">{side}</aside></div>'
 
@@ -354,8 +396,8 @@ def _proposal(connection, pid):
     before = review.current(connection, topic)
     if not final and (before[0] if before else None) != base:
         findings.append('Page changed since proposal: inspect current evidence and protected human edits before publishing.')
-    context = connection.execute('SELECT v.id,v.item_id,v.title,v.publisher,v.published_at FROM analyses a JOIN source_versions v ON v.id=a.version_id WHERE a.id=?', (aid,)).fetchone()
-    vid, item_id, title, publisher, published = context
+    context = connection.execute('SELECT v.id,v.item_id,v.title,v.publisher,v.published_at,v.coverage FROM analyses a JOIN source_versions v ON v.id=a.version_id WHERE a.id=?', (aid,)).fetchone()
+    vid, item_id, title, publisher, published, version_coverage = context
     side = f'<div class="hr-kicker">Your review</div><h2>{esc(topic)}</h2><p>Status: {esc(status)}</p>'
     side += '<p>Inspect the findings before deciding; mechanical checks do not establish semantic support.</p>'
     side += f'<details><summary>Verifier findings · {len(findings)}</summary>' + ''.join(f'<p>{esc(finding)}</p>' for finding in findings) + '</details>'
@@ -375,6 +417,8 @@ def _proposal(connection, pid):
     if published_page or before:
         side += f'<p><a href="/pages/{published_page[0] if published_page else before[4]}">Published page</a></p>'
     body = f'<div class="hr-kicker">Retained source · Proposal #{pid}</div><h1>{esc(title)}</h1><p class="hr-byline">{esc(publisher)} · {esc(published or "Publication date not retained")}</p>'
+    if version_coverage:
+        body += f'<p class="hr-notice">{esc(_coverage_explanation(version_coverage))}</p>'
     body += f'<h2>Original proposed topic: {esc(proposed_topic)}</h2><p>When you accept, only retained cited claims are published. Explicit owner contributions remain separately labeled.</p>'
     old_row = connection.execute('SELECT body FROM page_versions WHERE id=?', (base,)).fetchone()
     old = old_row[0] if old_row else ''
@@ -478,7 +522,9 @@ def reader_payload(connection, item_id):
         return None
     original_url, item_status, created_at = item
     job = connection.execute(
-        f'SELECT j.status,j.last_error,j.blocked_host,j.blocked_host_reason,{workspace_queries.ANALYSIS_FAILURE_SQL} '
+        'SELECT j.status,j.last_error,j.blocked_host,j.blocked_host_reason,'
+        f'{workspace_queries.ANALYSIS_FAILURE_SQL},'
+        'j.blocked_size_limit,j.blocked_size_declared,j.next_max_bytes,j.attempts '
         'FROM jobs j JOIN source_items i ON i.id=j.item_id WHERE j.item_id=?',
         (item_id,),
     ).fetchone()
@@ -486,8 +532,21 @@ def reader_payload(connection, item_id):
     job_error = job[1] if job else ''
     blocked_host = job[2] if job else None
     blocked_host_reason = job[3] if job else None
+    blocked_size_limit = job[5] if job else None
+    blocked_size_declared = job[6] if job else None
+    next_max_bytes = int(job[7]) if job and job[7] is not None else None
+    job_attempts = int(job[8] or 0) if job else 0
     approval = acquisition_policy.blocked_host_summary(connection, item_id) if blocked_host else None
     blocked_host_approvable = approval is not None and approval["approvable"] is True
+    larger_download = acquisition_policy.describe_size_limit_block(
+        limit_bytes=blocked_size_limit,
+        declared_bytes=blocked_size_declared,
+        job_status=job_status,
+        attempts=job_attempts,
+        original_url=original_url,
+        resolved=item_status == 'resolved',
+        next_max_bytes=next_max_bytes,
+    )
 
     version = connection.execute(
         'SELECT id,title,publisher,published_at,observed_at,coverage,provenance '
@@ -530,6 +589,9 @@ def reader_payload(connection, item_id):
         'blocked_host': blocked_host,
         'blocked_host_reason': blocked_host_reason,
         'blocked_host_approvable': blocked_host_approvable,
+        'blocked_size_limit': blocked_size_limit,
+        'blocked_size_declared': blocked_size_declared,
+        'next_max_bytes': next_max_bytes,
         'resolved': item_status == 'resolved' or resolved_target is not None,
         'has_recovery_draft': has_recovery_draft,
         'needs_selection': needs_selection,
@@ -660,7 +722,7 @@ def reader_payload(connection, item_id):
         'status': status_key,
         'status_label': status_label,
         'title': title,
-        'original_url': original_url if original_url.startswith(('http://', 'https://')) else '',
+        'original_url': original_url if acquisition_policy.is_download_url(original_url) else '',
         'host': host,
         'publisher': publisher,
         'published_at': published_at,
@@ -673,6 +735,8 @@ def reader_payload(connection, item_id):
         'version_url': f'/sources/{version_id}' if version_id is not None else None,
         'coverage': coverage,
         'coverage_label': coverage_label,
+        'is_partial': bool(coverage and coverage != 'full'),
+        'coverage_note': _coverage_note(coverage),
         'provenance': provenance,
         'explanation_depth': depth_label,
         'brief_summary': brief_summary,
@@ -683,6 +747,8 @@ def reader_payload(connection, item_id):
         'pasted_posts': social.pasted_contexts(connection, item_id, linked_origins),
         'personal_notes': personal_notes,
         'proposal_url': proposal_url,
+        'larger_download': larger_download if status_key == 'blocked' else None,
+        'queued_larger_download_bytes': next_max_bytes if job_status in ('waiting', 'retry_at') else None,
         'approvable_host': approval['host'] if status_key == 'blocked' and approval and blocked_host_approvable else None,
         'blocker_summary': redact_text(workspace_queries.plain_blocker(item_summary)) if status_key == 'blocked' else '',
         'working_summary': workspace_queries.working_summary(item_summary) if status_key in ('working', 'analysis', 'discovered') else '',

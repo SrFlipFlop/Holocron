@@ -13,6 +13,13 @@ from .urls import canonical_url, is_public_ip
 
 VALID_SCOPES = ("personal", "discovery", "restricted")
 
+ROBOTS_MAX_BYTES = 128_000
+GENERIC_MAX_BYTES = 512_000
+ARXIV_HTML_MAX_BYTES = 4 * 1024 * 1024
+LARGER_DOWNLOAD_MAX_BYTES = ARXIV_HTML_MAX_BYTES
+HARD_MAX_DOWNLOAD_BYTES = ARXIV_HTML_MAX_BYTES
+EXTRACTION_MAX_CHARS = 40_000
+
 _ORDINARY_LABEL_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 _REVIEW_LABEL_RE = re.compile(r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?")
 _SPECIAL_USE_TLDS = frozenset({
@@ -360,3 +367,96 @@ def blocked_host_summaries(connection, item_ids):
         )
         for row in rows
     }
+
+
+def is_download_url(original_url):
+    """The retained capture preserves the original scheme's casing."""
+    return isinstance(original_url, str) and original_url.lower().startswith(("http://", "https://"))
+
+
+def describe_size_limit_block(
+    *,
+    limit_bytes,
+    declared_bytes,
+    job_status,
+    attempts,
+    original_url,
+    resolved=False,
+    next_max_bytes=None,
+):
+    """Build structured metadata for an HTML download size-limit failure."""
+    if resolved or job_status != "needs_owner_action" or limit_bytes is None:
+        return None
+    if not is_download_url(original_url):
+        return None
+    limit_val = int(limit_bytes)
+    declared_val = int(declared_bytes) if declared_bytes is not None else None
+    already_at_hard_bound = limit_val >= HARD_MAX_DOWNLOAD_BYTES
+    eligible = (not already_at_hard_bound) and (next_max_bytes is None)
+    return {
+        "limit_bytes": limit_val,
+        "declared_bytes": declared_val,
+        "proposed_max_bytes": None if already_at_hard_bound else LARGER_DOWNLOAD_MAX_BYTES,
+        "hard_max_bytes": HARD_MAX_DOWNLOAD_BYTES,
+        "already_at_hard_bound": already_at_hard_bound,
+        "eligible": eligible,
+        "expected_attempts": int(attempts or 0),
+    }
+
+
+def larger_download_summary(connection, item_id):
+    """Return structured size-limit block metadata for one item, or None."""
+    try:
+        row = connection.execute(
+            "SELECT j.status, j.attempts, j.blocked_size_limit, j.blocked_size_declared, "
+            "j.next_max_bytes, i.original_url, i.status "
+            "FROM jobs j JOIN source_items i ON i.id = j.item_id WHERE j.item_id = ?",
+            (item_id,),
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    if not row:
+        return None
+    job_status, attempts, limit_bytes, declared_bytes, next_max_bytes, original_url, item_status = row
+    return describe_size_limit_block(
+        limit_bytes=limit_bytes,
+        declared_bytes=declared_bytes,
+        job_status=job_status,
+        attempts=attempts,
+        original_url=original_url,
+        resolved=(item_status == "resolved"),
+        next_max_bytes=next_max_bytes,
+    )
+
+
+def larger_download_summaries(connection, item_ids):
+    """Batch-fetch structured size-limit block metadata for many item IDs."""
+    ids = [int(i) for i in item_ids]
+    if not ids:
+        return {}
+    placeholders = ",".join("?" for _ in ids)
+    try:
+        rows = connection.execute(
+            "SELECT j.item_id, j.status, j.attempts, j.blocked_size_limit, j.blocked_size_declared, "
+            "j.next_max_bytes, i.original_url, i.status "
+            f"FROM jobs j JOIN source_items i ON i.id = j.item_id "
+            f"WHERE j.item_id IN ({placeholders}) AND j.status = 'needs_owner_action' "
+            "AND j.blocked_size_limit IS NOT NULL",
+            tuple(ids),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return {}
+    summaries = {}
+    for item_id, job_status, attempts, limit_bytes, declared_bytes, next_max_bytes, original_url, item_status in rows:
+        info = describe_size_limit_block(
+            limit_bytes=limit_bytes,
+            declared_bytes=declared_bytes,
+            job_status=job_status,
+            attempts=attempts,
+            original_url=original_url,
+            resolved=(item_status == "resolved"),
+            next_max_bytes=next_max_bytes,
+        )
+        if info is not None:
+            summaries[item_id] = info
+    return summaries

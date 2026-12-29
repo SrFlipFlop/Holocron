@@ -94,6 +94,7 @@ def _plain_failure_summary(
     category,
     detail,
     host_approval,
+    larger_download=None,
     is_acquisition_failure,
     needs_selection=False,
 ):
@@ -145,6 +146,25 @@ def _plain_failure_summary(
 
     if category == "Oversized or unsupported content":
         if "exceeds the configured size limit" in lowered:
+            if stage == "Publisher robots.txt":
+                return (
+                    f"{host_label}'s robots.txt is too large for the 128,000-byte rules limit, "
+                    "so open it in your browser and paste the text."
+                )
+            if larger_download is not None:
+                if larger_download.get("eligible"):
+                    return (
+                        f"This page from {host_label} is too large for the "
+                        f"{larger_download['limit_bytes']:,}-byte HTML download limit, so you can "
+                        f"retry once up to {larger_download['proposed_max_bytes']:,} bytes (4 MiB) "
+                        "or paste the text."
+                    )
+                if larger_download.get("already_at_hard_bound"):
+                    return (
+                        f"This page from {host_label} is still too large for the "
+                        f"{larger_download['limit_bytes']:,}-byte (4 MiB) hard download limit, so "
+                        "open it in your browser and paste the text instead."
+                    )
             return f"This page from {host_label} is too large to fetch automatically."
         if "must be an html page" in lowered or ".pdf" in lowered:
             return f"This link on {host_label} isn't a supported HTML page, so paste the text or a direct HTML link instead."
@@ -191,6 +211,7 @@ def explain_acquisition_failure(
     job_row=None,
     resolved_override=_UNSET,
     host_approval_override=_UNSET,
+    larger_download_override=_UNSET,
     attempt_override=_UNSET,
     has_version_override=_UNSET,
     needs_selection=False,
@@ -259,6 +280,10 @@ def explain_acquisition_failure(
         )
 
     resolved = source_links.is_resolved(connection, item_id) if resolved_override is _UNSET else resolved_override
+    if larger_download_override is _UNSET:
+        larger_download = acquisition_policy.larger_download_summary(connection, item_id)
+    else:
+        larger_download = larger_download_override
     if item_status == "resolved" or job_status == "resolved" or resolved:
         return {
             "is_acquisition_failure": False,
@@ -420,11 +445,45 @@ def explain_acquisition_failure(
         )
     ):
         category = "Oversized or unsupported content"
-        action_summary = (
-            "The page exceeded Holocron's configured size limit, is not a supported HTML page, or had too "
-            "little extractable text. Open the original page in your browser and supply a direct supported "
-            "HTML/arXiv URL or paste the text or excerpt you want retained."
-        )
+        if "exceeds the configured size limit" in lowered and stage == "Publisher robots.txt":
+            action_summary = (
+                "The publisher's robots.txt exceeded the 128,000-byte rules limit. Holocron keeps the "
+                "robots limit fixed and will not bypass it. Open the original page in your browser and "
+                "paste the text or a direct allowed source URL instead."
+            )
+        elif "exceeds the configured size limit" in lowered and larger_download is not None:
+            declared = larger_download.get("declared_bytes")
+            length_note = (
+                f"The server declared {declared:,} bytes."
+                if declared is not None
+                else "The response length was unknown or exceeded the limit while streaming."
+            )
+            if larger_download.get("eligible"):
+                proposed = larger_download["proposed_max_bytes"]
+                exceeds_hard_note = (
+                    f" Note: {declared:,} bytes also exceeds the {proposed:,}-byte (4 MiB) hard limit."
+                    if declared is not None and declared > proposed
+                    else ""
+                )
+                action_summary = (
+                    f"The HTML download stopped at the {larger_download['limit_bytes']:,}-byte limit. "
+                    f"{length_note}{exceeds_hard_note} You can approve a one-time retry up to "
+                    f"{proposed:,} bytes (4 MiB) for this item only, "
+                    "or paste the text instead. Ordinary limits apply to future attempts and other items. "
+                    "Extracted text remains capped separately at 40,000 characters."
+                )
+            else:
+                action_summary = (
+                    f"The HTML download stopped at the {larger_download['limit_bytes']:,}-byte (4 MiB) "
+                    f"hard download limit. {length_note} Holocron will not download a larger page "
+                    "automatically; open it in your browser and paste the text or link a lighter HTML page."
+                )
+        else:
+            action_summary = (
+                "The page exceeded Holocron's configured size limit, is not a supported HTML page, or had too "
+                "little extractable text. Open the original page in your browser and supply a direct supported "
+                "HTML/arXiv URL or paste the text or excerpt you want retained."
+            )
     elif any(
         phrase in lowered
         for phrase in (
@@ -486,11 +545,13 @@ def explain_acquisition_failure(
             category=category,
             detail=detail,
             host_approval=host_approval,
+            larger_download=larger_download,
             is_acquisition_failure=True,
             needs_selection=needs_selection,
         ),
         "retry_at": retry_at,
         "host_approval": host_approval,
+        "larger_download": larger_download,
     }
 
 

@@ -42,6 +42,7 @@ def fetch_public_source(
     auto_approve=False,
     respect_robots=True,
     acquisition_scope=None,
+    max_bytes_override=None,
 ):
     """Fetch approved public hosts, validating each hop and respecting published robots rules."""
     is_social = social.is_social_host(url)
@@ -52,6 +53,7 @@ def fetch_public_source(
             auto_approve=auto_approve,
             respect_robots=respect_robots,
             acquisition_scope=acquisition_scope,
+            max_bytes_override=max_bytes_override,
             read_hop=None if _read_public is _DEFAULT_PUBLIC_READER else _read_public,
         )
     except urllib.error.HTTPError as exc:
@@ -135,7 +137,12 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
             auto_approve=effective_auto_approve,
             respect_robots=effective_respect_robots,
             acquisition_scope=scope,
+            max_bytes_override=claimed.max_bytes_override,
         )
+    elif claimed.max_bytes_override is not None and (
+        fetcher is fetch_public_source or getattr(fetcher, "func", None) is fetch_public_source
+    ):
+        fetcher = partial(fetcher, max_bytes_override=claimed.max_bytes_override)
     stage = "prepare"
     version_id = None
     observation = None

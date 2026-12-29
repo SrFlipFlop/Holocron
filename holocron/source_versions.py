@@ -187,7 +187,8 @@ def sync_post_retention_job(connection, item_id, version_id, *, now):
         connection.execute(
             "UPDATE jobs SET status = ?, last_error = NULL, retry_at = NULL, "
             "refresh_requested = 0, lease_until = NULL, claim_token = NULL, "
-            "blocked_host = NULL, blocked_host_reason = NULL, blocked_host_approvable = 0 "
+            "blocked_host = NULL, blocked_host_reason = NULL, blocked_host_approvable = 0, "
+            "blocked_size_limit = NULL, blocked_size_declared = NULL, next_max_bytes = NULL "
             "WHERE item_id = ?",
             (job_status, item_id),
         )
