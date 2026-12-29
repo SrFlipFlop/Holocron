@@ -105,7 +105,7 @@ def _reader(
     if version:
         body += (f'<p class="hr-byline">{esc(version[2])} · {esc(version[3] or "Publication date not retained")}<br>'
                  f'Observed {esc(version[4])} · <a href="/sources/{version[0]}">Retained source version #{version[0]}</a></p>')
-    if item[0].startswith(('http://', 'https://')):
+    if acquisition_policy.is_download_url(item[0]):
         body += f'<p><a href="{esc(item[0])}">Read original source ↗</a></p>'
     else:
         body += '<p class="hr-byline">Origin: Owner-supplied standalone text (no external URL)</p>'
@@ -374,7 +374,7 @@ def _reader(
             side += f' · <a href="/analyses/{old_aid}">Analysis #{old_aid}</a>'
         side += '</p>'
     side += '</details>'
-    if analysis_id is None and not resolved_target and latest_provenance != 'owner-supplied' and item[0].startswith(('http://', 'https://')):
+    if analysis_id is None and not resolved_target and latest_provenance != 'owner-supplied' and acquisition_policy.is_download_url(item[0]):
         side += f'<form method="post" action="/items/{item_id}/refresh"><button>Check source revision</button></form>'
     return title, CSS + f'<div class="hr-reader"><article class="hr-paper">{body}</article><aside class="hr-side" aria-label="Source review and history">{side}</aside></div>'
 
@@ -722,7 +722,7 @@ def reader_payload(connection, item_id):
         'status': status_key,
         'status_label': status_label,
         'title': title,
-        'original_url': original_url if original_url.startswith(('http://', 'https://')) else '',
+        'original_url': original_url if acquisition_policy.is_download_url(original_url) else '',
         'host': host,
         'publisher': publisher,
         'published_at': published_at,

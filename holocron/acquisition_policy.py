@@ -369,6 +369,11 @@ def blocked_host_summaries(connection, item_ids):
     }
 
 
+def is_download_url(original_url):
+    """The retained capture preserves the original scheme's casing."""
+    return isinstance(original_url, str) and original_url.lower().startswith(("http://", "https://"))
+
+
 def describe_size_limit_block(
     *,
     limit_bytes,
@@ -382,7 +387,7 @@ def describe_size_limit_block(
     """Build structured metadata for an HTML download size-limit failure."""
     if resolved or job_status != "needs_owner_action" or limit_bytes is None:
         return None
-    if not isinstance(original_url, str) or not original_url.startswith(("http://", "https://")):
+    if not is_download_url(original_url):
         return None
     limit_val = int(limit_bytes)
     declared_val = int(declared_bytes) if declared_bytes is not None else None

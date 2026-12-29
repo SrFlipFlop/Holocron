@@ -228,7 +228,7 @@ def retry_with_larger_limit(
     original_url, item_status = item
     if item_status == "resolved" or source_links.is_resolved(connection, item_id):
         raise ValueError("This capture is already linked to a direct source item.")
-    if not isinstance(original_url, str) or not original_url.startswith(("http://", "https://")):
+    if not acquisition_policy.is_download_url(original_url):
         raise ValueError("Only public HTTP or HTTPS source items can retry with a larger download limit.")
     job = connection.execute(
         "SELECT id, status, attempts, refresh_requested, retry_at, blocked_size_limit, next_max_bytes "
@@ -308,7 +308,7 @@ def request_refresh(connection, item_id, *, now=None) -> RefreshResult:
         (item_id,),
     ).fetchone()
     orig = connection.execute("SELECT original_url FROM source_items WHERE id = ?", (item_id,)).fetchone()
-    if (latest_prov and latest_prov[0] == "owner-supplied") or not (orig and orig[0].startswith(("http://", "https://"))):
+    if (latest_prov and latest_prov[0] == "owner-supplied") or not (orig and acquisition_policy.is_download_url(orig[0])):
         raise ValueError(
             "Owner-supplied source text cannot be refreshed from an external URL; "
             "submit updated pasted text or link a direct source URL instead."

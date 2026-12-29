@@ -670,7 +670,7 @@ class NeedsFixLargerDownloadEndToEndTest(unittest.TestCase):
 
     def test_needs_fix_flow_auth_csrf_double_submit_restart_and_isolation(self):
         # Capture two heavy items (>512 KB, <4 MiB) with short article text.
-        item_a = app.capture(self.database, "https://publisher.example/heavy-a", "")
+        item_a = app.capture(self.database, "HTTPS://publisher.example/heavy-a", "")
         item_b = app.capture(self.database, "https://publisher.example/heavy-b", "")
         heavy_html = _heavy_html(650_000).decode("utf-8")
         seen_limits = []

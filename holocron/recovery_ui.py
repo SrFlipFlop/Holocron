@@ -226,7 +226,7 @@ def render_smart_unblock_card(
         status_role = 'role="status" aria-live="polite"'
 
     open_btn = ""
-    if original_url.startswith(("http://", "https://")):
+    if acquisition_policy.is_download_url(original_url):
         open_btn = (
             f'<a class="btn sm su-open-btn" href="{_esc(original_url)}" '
             'target="_blank" rel="noopener noreferrer">1. Open ↗</a>'
@@ -605,7 +605,7 @@ def render_guide(
         draft_status_role = 'role="status" aria-live="polite"'
 
     open_link_html = ""
-    if original_url.startswith(("http://", "https://")):
+    if acquisition_policy.is_download_url(original_url):
         open_link_html = (
             f'<p><a class="hr-recover-link-btn hr-recover-secondary" href="{_esc(original_url)}" '
             'target="_blank" rel="noopener noreferrer">Open original page in browser ↗</a></p>'
