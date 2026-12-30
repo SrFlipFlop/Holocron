@@ -26,9 +26,11 @@ DEFAULT_TIMEOUT_SECONDS = 20.0
 DEFAULT_MAX_REDIRECTS = 5
 DEFAULT_ALLOWED_PORTS = (80, 443)
 ROBOTS_MAX_REDIRECTS = 3
-ROBOTS_MAX_BYTES = 128_000
-GENERIC_MAX_BYTES = 512_000
-ARXIV_HTML_MAX_BYTES = 4 * 1024 * 1024
+ROBOTS_MAX_BYTES = acquisition_policy.ROBOTS_MAX_BYTES
+GENERIC_MAX_BYTES = acquisition_policy.GENERIC_MAX_BYTES
+ARXIV_HTML_MAX_BYTES = acquisition_policy.ARXIV_HTML_MAX_BYTES
+LARGER_DOWNLOAD_MAX_BYTES = acquisition_policy.LARGER_DOWNLOAD_MAX_BYTES
+HARD_MAX_DOWNLOAD_BYTES = acquisition_policy.HARD_MAX_DOWNLOAD_BYTES
 _READ_CHUNK_BYTES = 16_384
 _ARXIV_PAPER_HTML_RE = re.compile(r"/html/[0-9]{4}\.[0-9]{4,5}(?:v[1-9][0-9]*)?")
 _DNS_ENV_KEYS = ("PATH", "SYSTEMROOT", "WINDIR", "RES_OPTIONS", "HOSTALIASES", "LOCALDOMAIN", "TZ")
@@ -82,6 +84,40 @@ class HopRedirect(ValueError):
         super().__init__(f"Source redirected (HTTP {status}) to another URL.")
         self.location = location
         self.status = status
+
+
+_MAX_SQLITE_INT = 2**63 - 1
+
+
+def _normalize_declared_length(value):
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        parsed = int(value)
+    except (ValueError, TypeError):
+        return None
+    if not 0 <= parsed <= _MAX_SQLITE_INT:
+        return None
+    return parsed
+
+
+class SourceSizeLimitError(ValueError):
+    """Raised when a response exceeds the configured byte limit before or during streaming."""
+
+    def __init__(self, *, limit_bytes, declared_bytes=None):
+        self.limit_bytes = int(limit_bytes)
+        self.declared_bytes = _normalize_declared_length(declared_bytes)
+        if self.declared_bytes is not None:
+            message = (
+                f"Source exceeds the configured size limit of {self.limit_bytes:,} bytes "
+                f"(server declared {self.declared_bytes:,} bytes)."
+            )
+        else:
+            message = (
+                f"Source exceeds the configured size limit of {self.limit_bytes:,} bytes "
+                "(response length unknown or exceeded while streaming)."
+            )
+        super().__init__(message)
 
 
 def _dns_child_env():
@@ -343,6 +379,8 @@ def read_public_bytes(
     urllib.error.HTTPError on 4xx/5xx, TimeoutError when the elapsed deadline expires, or ValueError
     on policy/size violations.
     """
+    if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes <= 0:
+        raise ValueError("Download size limit must be a positive integer.")
     canonical = canonical_url(url)
     parts = urlsplit(canonical)
     scheme = parts.scheme.lower()
@@ -438,11 +476,14 @@ def read_public_bytes(
         raw_length = response_headers.get("Content-Length")
         if raw_length is not None:
             try:
-                declared = int(raw_length.strip())
+                raw_declared = int(raw_length.strip())
             except ValueError:
-                declared = None
-            if declared is not None and declared > max_bytes:
-                raise ValueError("Source exceeds the configured size limit.")
+                raw_declared = None
+            if raw_declared is not None and raw_declared > max_bytes:
+                raise SourceSizeLimitError(
+                    limit_bytes=max_bytes,
+                    declared_bytes=_normalize_declared_length(raw_declared),
+                )
 
         chunks = []
         total = 0
@@ -458,7 +499,7 @@ def read_public_bytes(
                 break
             total += len(chunk)
             if total > max_bytes:
-                raise ValueError("Source exceeds the configured size limit.")
+                raise SourceSizeLimitError(limit_bytes=max_bytes, declared_bytes=None)
             chunks.append(chunk)
 
         tracker.check_deadline(active_deadline)
@@ -543,10 +584,20 @@ def fetch_public_document(
     max_redirects=DEFAULT_MAX_REDIRECTS,
     timeout=DEFAULT_TIMEOUT_SECONDS,
     max_bytes_for_url=default_max_bytes_for_url,
+    max_bytes_override=None,
     html_only=True,
     allowed_ports=DEFAULT_ALLOWED_PORTS,
 ):
     """Fetch a public document across bounded validated redirects with shared time/robots/host policy."""
+    if max_bytes_override is not None:
+        if (
+            isinstance(max_bytes_override, bool)
+            or not isinstance(max_bytes_override, int)
+            or not 0 < max_bytes_override <= HARD_MAX_DOWNLOAD_BYTES
+        ):
+            raise ValueError(
+                f"Download size override must be between 1 and {HARD_MAX_DOWNLOAD_BYTES:,} bytes."
+            )
     raw_allowed, managed = _normalize_allowed_hosts(allowed_hosts)
     allowed = acquisition_policy.normalize_allowed_set(raw_allowed)
     effective_scope = (
@@ -659,7 +710,11 @@ def fetch_public_document(
                     robots = _load_robots(parts.scheme, parts.netloc)
                     if not robots.can_fetch("Holocron", current):
                         raise ValueError("Publisher robots rules disallow this URL.")
-            limit = max_bytes_for_url(current)
+            default_limit = max_bytes_for_url(current)
+            limit = min(
+                HARD_MAX_DOWNLOAD_BYTES,
+                max(default_limit, max_bytes_override) if max_bytes_override is not None else default_limit,
+            )
             try:
                 with _resource_stage(FetchStage.ARTICLE):
                     raw = reader(current, limit, html_only=html_only)

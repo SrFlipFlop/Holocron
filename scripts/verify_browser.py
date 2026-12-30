@@ -276,8 +276,8 @@ def run_viewport_flow(browser, viewport_name: str, viewport: dict[str, int], scr
             page.goto(base + "/library?q=Security")
             assert "Security" in page.inner_text("main")
             page.goto(base + "/settings")
-            assert not page.locator('main input[name="analysis_enabled"]').is_checked()
-            assert not page.locator('main input[name="discovery_enabled"]').is_checked()
+            assert page.get_by_role("button", name="Enable analysis").is_visible()
+            assert page.locator('[data-form="discovery"] button').get_attribute("aria-pressed") == "false"
             assert_layout_and_controls(page, viewport, f"{viewport_name}:settings")
             if screenshots_dir is not None:
                 page.screenshot(path=str(screenshots_dir / f"{viewport_name}-settings.png"), full_page=True)

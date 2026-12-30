@@ -170,7 +170,7 @@ def commit_analysis(database, attempt, *, version_id, result, passage_count,
         if inserted:
             compilation.refresh_analysis(connection, item_id, version_id)
         connection.execute("DELETE FROM automatic_failures WHERE job_id=?", (job_id,))
-        connection.execute("UPDATE jobs SET status = 'proposed', refresh_requested = 0, lease_until = NULL, claim_token = NULL, last_error = NULL, retry_at = NULL, blocked_host = NULL, blocked_host_reason = NULL, blocked_host_approvable = 0 WHERE id = ?", (job_id,))
+        connection.execute("UPDATE jobs SET status = 'proposed', refresh_requested = 0, lease_until = NULL, claim_token = NULL, last_error = NULL, retry_at = NULL, blocked_host = NULL, blocked_host_reason = NULL, blocked_host_approvable = 0, blocked_size_limit = NULL, blocked_size_declared = NULL WHERE id = ?", (job_id,))
         connection.execute("UPDATE source_items SET status = 'proposed' WHERE id = ?", (item_id,))
         activity.finish_attempt(
             connection, attempt_id, status="proposed",
@@ -237,9 +237,11 @@ def record_failure(database, attempt, decision, *, error, stage, version_id,
                                (pause_reason or reason, provider_reset))
         connection.execute("UPDATE jobs SET status = ?, lease_until = NULL, claim_token = NULL, "
                            "last_error = ?, retry_at = ?, "
-                           "blocked_host = ?, blocked_host_reason = ?, blocked_host_approvable = ? "
+                           "blocked_host = ?, blocked_host_reason = ?, blocked_host_approvable = ?, "
+                           "blocked_size_limit = ?, blocked_size_declared = ? "
                            "WHERE id = ?", (state, reason, retry_at, decision.blocked_host,
-                                            decision.blocked_host_reason, int(decision.blocked_host_approvable), job_id))
+                                            decision.blocked_host_reason, int(decision.blocked_host_approvable),
+                                            decision.blocked_size_limit, decision.blocked_size_declared, job_id))
         connection.execute("UPDATE source_items SET status = ? WHERE id = ?", (state, item_id))
         activity.finish_attempt(
             connection, attempt_id, status=state, outcome=reason, ended_at=ended_dt,
@@ -259,7 +261,8 @@ def finish_acquisition(connection, attempt, vid, *, clock):
     ).fetchone()
     connection.execute(
         "UPDATE jobs SET status=?,refresh_requested=0,lease_until=NULL,claim_token=NULL,last_error=NULL,"
-        "blocked_host=NULL,blocked_host_reason=NULL,blocked_host_approvable=0 WHERE id=?",
+        "blocked_host=NULL,blocked_host_reason=NULL,blocked_host_approvable=0,"
+        "blocked_size_limit=NULL,blocked_size_declared=NULL WHERE id=?",
         ("proposed" if completed else "waiting", job_id),
     )
     connection.execute(

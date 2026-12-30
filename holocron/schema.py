@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     retry_at TEXT, claim_token TEXT, refresh_requested INTEGER NOT NULL DEFAULT 0,
     acquisition_scope TEXT NOT NULL DEFAULT 'restricted',
     blocked_host TEXT, blocked_host_reason TEXT, blocked_host_approvable INTEGER NOT NULL DEFAULT 0,
+    blocked_size_limit INTEGER, blocked_size_declared INTEGER, next_max_bytes INTEGER,
     task_type TEXT NOT NULL DEFAULT 'source_analysis',
     topic TEXT, inputs TEXT,
     consultation_id INTEGER UNIQUE REFERENCES consultations(id),
@@ -246,6 +247,21 @@ CREATE INDEX IF NOT EXISTS idx_processing_attempts_stage_claim
 """
 
 SOCIAL_SCHEMA = """
+CREATE TABLE IF NOT EXISTS pasted_posts (
+    id INTEGER PRIMARY KEY,
+    post_id INTEGER REFERENCES source_items(id),
+    article_id INTEGER REFERENCES source_items(id),
+    permalink TEXT NOT NULL,
+    title TEXT NOT NULL,
+    attribution TEXT NOT NULL,
+    commentary TEXT NOT NULL,
+    coverage TEXT NOT NULL,
+    captured_at TEXT NOT NULL,
+    CHECK(post_id IS NOT NULL OR article_id IS NOT NULL),
+    CHECK(post_id <> article_id)
+);
+CREATE INDEX IF NOT EXISTS pasted_post_item ON pasted_posts(post_id);
+CREATE INDEX IF NOT EXISTS pasted_article_item ON pasted_posts(article_id);
 CREATE TABLE IF NOT EXISTS social_post_contexts (
     item_id INTEGER PRIMARY KEY REFERENCES source_items(id),
     platform TEXT NOT NULL,
@@ -737,16 +753,24 @@ def initialize_connection(connection):
         }.items():
             if name not in draft_columns:
                 connection.execute(f"ALTER TABLE recovery_drafts ADD COLUMN {name} {declaration}")
-        columns = [row[1] for row in connection.execute("PRAGMA table_info(jobs)")]
-        if "task_type" not in columns or "consultation_id" not in columns or "exercise_id" not in columns:
+        job_columns = [row[1] for row in connection.execute("PRAGMA table_info(jobs)")]
+        if not {"task_type", "consultation_id", "exercise_id"}.issubset(job_columns):
             # Rebuild to allow topic subjects, consultations and exercises. Keep primary keys referenced by history.
             connection.execute(JOBS_SCHEMA.replace("EXISTS jobs", "EXISTS upgraded_jobs"))
-            names = ", ".join(columns)
+            names = ", ".join(job_columns)
             connection.execute(f"INSERT INTO upgraded_jobs ({names}) SELECT {names} FROM jobs")
             connection.execute("DROP TABLE jobs")
             connection.execute("ALTER TABLE upgraded_jobs RENAME TO jobs")
             if connection.execute("PRAGMA foreign_key_check").fetchone():
                 raise sqlite3.IntegrityError("Broken reference during job migration")
+        job_columns = {row[1] for row in connection.execute("PRAGMA table_info(jobs)")}
+        for name, declaration in (
+            ("blocked_size_limit", "INTEGER"),
+            ("blocked_size_declared", "INTEGER"),
+            ("next_max_bytes", "INTEGER"),
+        ):
+            if name not in job_columns:
+                connection.execute(f"ALTER TABLE jobs ADD COLUMN {name} {declaration}")
         connection.execute("CREATE INDEX IF NOT EXISTS idx_jobs_status_lease ON jobs(status, lease_until)")
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_jobs_claim_token ON jobs(claim_token) WHERE claim_token IS NOT NULL"

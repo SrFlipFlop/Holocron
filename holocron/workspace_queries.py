@@ -3,8 +3,9 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+from typing import Any
 from urllib.parse import urlsplit
-from . import activity_queries, recovery, scheduling, social, source_links
+from . import acquisition_policy, activity_queries, recovery, scheduling, social, source_links
 from .redaction import redact_text
 from .scheduling import JobState
 
@@ -69,7 +70,7 @@ _STATUS_SQL = {
 def _usage_rollup(connection, now_iso):
     """Combine provider aggregate buckets while keeping measured, estimated, and unavailable separate."""
     buckets = activity_queries.aggregates(connection, None, None, now_iso, "provider")
-    rollup = {
+    rollup: dict[str, Any] = {
         "total_attempts": 0,
         "measured_attempts": 0,
         "estimated_attempts": 0,
@@ -415,8 +416,20 @@ def plain_blocker(item):
         if is_x:
             return "X requires sign-in, so Holocron couldn't read this post automatically."
         return "This site requires sign-in or blocked automated access — open it to paste the link or text."
+    if 'exceeds the configured size limit' in err or 'too large' in err:
+        if 'robots.txt' in err:
+            return f"This site's robots.txt exceeded the {acquisition_policy.ROBOTS_MAX_BYTES:,}-byte limit — open it and paste the text."
+        if item.get('blocked_size_limit'):
+            limit_val = int(item['blocked_size_limit'])
+            if limit_val >= acquisition_policy.HARD_MAX_DOWNLOAD_BYTES:
+                return f"This page exceeded the {limit_val:,}-byte (4 MiB) hard download limit — open it and paste the text."
+            return (
+                f"This page exceeded the {limit_val:,}-byte HTML download limit — retry once up to "
+                f"{acquisition_policy.LARGER_DOWNLOAD_MAX_BYTES:,} bytes (4 MiB) or paste the text."
+            )
+        return "This page was too large to fetch automatically — open it and paste the text or a direct HTML link."
     if any(p in err for p in (
-        'exceeds the configured size limit', 'too large', 'must be an html page',
+        'must be an html page',
         'too little extractable text', 'no source text was extracted', 'unsupported', '.pdf',
     )):
         return "This page couldn't be read cleanly automatically — open it and paste the text or a direct HTML link."
@@ -462,6 +475,11 @@ def working_summary(item):
         return 'Analysis in progress — extracting summary and key takeaways…'
     if item['status'] == 'waiting_for_inference':
         return 'Source retained — waiting for analysis to extract summary and takeaways…'
+    if item.get('next_max_bytes'):
+        return (
+            f'One-time larger download queued (up to {int(item["next_max_bytes"]):,} bytes / 4 MiB); '
+            'ordinary limits apply afterward.'
+        )
     return 'Waiting for analysis in the background…'
 
 
@@ -499,7 +517,8 @@ def source_items(
         'j.status,j.last_error,j.id,j.retry_at,j.lease_until,j.attempts,'
         'j.blocked_host,j.blocked_host_reason,'
         "(j.status='needs_owner_action' AND j.acquisition_scope='personal' AND j.blocked_host_approvable), "
-        f'{ANALYSIS_FAILURE_SQL} '
+        f'{ANALYSIS_FAILURE_SQL}, '
+        'j.blocked_size_limit,j.blocked_size_declared,j.next_max_bytes '
         'FROM source_items i LEFT JOIN jobs j ON j.item_id=i.id' + where + tail, params,
     ).fetchall()
     if not rows:
@@ -554,6 +573,7 @@ def source_items(
     ):
         notes[item_id].append((note,))
     contexts = social.linked_contexts(connection, context_ids)
+    labels = social.pasted_labels(connection, context_ids) if include_card_metadata else {}
     draft_ids = recovery.draft_item_ids(connection, ids)
     targets = {}
     if terminals:
@@ -653,6 +673,9 @@ def source_items(
         blocked_host_reason,
         blocked_host_approvable,
         analysis_failure,
+        blocked_size_limit,
+        blocked_size_declared,
+        next_max_bytes,
     ) in rows:
         meta = meta_by_item.get(i, {})
         analysis_id = meta.get('analysis_id')
@@ -668,11 +691,16 @@ def source_items(
             analysis_failure=bool(analysis_failure),
             blocked_host=blocked_host, blocked_host_reason=blocked_host_reason,
             blocked_host_approvable=bool(blocked_host_approvable),
+            blocked_size_limit=blocked_size_limit,
+            blocked_size_declared=blocked_size_declared,
+            next_max_bytes=next_max_bytes,
             resolved=status == "resolved" or i in edges,
             resolved_target=targets.get(terminals.get(i)),
             needs_selection=bool(contexts.get(i, {}).get('resolution_state') == 'needs_selection' and contexts[i]['candidates']),
             has_recovery_draft=i in draft_ids,
             notes=notes[i], linked_notes=[note for origin in origins[i] for note in notes[origin]],
+            post_label=max((labels[key] for key in (i, *origins[i]) if key in labels),
+                           default=(0, ""))[1],
             linked_commentary=[contexts[origin]['commentary'] for origin in origins[i]
                                if origin in contexts and contexts[origin]['commentary']],
             host=extract_host(url),

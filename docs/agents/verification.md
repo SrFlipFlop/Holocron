@@ -29,7 +29,7 @@ python3 scripts/verify_smart_unblock_browser.py
 
 Compare the [setup guide](../../README.md#which-links-fetch-automatically) with these observations.
 
-1. Open Engine from the sidebar or mobile bar. On a fresh database expect **Auto-approve personal links** On and **Respect robots.txt (personal)** Off. In **Full Settings**, analysis and discovery are unchecked and the publisher list is empty. The worker fixture acquires an ordinary public HTTPS article without a robots request or inference. Promoted discoveries retain publisher restrictions even when a personal capture shares the host.
+1. Open Engine from the sidebar or mobile bar. On a fresh database expect **Auto-approve personal links** On and **Respect robots.txt (personal)** Off. On **Engine**, analysis and discovery are disabled and the publisher list is empty. The Engine browser check uses an isolated account catalog, selects a model and enables analysis with the keyboard. The HTTP check processes a queued excerpt with the selected model after restart. The worker fixture acquires an ordinary public HTTPS article without a robots request or inference. Promoted discoveries retain publisher restrictions even when a personal capture shares the host.
 2. Change a personal preference and check it after restart. A blocked item stays blocked until you act. Verify anonymous requests receive 401 and invalid cross-site or missing-token submissions receive 403.
 3. Open a card title, compare the summary tabs with **Retained Text**, then close with Escape or mobile **Back**. On a blocked item check draft persistence, discard, **Unblock & analyze** and the separate exact-host approval action.
 

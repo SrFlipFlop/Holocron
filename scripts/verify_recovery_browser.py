@@ -132,11 +132,10 @@ def run_flow(browser, name, viewport):
                     for url in (POST_COMMENT, POST_URL_ONLY, ROBOTS_BLOCKED)
                 }
                 page.goto(base + '/settings')
-                page.fill('[name="model"]', 'fixture')
+                page.locator('[data-form="robots"] button').click()
                 page.fill('[name="allowed_hosts"]', 'x.com,robots.example,publisher.example')
-                page.check('main [name="respect_personal_robots"]')
                 page.check('main [name="hosts_consent"]')
-                page.get_by_role('button', name='Save runtime settings').click()
+                page.get_by_role('button', name='Save approved hosts').click()
 
                 supervisor.start()
                 await_text(page, base + paths[POST_COMMENT], 'Choose underlying source')
@@ -236,9 +235,8 @@ def run_flow(browser, name, viewport):
 
                 # Enable analysis and verify confirmed items process cleanly.
                 page.goto(base + '/settings')
-                page.check('main [name="analysis_enabled"]')
                 page.check('main [name="plan_consent"]')
-                page.get_by_role('button', name='Save runtime settings').click()
+                page.get_by_role('button', name='Enable analysis').click()
                 supervisor.start()
                 for target_path in (comment_target_path, direct_target_path, paths[ROBOTS_BLOCKED]):
                     await_text(page, base + target_path, 'Guided recovery fixture summary.')

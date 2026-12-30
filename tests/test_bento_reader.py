@@ -630,14 +630,14 @@ class SlideOverReaderEndpointTest(unittest.TestCase):
                 self.assertNotRegex(r_body, r"\bon(?:click|submit|input|change|keydown|keyup|load)\s*=")
                 self.assertEqual(len(re.findall(r"<style\b", r_body, flags=re.IGNORECASE)), 1)
 
-        for route in ("/inbox", "/backlog", f"/items/{item_id}"):
+        for route in ("/inbox", "/backlog", f"/items/{item_id}", "/engine", "/settings"):
             with self.subTest(route=route):
                 s_st, s_hdrs, s_body = self._raw_get(route)
                 self.assertEqual(s_st, 200)
                 self.assertEqual(s_hdrs.get("Content-Security-Policy"), reader_csp)
                 self.assertNotIn('src="/assets/workspace-reader.js"', s_body)
 
-        for route in ("/sources", "/settings"):
+        for route in ("/sources",):
             with self.subTest(route=route):
                 s_st, s_hdrs, s_body = self._raw_get(route)
                 self.assertEqual(s_st, 200)

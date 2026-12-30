@@ -815,7 +815,8 @@ class GuidedRecoveryTest(unittest.TestCase):
         settings_status, settings_headers, _ = self._raw_get("/settings")
         self.assertEqual(settings_status, 200)
         settings_csp = settings_headers.get("Content-Security-Policy", "")
-        self.assertNotIn("connect-src", settings_csp)
+        # Engine polls same-origin status on the legacy settings route too.
+        self.assertEqual(settings_csp, item_csp)
         self.assertNotIn("script-src 'unsafe-inline'", settings_csp)
 
         # XSS payload in every draft field is strictly escaped on both guide and review screens.

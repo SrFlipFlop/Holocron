@@ -1,15 +1,18 @@
-"""TDD tests for the clickable Engine status drawer and first-run setup card (#34)."""
+"""Engine setup, queue status and account models through private HTTP."""
 import base64
 from datetime import datetime, timedelta, timezone
 import http.client
 from html.parser import HTMLParser
 import json
+from io import BytesIO
+from unittest.mock import patch
 from pathlib import Path
 import re
 import tempfile
 import threading
 import unittest
 from urllib.parse import urlencode
+from urllib.request import HTTPRedirectHandler
 
 from holocron import app, runtime, workspace_queries
 from holocron.worker import process_next
@@ -57,21 +60,13 @@ class _FormExtractor(HTMLParser):
             self._current = None
 
 
-def _extract_drawer_html(body):
-    start = body.index('id="engine-drawer"')
-    # Extract the outer div block cleanly.
-    tag_start = body.rfind("<div", 0, start)
-    end = body.find("<script ", start)
-    return body[tag_start:end if end != -1 else len(body)]
-
-
 def _extract_forms(fragment):
     parser = _FormExtractor()
     parser.feed(fragment)
     return parser.forms
 
 
-class EngineDrawerHTTPTest(unittest.TestCase):
+class EnginePageHTTPTest(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
@@ -180,13 +175,17 @@ class EngineDrawerHTTPTest(unittest.TestCase):
         # Desktop expanded/collapsed trigger, mobile header pill, and mobile bottom tab.
         for trigger_id in ("sidebar-engine-trigger", "mob-engine-pill", "mob-engine-tab"):
             self.assertIn(f'id="{trigger_id}"', body)
-            self.assertRegex(body, rf'id="{trigger_id}"[^>]*data-open-engine')
-            self.assertRegex(body, rf'id="{trigger_id}"[^>]*href="/backlog"')
-            self.assertRegex(body, rf'id="{trigger_id}"[^>]*aria-controls="engine-drawer"')
+            self.assertRegex(body, rf'id="{trigger_id}"[^>]*href="/engine"')
         self.assertIn("engine-rail-icon", body)
-        self.assertIn('id="engine-drawer"', body)
-        self.assertIn('href="/processing"', body)
-        self.assertIn('href="/settings"', body)
+        self.assertNotIn('id="engine-drawer"', body)
+        for route in ("/engine", "/settings"):
+            self.assertEqual(self._get(route, password=None)[0], 401)
+            status, _, page = self._get(route)
+            self.assertEqual(status, 200)
+            self.assertIn("<h1>Engine</h1>", page)
+            self.assertIn('href="/processing"', page)
+            self.assertIn("chatgpt_auth sign-in", page)
+            self.assertNotIn('id="engine-drawer"', page)
 
         # Unauthenticated 401 leaks zero drawer, settings, or host data.
         with app.connect(self.database) as conn:
@@ -199,21 +198,131 @@ class EngineDrawerHTTPTest(unittest.TestCase):
         self.assertNotIn('id="engine-drawer"', body401)
         self.assertNotIn("secret-host.example", body401)
 
+    def test_account_model_refresh_and_save(self):
+        self._write_credentials()
+        catalog = {"models": [
+            {"slug": "fixture-fast", "visibility": "list"},
+            {"slug": "fixture-careful", "visibility": "list"},
+            {"slug": "not-listed", "visibility": "hide"},
+            {"slug": "<script>", "visibility": "list"},
+        ]}
+        path = "/engine/models"
+        self.assertEqual(self._post(path, {}, password=None)[0], 401)
+        self.assertEqual(self._post(path, {}, csrf=False)[0], 403)
+        self.assertEqual(self._post(path, {}, origin="https://evil.example")[0], 403)
+        with patch("holocron.chatgpt_auth.urlopen", return_value=BytesIO(json.dumps(catalog).encode())):
+            status, _, page = self._post(path, {})
+        self.assertEqual(status, 200)
+        self.assertIn('<select id="rt-model" name="model"', page)
+        self.assertIn('<option value="fixture-fast"', page)
+        self.assertIn('<option value="fixture-careful"', page)
+        self.assertNotIn("not-listed", page)
+        self.assertNotIn("&lt;script&gt;", page)
+        self.assertNotIn("SUPER_SECRET_ACCESS_TOKEN_123", page)
+        self.assertIn("unavailable", page.lower())
+        form = next(dict(f["fields"]) for f in _extract_forms(page) if "model" in dict(f["fields"]))
+        form["model"] = "fixture-careful"
+        self.assertEqual(self._post("/settings", form)[0], 303)
+        self.assertIn("fixture-careful", self._get("/engine")[2])
+
+    def test_catalog_failure_does_not_change_settings_or_expose_provider_response(self):
+        self._enable_all()
+        with patch("holocron.chatgpt_auth.urlopen", side_effect=TimeoutError("secret-token")):
+            status, _, page = self._post("/engine/models", {})
+        self.assertEqual(status, 200)
+        self.assertIn("Could not refresh", page)
+        self.assertNotIn("secret-token", page)
+        self.assertIn("gpt-test-model", page)
+        self.stop_server()
+        self.start_server()
+        self.assertIn("gpt-test-model", self._get("/settings")[2])
+
+    def test_empty_model_catalog_explains_reconnection(self):
+        self._write_credentials()
+        with patch("holocron.chatgpt_auth.urlopen", return_value=BytesIO(b'{"models": []}')):
+            status, _, page = self._post("/engine/models", {})
+        self.assertEqual(status, 200)
+        self.assertIn("No models", page)
+        self.assertIn("eligibility", page)
+        self.assertIn("disabled>Enable analysis", page)
+
+    def test_missing_credentials_do_not_prevent_restricting_acquisition(self):
+        self._enable_all()
+        self.credentials.unlink()
+        fields = {"engine_setting": "respect_personal_robots", "respect_personal_robots": "yes"}
+        self.assertEqual(self._post("/settings", fields)[0], 303)
+        page = self._get("/engine")[2]
+        self.assertIn(">Strict</button>", page)
+        self.assertIn("Pause background analysis", page)
+
+    def test_model_refresh_never_forwards_plan_token_on_redirect(self):
+        self._write_credentials()
+        with patch("holocron.chatgpt_auth.urlopen", return_value=BytesIO(b'{"models": []}')) as transport:
+            self._post("/engine/models", {})
+        request = transport.call_args.args[0]
+        self.assertEqual(request.full_url, "https://api.openai.com/v1/models")
+        self.assertEqual(request.get_header("Authorization"), "Bearer SUPER_SECRET_ACCESS_TOKEN_123")
+        redirected = HTTPRedirectHandler().redirect_request(
+            request, None, 302, "Found", {}, "https://other.example/models")
+        self.assertFalse(redirected.has_header("Authorization"))
+
+    def test_setup_and_unrelated_save_survive_restart_and_reach_queued_work(self):
+        self.assertEqual(self._post("/capture/text", {
+            "source_text": "The project launched in June. A second phase starts in July.",
+            "coverage": "excerpt", "note": "PRIVATE_NOTE",
+        })[0], 303)
+        self._write_credentials()
+
+        def form(page, field):
+            return next(dict(f["fields"]) for f in _extract_forms(page)
+                        if field in dict(f["fields"]))
+
+        catalog = {"models": [{"visibility": "list", "slug": "fixture-fast"}]}
+        with patch("holocron.chatgpt_auth.urlopen", return_value=BytesIO(json.dumps(catalog).encode())):
+            page = self._post("/engine/models", {})[2]
+        model = form(page, "model")
+        model["model"] = "fixture-fast"
+        self.assertEqual(self._post("/settings", model)[0], 303)
+        page = self._get("/engine")[2]
+        enable = form(page, "analysis_enabled")
+        self.assertEqual(self._post("/settings", enable)[0], 400)
+        self.assertEqual(self._post("/settings", dict(enable, plan_consent="yes"))[0], 303)
+        # A stale form loaded before enabling analysis must not revert it.
+        self.assertEqual(self._post("/settings", dict(form(page, "timezone"), timezone="Europe/Madrid"))[0], 303)
+        self.stop_server()
+        self.start_server()
+        self.assertIn("Europe/Madrid", self._get("/engine")[2])
+        result = {
+            "brief_summary": "June launch.", "detailed_summary": "The project launched in June.",
+            "takeaways": [{"kind": "claim", "text": "The project launched in June."}],
+            "claims": [{"text": "The project launched in June.", "passage_id": 1}],
+            "topic": "Projects", "page_change": "The project launched in June.",
+        }
+        events = "".join("data: " + json.dumps(event) + "\n\n" for event in [
+            {"type": "response.output_text.delta", "delta": json.dumps(result)},
+            {"type": "response.completed"},
+        ])
+        with patch("urllib.request.urlopen", return_value=BytesIO(events.encode())) as provider:
+            self.assertEqual(process_next(self.database, app_managed=True,
+                                          runtime_credentials=self.credentials), "proposed")
+        payload = json.loads(provider.call_args.args[0].data)
+        self.assertEqual(payload["model"], "fixture-fast")
+        self.assertNotIn("PRIVATE_NOTE", str(payload))
+        self.assertIn("June launch.", self._get("/analyses/1")[2])
+
     def test_truthful_live_statuses_and_pause_redaction(self):
         # 1. Fresh DB -> Paused
-        _, _, body = self._get("/")
-        drawer = _extract_drawer_html(body)
+        _, _, body = self._get("/engine")
         self.assertIn("Engine paused", body)
-        self.assertIn("Paused", drawer)
-        self.assertIn("0 / uncapped", drawer)
+        self.assertIn("Paused", body)
+        self.assertIn("0 / uncapped", body)
 
         # 2. Enabled + idle -> Running
         self._enable_all(workload_cap=12)
-        _, _, body = self._get("/")
-        drawer = _extract_drawer_html(body)
+        _, _, body = self._get("/engine")
         self.assertIn("Engine running", body)
-        self.assertIn("Running", drawer)
-        self.assertIn("0 / 12", drawer)
+        self.assertIn("Running", body)
+        self.assertIn("0 / 12", body)
 
         # 3. Enabled + blocked items (no running jobs) -> X need 5s fix
         now = datetime.now(timezone.utc)
@@ -229,7 +338,7 @@ class EngineDrawerHTTPTest(unittest.TestCase):
                     "INSERT INTO jobs (item_id, status, created_at, last_error) VALUES (?, 'needs_owner_action', ?, 'HTTP 403')",
                     (idx, now_iso),
                 )
-        _, _, body = self._get("/")
+        _, _, body = self._get("/engine")
         self.assertIn("2 need 5s fix", body)
 
         # 4. Enabled + waiting/running job -> Working
@@ -247,11 +356,10 @@ class EngineDrawerHTTPTest(unittest.TestCase):
                 "INSERT INTO analysis_admissions (job_id, admitted_at) VALUES (3, ?)",
                 (now_iso,),
             )
-        _, _, body = self._get("/")
-        drawer = _extract_drawer_html(body)
+        _, _, body = self._get("/engine")
         self.assertIn("Engine working", body)
-        self.assertIn("Working", drawer)
-        self.assertIn("1 / 12", drawer)
+        self.assertIn("Working", body)
+        self.assertIn("1 / 12", body)
 
         # 5. Provider auth pause / provider pause overrides live status & redacts tokens
         retry_at = (now + timedelta(hours=1)).isoformat()
@@ -268,15 +376,14 @@ class EngineDrawerHTTPTest(unittest.TestCase):
                 "UPDATE runtime_settings SET last_analysis_error = ? WHERE id = 1",
                 ("Error access_token=SECRET_VALUE_999",),
             )
-        _, _, body = self._get("/")
-        drawer = _extract_drawer_html(body)
+        _, _, body = self._get("/engine")
         self.assertIn("Engine paused · alert", body)
         self.assertIn("Alert", body)
-        self.assertNotIn("eyJhbGciOiJIUzI1NiJ9", drawer)
-        self.assertNotIn("sk-secret-token-xyz", drawer)
-        self.assertNotIn("SECRET_VALUE_999", drawer)
-        self.assertIn("&lt;x&gt;", drawer)
-        self.assertIn(retry_at, drawer)
+        self.assertNotIn("eyJhbGciOiJIUzI1NiJ9", body)
+        self.assertNotIn("sk-secret-token-xyz", body)
+        self.assertNotIn("SECRET_VALUE_999", body)
+        self.assertIn("&lt;x&gt;", body)
+        self.assertIn(retry_at, body)
 
         self.assertEqual(self._get("/engine/status", password=None)[0], 401)
         status, headers, raw = self._get("/engine/status")
@@ -330,28 +437,27 @@ class EngineDrawerHTTPTest(unittest.TestCase):
                 (now_iso,),
             )
 
-        _, _, body = self._get("/")
-        drawer = _extract_drawer_html(body)
-        self.assertIn("gpt-test-model", drawer)
-        self.assertIn("Connected", drawer)
+        _, _, body = self._get("/engine")
+        self.assertIn("gpt-test-model", body)
+        self.assertIn("Connected", body)
         self.assertNotIn(secret_tok, body)
         self.assertNotIn(str(self.credentials), body)
         # Separate honest buckets: measured (1,200/300/1,500), estimated (~400/~100), unavailable (1)
-        self.assertIn("1,200", drawer)
-        self.assertIn("300", drawer)
-        self.assertIn("1,500", drawer)
-        self.assertIn("~400", drawer)
-        self.assertIn("~100", drawer)
-        self.assertIn("1 attempt", drawer)
-        self.assertIn("Measured", drawer)
-        self.assertIn("Local estimate", drawer)
-        self.assertIn("Unavailable", drawer)
-        self.assertNotIn("1,600", drawer)  # Never merge measured + estimated!
+        self.assertIn("1,200", body)
+        self.assertIn("300", body)
+        self.assertIn("1,500", body)
+        self.assertIn("~400", body)
+        self.assertIn("~100", body)
+        self.assertIn("1 attempt", body)
+        self.assertIn("Measured", body)
+        self.assertIn("Local estimate", body)
+        self.assertIn("Unavailable", body)
+        self.assertNotIn("1,600", body)  # Never merge measured + estimated!
 
     def test_stale_depth_form_preserves_current_policy(self):
         self._enable_all(workload_cap=10)
-        _, _, body = self._get("/")
-        forms = _extract_forms(_extract_drawer_html(body))
+        _, _, body = self._get("/engine")
+        forms = _extract_forms(body)
         stale = next(dict(f["fields"]) for f in forms if f["attrs"].get("data-form") == "depth")
         self.assertEqual(self._post("/settings", {
             "respect_personal_robots": "yes", "auto_approve_personal_links": "no",
@@ -372,18 +478,17 @@ class EngineDrawerHTTPTest(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertNotIn('id="engine-drawer"', body)
 
-    def test_smart_error_drawer_uses_credentials_and_returns_to_item(self):
+    def test_smart_error_links_to_engine(self):
         self._write_credentials()
         self.assertEqual(self._post("/capture", {"url": "https://example.com/post"})[0], 303)
         status, _, body = self._post("/items/1/recover/smart", {"smart_input": ""})
         self.assertEqual(status, 400)
-        drawer = _extract_drawer_html(body)
-        self.assertIn("Resume analysis", drawer)
-        self.assertIn('name="return_to" value="/items/1?engine=1"', drawer)
+        self.assertIn('href="/engine"', body)
+        self.assertNotIn('name="plan_consent"', body)
 
     def test_mobile_pill_includes_admissions(self):
         self._enable_all(workload_cap=10)
-        _, _, body = self._get("/")
+        _, _, body = self._get("/engine")
         self.assertIn("0 / 10", body.split('id="mob-engine-pill"')[1].split("</a>")[0])
 
     def test_partial_updates_preserve_background_work_and_persist_across_restart(self):
@@ -402,22 +507,21 @@ class EngineDrawerHTTPTest(unittest.TestCase):
                 (now_iso,),
             )
 
-        _, _, body = self._get("/")
-        drawer = _extract_drawer_html(body)
-        forms = [f for f in _extract_forms(drawer) if f["attrs"].get("action") == "/settings"]
+        _, _, body = self._get("/engine")
+        forms = [f for f in _extract_forms(body) if f["attrs"].get("action") == "/settings"]
 
-        # Helper to find the drawer form matching a target field value.
+        # Helper to find the Engine form matching a target field value.
         def find_form(key, val):
             for form in forms:
                 if dict(form["fields"]).get(key) == val:
                     return dict(form["fields"])
-            self.fail(f"No drawer /settings form found with {key}={val!r}")
+            self.fail(f"No Engine /settings form found with {key}={val!r}")
 
         # 1. Toggle auto_approve_personal_links off
         auto_off = find_form("auto_approve_personal_links", "no")
         st, hdrs, _ = self._post("/settings", auto_off)
         self.assertEqual(st, 303)
-        self.assertEqual(hdrs.get("Location"), "/?engine=1")
+        self.assertEqual(hdrs.get("Location"), "/engine#acquisition")
         with app.connect(self.database) as conn:
             s = runtime.settings(conn)
         self.assertTrue(s["analysis_enabled"])
@@ -426,12 +530,12 @@ class EngineDrawerHTTPTest(unittest.TestCase):
         self.assertFalse(s["respect_personal_robots"])
 
         # 2. Toggle respect_personal_robots on
-        _, _, body = self._get("/")
-        forms = [f for f in _extract_forms(_extract_drawer_html(body)) if f["attrs"].get("action") == "/settings"]
+        _, _, body = self._get("/engine")
+        forms = [f for f in _extract_forms(body) if f["attrs"].get("action") == "/settings"]
         robots_on = find_form("respect_personal_robots", "yes")
         st, hdrs, _ = self._post("/settings", robots_on)
         self.assertEqual(st, 303)
-        self.assertEqual(hdrs.get("Location"), "/?engine=1")
+        self.assertEqual(hdrs.get("Location"), "/engine#acquisition")
         with app.connect(self.database) as conn:
             s = runtime.settings(conn)
         self.assertTrue(s["analysis_enabled"])
@@ -440,13 +544,13 @@ class EngineDrawerHTTPTest(unittest.TestCase):
         self.assertTrue(s["respect_personal_robots"])
 
         # 3. Change explanation depth to deep
-        _, _, body = self._get("/")
-        forms = [f for f in _extract_forms(_extract_drawer_html(body)) if f["attrs"].get("action") == "/settings"]
+        _, _, body = self._get("/engine")
+        forms = [f for f in _extract_forms(body) if f["attrs"].get("action") == "/settings"]
         depth_form = next(dict(f["fields"]) for f in forms if f["attrs"].get("data-form") == "depth")
         depth_form["explanation_depth"] = "deep"
         st, hdrs, _ = self._post("/settings", depth_form)
         self.assertEqual(st, 303)
-        self.assertEqual(hdrs.get("Location"), "/?engine=1")
+        self.assertEqual(hdrs.get("Location"), "/engine#setup")
 
         # Restart server and verify everything persisted without replaying blocked job.
         self.stop_server()
@@ -461,13 +565,13 @@ class EngineDrawerHTTPTest(unittest.TestCase):
         self.assertEqual(s["explanation_depth"], "deep")
         self.assertEqual(job_status, "needs_owner_action")
 
-        # 4. Pause analysis from drawer while preserving discovery and personal policies.
-        _, _, body = self._get("/")
-        forms = [f for f in _extract_forms(_extract_drawer_html(body)) if f["attrs"].get("action") == "/settings"]
+        # 4. Pause analysis from Engine while preserving discovery and personal policies.
+        _, _, body = self._get("/engine")
+        forms = [f for f in _extract_forms(body) if f["attrs"].get("action") == "/settings"]
         pause_form = find_form("analysis_enabled", "no")
         st, hdrs, _ = self._post("/settings", pause_form)
         self.assertEqual(st, 303)
-        self.assertEqual(hdrs.get("Location"), "/?engine=1")
+        self.assertEqual(hdrs.get("Location"), "/engine#setup")
         with app.connect(self.database) as conn:
             s = runtime.settings(conn)
         self.assertFalse(s["analysis_enabled"])
@@ -477,8 +581,8 @@ class EngineDrawerHTTPTest(unittest.TestCase):
         self.assertEqual(s["explanation_depth"], "deep")
 
         # 5. Resume form requires explicit unchecked plan_consent checkbox.
-        _, _, body = self._get("/")
-        forms = [f for f in _extract_forms(_extract_drawer_html(body)) if f["attrs"].get("action") == "/settings"]
+        _, _, body = self._get("/engine")
+        forms = [f for f in _extract_forms(body) if f["attrs"].get("action") == "/settings"]
         resume_form = find_form("analysis_enabled", "yes")
         self.assertNotIn("plan_consent", resume_form)
         st400, _, err_body = self._post("/settings", resume_form)
@@ -488,7 +592,7 @@ class EngineDrawerHTTPTest(unittest.TestCase):
         resume_form["plan_consent"] = "yes"
         st, hdrs, _ = self._post("/settings", resume_form)
         self.assertEqual(st, 303)
-        self.assertEqual(hdrs.get("Location"), "/?engine=1")
+        self.assertEqual(hdrs.get("Location"), "/engine#setup")
         self.stop_server()
         self.start_server()
         with app.connect(self.database) as conn:
@@ -511,16 +615,15 @@ class EngineDrawerHTTPTest(unittest.TestCase):
                 self.assertEqual(st, 303)
                 self.assertEqual(hdrs.get("Location"), "/settings")
 
-        # Seed a personal approved host and verify drawer renders strict /hosts/revoke form (host only).
+        # Seed a personal approved host and verify Engine renders strict /hosts/revoke form (host only).
         with app.connect(self.database) as conn:
             conn.execute(
                 "INSERT INTO personal_approved_hosts (host, approved_at, reason) VALUES (?, ?, ?)",
                 ("legacy.example", "2026-12-19T00:00:00+00:00", "plain_http"),
             )
-        _, _, body = self._get("/")
-        drawer = _extract_drawer_html(body)
-        self.assertIn("legacy.example", drawer)
-        revoke_forms = [f for f in _extract_forms(drawer) if f["attrs"].get("action") == "/hosts/revoke"]
+        _, _, body = self._get("/engine")
+        self.assertIn("legacy.example", body)
+        revoke_forms = [f for f in _extract_forms(body) if f["attrs"].get("action") == "/hosts/revoke"]
         self.assertEqual(len(revoke_forms), 1)
         revoke_fields = dict(revoke_forms[0]["fields"])
         self.assertEqual(set(revoke_fields), {"csrf_token", "host"})
@@ -555,7 +658,7 @@ class EngineDrawerHTTPTest(unittest.TestCase):
         self.assertIn('id="first-run-setup-card"', home)
         self.assertIn("chatgpt_auth sign-in", home)
         self.assertIn("data-dismiss-setup", home)
-        self.assertIn("data-open-engine", home)
+        self.assertIn('href="/engine">Open Engine', home)
         self.assertNotIn("Background analysis is paused", home.split("<main", 1)[1].split("</main>", 1)[0])
 
         _, _, library = self._get("/library")

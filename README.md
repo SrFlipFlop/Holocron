@@ -35,18 +35,30 @@ export HOLOCRON_PASSWORD='choose-a-long-private-password'
 
 Open `http://127.0.0.1:8765/` and sign in as `owner` with that password. Use **Home** to capture links and private notes, **Library** to search and **Sources** to register discovery connectors. SQLite stores the workspace and settings in `data/holocron.sqlite3` by default (`--database PATH` selects another).
 
+### Capture a link, a batch or a post
+
+Use the top bar, Inbox or mobile **+**. A single public URL saves immediately. For a batch, enter one URL per line and check the preview before saving. The report links saved items and lets you correct rejected lines separately. Paste prose to review the text, edit the attribution and choose full, excerpt or abstract-only coverage. Cancel to leave the queue unchanged.
+
+For prose containing links, choose selected URLs alone to discard the prose, or open **Social post** to keep it. Choose the article destination separately from the optional post permalink.
+
+- **Article only** keeps the post as discovery context. The worker must acquire the article before it can analyze it.
+- **Post only** analyzes only the supplied text with the coverage you confirm.
+- **Both** links two items, each with its own evidence and citations. If acquisition is blocked, open the article to retry or supply evidence.
+
+The worker excludes private notes from source analysis. Keep personal commentary in the private note field. A repeated URL reuses the source item. Without a permalink, repeated social posts are matched by normalized text.
+
 ### Which links fetch automatically?
 
 On a fresh database **Background analysis** and **discovery** are off. **Engine paused still allows personal captures to fetch and retain content** while the app runs. Check access and retention rights before submitting a link. To require approval for unfamiliar hosts, turn off auto-approval before capturing.
 
-Open **Engine** in the desktop sidebar or the mobile bottom bar. The drawer shows two independent personal settings.
+Open **Engine** from the desktop sidebar, mobile status indicator or bottom bar. Bookmark `/engine` for direct access. Existing `/settings` links open the same page. Under **Acquisition**, two switches control personal captures independently.
 
 - **Auto-approve personal links** starts **On**. Ordinary public HTTPS DNS names on port 443 qualify per request, including a fresh check at each redirect. This adds nothing to your saved approvals. Unapproved plain HTTP hosts, public IP literals, internationalized names and uncertain hosts require review. Private network and unsafe destinations remain blocked.
 - **Respect robots.txt (personal)** starts **Off**. Personal requests skip both robots lookups and cached decisions. Choose **Strict** to check every hop. This works independently of host approval.
 
 Changes persist across restarts and apply when the worker next claims a job. They do not replay blocked jobs. Older queued captures can retain their previous restrictions until you explicitly retry or refresh them.
 
-**Discovery is separate.** Register and approve the connector under **Sources**. Enable scheduled discovery in **Engine → Full Settings**. Personal switches and personal host approvals never authorize discovery. For publisher article fetches from promoted discoveries, add the exact host to **Approved publisher hosts** in Full Settings. Strict robots checks still apply. Connectors that use retained metadata for analysis need no article fetch.
+**Discovery is separate.** Register and approve the connector under **Sources**. Enable scheduled discovery in **Engine → Discovery**. Personal switches and personal host approvals never authorize discovery. For publisher article fetches from promoted discoveries, add the exact host to **Approved publisher hosts** in Discovery. Strict robots checks still apply. Connectors that use retained metadata for analysis need no article fetch.
 
 ### Enable analysis
 
@@ -54,10 +66,12 @@ Sign in once using Holocron's own official ChatGPT plan-usage flow:
 
 ```bash
 .venv/bin/python -m holocron.chatgpt_auth sign-in
-.venv/bin/python -m holocron.chatgpt_auth models
 ```
 
-Complete browser consent, then choose an available model in **Settings**. Grant plan usage consent and enable background analysis. The app then processes queued items sequentially without manual worker commands. Private capture notes stay outside model requests. Observed provider limits and authentication failures remain visible in Backlog; pause processing or retry after resolving an issue.
+1. Complete consent in your browser. Open **Engine → Setup** and choose **Refresh models**. This checks account access without sending a source for analysis. You can also list models with `.venv/bin/python -m holocron.chatgpt_auth models`.
+2. Select a listed model and choose **Save model**. Save your preferred explanation depth separately. Changes apply when the worker picks up the next analysis, including previously queued work. A failed refresh keeps your saved choice.
+3. Review the ChatGPT plan usage checkbox and choose **Enable analysis**. While the app runs, queued items process one at a time. Private capture notes stay outside model requests.
+4. Open **Queue & usage** to check progress, observed resets and limits. **Pause background analysis** stops new admissions. Active work can finish. For authentication failures, repeat sign-in, refresh models and use **Retry job** in **Queue & retries**. For a provider limit, wait until the displayed reset or check your allowance before retrying if no reset was supplied.
 
 When strict robots checks apply, a matching explicit Disallow prevents fetching. A validated `robots.txt` HTTP 404 or 410 is treated as no published rules and permits the already-approved public fetch; this does not establish retention rights. Robots 401/403 remain access blocks, 429 waits with any observed Retry-After, and 5xx, timeout, DNS and TLS transport failures remain retryable; certificate verification failures require owner action. Other robots errors remain failures. Article 404/410 still fails acquisition. Private item and Processing views identify the failed resource; use Retry job after resolving a block. Retrying preserves observed publisher retry times; an owner retry can clear the default wait after other transient failures.
 
@@ -164,3 +178,15 @@ Schedule that command conservatively alongside the publisher feed command. Each 
 Open **Sources** and enable the official CISA Known Exploited Vulnerabilities catalog after reviewing its CC0 data terms. Run `python3 -m holocron.kev --database data/holocron.sqlite3` from a timer (for example hourly); each invocation polls at most one due KEV source, with a daily minimum interval, a five-minute lease, a 20-second timeout, and a 10 MB / 20,000-record bound. Failures retain the previous valid catalog and use bounded exponential backoff; a longer server `Retry-After` takes precedence. Validators avoid downloading unchanged catalogs.
 
 Each CVE has one source item. New or changed records appear in the inbox without creating analysis jobs. The item retains every observed distinct record as an immutable structured source version, linked to the CISA catalog and its catalog version, release time and observation time. **Promote for analysis** processes the latest retained record through the existing cited proposal and owner review path. A later changed record can be promoted again; its earlier evidence remains linked under retained revisions. The worker uses the selected structured record rather than fetching generic catalog HTML. Polling observes current snapshots; edits made and reverted between polls cannot be recovered.
+
+### Antigravity availability
+
+**Unavailable for source analysis (#90).** Engine and the worker keep their existing ChatGPT path. Installing or signing in to agy grants Holocron no consent. The app does not probe the CLI, send it source data, switch providers or spend credits. Use of Antigravity for repository development is separate.
+
+On 2026-12-28 we checked the official CLI 1.6.4 help, model discovery and the documentation below without running application inference.
+
+- The [CLI reference](https://antigravity.google/docs/cli/reference/) covers installation checks (`agy --version`), sign-in status (`agy login --status`) and account-specific models (`agy models`). [Eligibility and billing](https://antigravity.google/docs/plans/) depend on the personal plan or managed account and administrator. A model listing alone cannot establish entitlement or cost. `agy usage --json` reports account quota where available. Missing usage is unknown, never zero or an estimate of per-attempt tokens.
+- [Headless mode](https://antigravity.google/docs/cli/headless/) supports `--print`, `--model`, `--output-format json`, `--json-schema` and `--print-timeout`. A successful exit can include denied tool calls. Session setting `useG1Credits: false` disables extra AI credits, without making pay-as-you-go accounts free.
+- **Blocker.** Even with a temporary working directory, `--no-server`, `--disable-slash-commands` and strict [tool permissions](https://antigravity.google/docs/permissions/), the CLI supports [global hooks](https://antigravity.google/docs/hooks/?tab=cli) in `~/.gemini/config/hooks.json`. These can run shell commands on prompt submission. The terminal sandbox limits commands and can be unavailable. We found no supported invocation that guarantees an authenticated, instruction-free and hook-free process with all tools disabled and no access to private files. A fake executable cannot establish those guarantees.
+
+Before enabling this provider, require a verifiable isolation boundary and billing mode, separate owner consent and a pinned model. Test cancellation, output bounds, hostile inputs, evidence validation, worker accounting and restart with an isolated fake CLI first. Live analysis requires separate authorization.

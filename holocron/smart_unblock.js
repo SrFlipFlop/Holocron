@@ -502,6 +502,42 @@
     };
   }
 
+  function initLargerDownloadForm(largerForm) {
+    if (!largerForm || (typeof largerForm.getAttribute === "function" && largerForm.getAttribute("data-larger-bound") === "1")) {
+      return;
+    }
+    if (typeof largerForm.setAttribute === "function") {
+      largerForm.setAttribute("data-larger-bound", "1");
+    }
+    var submitted = false;
+    var submitBtn = typeof largerForm.querySelector === "function"
+      ? largerForm.querySelector('button[type="submit"]')
+      : null;
+    var originalLabel = submitBtn ? submitBtn.textContent : "";
+    largerForm.addEventListener("submit", function (event) {
+      if (submitted) {
+        event.preventDefault();
+        return;
+      }
+      submitted = true;
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = "Queueing retry…";
+      }
+    });
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("pageshow", function (event) {
+        if (event && event.persisted) {
+          submitted = false;
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = originalLabel;
+          }
+        }
+      });
+    }
+  }
+
   var controllers = [];
   var listenersInstalled = false;
 
@@ -529,6 +565,12 @@
     var forms = typeof scope.querySelectorAll === "function"
       ? scope.querySelectorAll("[data-su-form]")
       : [];
+    var largerForms = typeof scope.querySelectorAll === "function"
+      ? scope.querySelectorAll("[data-larger-download-form]")
+      : [];
+    for (var lf = 0; lf < largerForms.length; lf += 1) {
+      initLargerDownloadForm(largerForms[lf]);
+    }
     var added = 0;
     for (var i = 0; i < forms.length; i += 1) {
       var ctrl = initSmartForm(forms[i]);
