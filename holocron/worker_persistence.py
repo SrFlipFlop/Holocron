@@ -70,6 +70,7 @@ def commit_consultation(database, attempt, validated, observation, clock):
             )
             return "superseded"
         now_iso = clock().isoformat()
+        observed_model = (observation or {}).get("model") or attempt.model
         connection.execute(
             "UPDATE consultations SET status=?, answer=?, uncertainty=?, citations_json=?, "
             "disagreement=?, weak_evidence=?, model=?, answered_at=? WHERE id=?",
@@ -80,7 +81,7 @@ def commit_consultation(database, attempt, validated, observation, clock):
                 json.dumps(validated["citations"], ensure_ascii=False),
                 int(validated["disagreement"]),
                 int(validated["weak_evidence"]),
-                attempt.model,
+                observed_model,
                 now_iso,
                 attempt.consultation_id,
             ),
@@ -115,7 +116,8 @@ def commit_exercise(database, attempt, validated, observation, clock):
                 outcome="Worker lease expired before commit; stale exercise discarded.",
             )
             return "superseded"
-        exercises.commit(connection, attempt.exercise_id, validated, model=attempt.model, now=clock().isoformat())
+        observed_model = (observation or {}).get("model") or attempt.model
+        exercises.commit(connection, attempt.exercise_id, validated, model=observed_model, now=clock().isoformat())
         connection.execute(
             "UPDATE jobs SET status='proposed', lease_until=NULL, claim_token=NULL, last_error=NULL, retry_at=NULL "
             "WHERE id=?",
@@ -152,11 +154,12 @@ def commit_analysis(database, attempt, *, version_id, result, passage_count,
                 observation=observation,
             )
             return "superseded"
+        observed_model = (observation or {}).get("model") or model
         inserted = connection.execute("INSERT OR IGNORE INTO analyses "
                            "(version_id, brief_summary, detailed_summary, model, prompt_version, created_at, explanation_depth) "
                            "VALUES (?, ?, ?, ?, 'analysis-v4', ?, ?)",
                            (version_id, result["brief_summary"], result["detailed_summary"],
-                            model, now, requested_depth)).rowcount
+                            observed_model, now, requested_depth)).rowcount
         analysis_id = connection.execute("SELECT id FROM analyses WHERE version_id = ?", (version_id,)).fetchone()[0]
         if inserted:
             for ordinal, takeaway in enumerate(result["takeaways"], 1):

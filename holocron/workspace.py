@@ -130,10 +130,14 @@ def _empty_shell():
         'auto_approve_personal_links': True,
         'respect_personal_robots': False,
         'explanation_depth': explanation_depth.DEFAULT,
+        'provider': 'chatgpt',
         'model': runtime.DEFAULT_MODEL,
+        'agy_model': '',
         'plan_consented_at': None,
+        'agy_consented_at': None,
         'personal_approved_hosts': [],
         'credentials_present': False,
+        'agy_token_present': False,
         'workload_cap': None,
         'admitted_24h': 0,
         'has_pause': False,
@@ -150,8 +154,9 @@ def _empty_shell():
     }
 
 
-def shell_context(connection, path='', *, credentials=None):
+def shell_context(connection, path='', *, credentials=None, agy_config=None):
     """Build bounded navigation, filter, and engine context for workspace.page."""
+    from . import agy_provider
     data = shell_summary(connection)
     location = urlsplit(path) if path else urlsplit('/')
     fields = parse_qs(location.query)
@@ -160,8 +165,10 @@ def shell_context(connection, path='', *, credentials=None):
         status_filter = ''
     topic_filter = fields.get('topic', [''])[0].strip() if location.path == '/' else ''
     search_query = fields.get('q', [''])[0].strip() if location.path in ('/library', '/search') else ''
+    agy_home = agy_config.agy_home if agy_config is not None else agy_provider.DEFAULT_AGY_HOME
     data.update(
         credentials_present=runtime.credentials_configured(credentials),
+        agy_token_present=agy_provider.token_present(agy_home),
         current_path=path or '/',
         status_filter=status_filter,
         topic_filter=topic_filter,
@@ -291,7 +298,17 @@ def engine_status(ctx):
     else:
         unavailable_text = 'None'
 
-    cred_label = 'Connected' if ctx['credentials_present'] else 'Not configured'
+    provider = ctx.get('provider') or 'chatgpt'
+    if provider == 'agy':
+        cred_label = 'Connected (isolated profile)' if ctx.get('agy_token_present') else 'Not configured'
+        active_model = ctx.get('agy_model') or 'Not selected'
+        provider_label = 'Google Antigravity (agy)'
+        auth_heading = 'Antigravity profile'
+    else:
+        cred_label = 'Connected' if ctx['credentials_present'] else 'Not configured'
+        active_model = ctx['model']
+        provider_label = 'ChatGPT plan'
+        auth_heading = 'ChatGPT credentials'
     if ctx['workload_cap']:
         usage_line = f"{ctx['admitted_24h']} / {ctx['workload_cap']} today"
     elif ctx['admitted_24h']:
@@ -312,7 +329,10 @@ def engine_status(ctx):
         ),
         "ready": ctx["ready_count"], "blocked": ctx["blocked_count"], "working": ctx["working_count"],
         "jobs": f'{ctx["waiting_count"]} waiting · {ctx["running_count"]} running',
-        "model": ctx["model"], "credentials": cred_label,
+        "provider": provider,
+        "provider_label": provider_label,
+        "auth_heading": auth_heading,
+        "model": active_model, "credentials": cred_label,
         "measured": measured_text, "estimated": estimated_text, "unavailable": unavailable_text,
         "local": _attempt_word(usage["no_inference_attempts"]),
     }
@@ -353,8 +373,9 @@ def engine_summary(ctx):
         '<h3>Usage &amp; limits</h3>'
         f'{alert("error", "eng-alert")}'
         '<dl class="eng-usage-list">'
+        f'<div class="eng-usage-row"><dt>Provider</dt><dd data-engine-value="provider">{_esc(status_info["provider_label"])}</dd></div>'
         f'<div class="eng-usage-row"><dt>Model</dt><dd data-engine-value="model">{_esc(status_info["model"])}</dd></div>'
-        f'<div class="eng-usage-row"><dt>ChatGPT credentials</dt><dd data-engine-value="credentials">{_esc(status_info["credentials"])}</dd></div>'
+        f'<div class="eng-usage-row"><dt>{_esc(status_info["auth_heading"])}</dt><dd data-engine-value="credentials">{_esc(status_info["credentials"])}</dd></div>'
         f'<div class="eng-usage-row"><dt>Daily admissions (24h)</dt>'
         f'<dd><span data-engine-value="admissions_text">{_esc(status_info["admissions_text"])}</span> (workload cap, not provider allowance)</dd></div>'
         f'<div class="eng-usage-row"><dt>Measured (provider-reported)</dt><dd data-engine-value="measured">{_esc(status_info["measured"])}</dd></div>'
@@ -372,18 +393,33 @@ def engine_summary(ctx):
     )
 
 
-def _render_first_run_setup(credentials_present, model):
+def _render_first_run_setup(credentials_present, model, *, provider="chatgpt"):
     step1_cls = 'setup-step done' if credentials_present else 'setup-step'
     step1_badge = '<span class="pill ready">Connected</span>' if credentials_present else '<span class="pill neutral">Step 1</span>'
-    step1_body = (
-        '<p class="muted">ChatGPT credential file detected. Refresh models in Engine to check account access.</p>'
-        if credentials_present
-        else (
-            '<p class="muted">Sign in once locally to connect your ChatGPT plan (no API key required):</p>'
-            '<code class="setup-code">python3 -m holocron.chatgpt_auth sign-in</code>'
-            '<code class="setup-code">python3 -m holocron.chatgpt_auth models</code>'
+    if provider == "agy":
+        step1_title = 'Connect Antigravity (agy)'
+        step1_body = (
+            '<p class="muted">Isolated Antigravity profile detected. Refresh models in Engine to check account access.</p>'
+            if credentials_present
+            else (
+                '<p class="muted">Sign in once locally to create an isolated Antigravity profile:</p>'
+                '<code class="setup-code">python3 -m holocron.agy_auth sign-in</code>'
+                '<code class="setup-code">python3 -m holocron.agy_auth models</code>'
+            )
         )
-    )
+        shown_model = model or 'Not selected'
+    else:
+        step1_title = 'Connect ChatGPT'
+        step1_body = (
+            '<p class="muted">ChatGPT credential file detected. Refresh models in Engine to check account access.</p>'
+            if credentials_present
+            else (
+                '<p class="muted">Sign in once locally to connect your ChatGPT plan (no API key required):</p>'
+                '<code class="setup-code">python3 -m holocron.chatgpt_auth sign-in</code>'
+                '<code class="setup-code">python3 -m holocron.chatgpt_auth models</code>'
+            )
+        )
+        shown_model = model
     return (
         '<section class="setup-card" id="first-run-setup-card" aria-label="First-run setup">'
         '<div class="setup-head">'
@@ -394,12 +430,12 @@ def _render_first_run_setup(credentials_present, model):
         '</div>'
         '<div class="setup-steps">'
         f'<article class="{step1_cls}">'
-        f'<div class="setup-step-top"><span class="setup-num">1</span><strong>Connect ChatGPT</strong>{step1_badge}</div>'
+        f'<div class="setup-step-top"><span class="setup-num">1</span><strong>{step1_title}</strong>{step1_badge}</div>'
         f'{step1_body}'
         '</article>'
         '<article class="setup-step">'
         '<div class="setup-step-top"><span class="setup-num">2</span><strong>Enable background processing</strong><span class="pill neutral">Step 2</span></div>'
-        f'<p class="muted">Choose a model and review plan usage before enabling analysis (current model: <code>{_esc(model)}</code>). You can pause anytime.</p>'
+        f'<p class="muted">Choose a model and review plan usage before enabling analysis (current model: <code>{_esc(shown_model)}</code>). You can pause anytime.</p>'
         '<div class="setup-actions">'
         '<a class="btn primary sm" href="/engine">Open Engine</a>'
         '</div>'
@@ -972,7 +1008,7 @@ def _topic(connection, name, proposals, pages, items):
     return name, body
 
 
-def render(connection, path, *, credentials=None, shell=None):
+def render(connection, path, *, credentials=None, shell=None, agy_config=None):
     """Return (title, body) for workspace routes; other readers return None."""
     location = urlsplit(path)
     if location.path not in ('/', '/inbox', '/topics', '/library', '/search'):
@@ -1155,19 +1191,29 @@ def render(connection, path, *, credentials=None, shell=None):
             '<a href="/review">Review</a> · <a href="/settings">Settings</a></p>'
             '</div>'
         )
-        credentials_present = runtime.credentials_configured(credentials)
+        from . import agy_provider
+        active_provider = snapshot.policy['provider']
+        if active_provider == 'agy':
+            agy_home = agy_config.agy_home if agy_config is not None else agy_provider.DEFAULT_AGY_HOME
+            auth_present = agy_provider.token_present(agy_home)
+            consented_at = snapshot.policy['agy_consented_at']
+            active_model = snapshot.policy['agy_model']
+        else:
+            auth_present = runtime.credentials_configured(credentials)
+            consented_at = snapshot.policy['plan_consented_at']
+            active_model = snapshot.policy['model']
         show_first_run = (
             not status_filter
             and not topic_filter
             and (
-                not credentials_present
-                or (not snapshot.policy['analysis_enabled'] and not snapshot.policy['plan_consented_at'])
+                not auth_present
+                or (not snapshot.policy['analysis_enabled'] and not consented_at)
             )
         )
         if not snapshot.policy['analysis_enabled'] and counts["running_count"]:
             body += '<p class="muted">An active analysis may finish.</p>'
         if show_first_run:
-            body += _render_first_run_setup(credentials_present, snapshot.policy['model'])
+            body += _render_first_run_setup(auth_present, active_model, provider=active_provider)
         if not status_filter and not topic_filter:
             body += reading.home_card(connection)
         show_strip = not topic_filter and status_filter in ('', 'blocked')

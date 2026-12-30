@@ -173,6 +173,9 @@ CREATE TABLE IF NOT EXISTS runtime_settings (
     auto_approve_personal_links INTEGER NOT NULL DEFAULT 1,
     respect_personal_robots INTEGER NOT NULL DEFAULT 0,
     model TEXT NOT NULL DEFAULT 'gpt-6.2-sol',
+    provider TEXT NOT NULL DEFAULT 'chatgpt',
+    agy_model TEXT NOT NULL DEFAULT '',
+    agy_consented_at TEXT,
     allowed_hosts TEXT NOT NULL DEFAULT '',
     plan_consented_at TEXT,
     hosts_approved_at TEXT,
@@ -507,6 +510,12 @@ def initialize_runtime(connection):
         connection.execute("ALTER TABLE runtime_settings ADD COLUMN mcp_token_hash TEXT NOT NULL DEFAULT ''")
     if "reading_budget_minutes" not in columns:
         connection.execute("ALTER TABLE runtime_settings ADD COLUMN reading_budget_minutes INTEGER NOT NULL DEFAULT 15")
+    if "provider" not in columns:
+        connection.execute("ALTER TABLE runtime_settings ADD COLUMN provider TEXT NOT NULL DEFAULT 'chatgpt'")
+    if "agy_model" not in columns:
+        connection.execute("ALTER TABLE runtime_settings ADD COLUMN agy_model TEXT NOT NULL DEFAULT ''")
+    if "agy_consented_at" not in columns:
+        connection.execute("ALTER TABLE runtime_settings ADD COLUMN agy_consented_at TEXT")
     connection.execute("INSERT OR IGNORE INTO runtime_settings (id) VALUES (1)")
     initialize_scheduling(connection)
 

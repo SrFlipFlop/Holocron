@@ -26,6 +26,7 @@ from .analysis_provider import (
     ANALYSIS_OUTPUT_SCHEMA, ProviderPause, chatgpt_analysis,
     _extract_http_error_code, _validate,
 )
+from .agy_provider import AgyConfig, agy_analysis
 
 
 def _read_public(url, max_bytes, *, html_only=True):
@@ -75,6 +76,8 @@ def _infer_provider_and_billing(analyzer, model, provider, billing_mode):
     if provider is None:
         if target is chatgpt_analysis:
             provider = "chatgpt"
+        elif target is agy_analysis:
+            provider = "agy"
         elif model == "fixture":
             provider = "fixture"
         else:
@@ -82,6 +85,8 @@ def _infer_provider_and_billing(analyzer, model, provider, billing_mode):
     if billing_mode is None:
         if provider == "chatgpt":
             billing_mode = "chatgpt_plan"
+        elif provider == "agy":
+            billing_mode = "antigravity_cli"
         elif provider == "fixture":
             billing_mode = "fixture"
         else:
@@ -89,15 +94,18 @@ def _infer_provider_and_billing(analyzer, model, provider, billing_mode):
     return provider, billing_mode
 
 
-def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fixture", *, acquire_only=False, provider=None, billing_mode=None, app_managed=False, runtime_credentials=None):
+def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fixture", *, acquire_only=False, provider=None, billing_mode=None, app_managed=False, runtime_credentials=None, agy_config=None, cancel_event=None):
     """Claim one eligible source analysis or topic compilation."""
     initialize(Path(database))
     if runtime_credentials is not None and not app_managed:
         raise ValueError("Runtime credentials require app-managed admission.")
-    if analyzer is None and not acquire_only and runtime_credentials is None:
+    if analyzer is None and not acquire_only and runtime_credentials is None and not app_managed:
         raise ValueError("Choose an enabled analyzer before processing.")
-    inferred_provider, inferred_billing = (("chatgpt", "chatgpt_plan") if runtime_credentials is not None else
-                                           _infer_provider_and_billing(analyzer, model, provider, billing_mode))
+    inferred_provider, inferred_billing = (
+        _infer_provider_and_billing(analyzer, model, provider, billing_mode)
+        if analyzer is not None or not app_managed
+        else ("chatgpt", "chatgpt_plan")
+    )
     started = datetime.now(timezone.utc)
     now = started.isoformat()
     lease_until = (started + timedelta(minutes=5)).isoformat()
@@ -115,10 +123,20 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
     current = claimed.policy
     scope = claimed.acquisition_scope
     requested_depth = current["explanation_depth"]
-    if runtime_credentials is not None or (app_managed and fetcher is fetch_public_source):
-        if runtime_credentials is not None:
+    if app_managed and not acquire_only and analyzer is None:
+        if current.get("provider") == "agy":
+            inferred_provider = "agy"
+            inferred_billing = "antigravity_cli"
+            model = current["agy_model"]
+            analyzer = partial(agy_analysis, model=model, config=agy_config or AgyConfig(), cancel_event=cancel_event)
+        else:
+            if runtime_credentials is None:
+                raise ValueError("ChatGPT credentials are required for ChatGPT analysis.")
+            inferred_provider = "chatgpt"
+            inferred_billing = "chatgpt_plan"
             model = current["model"]
             analyzer = partial(chatgpt_analysis, credentials=runtime_credentials, model=model)
+    if runtime_credentials is not None or (app_managed and fetcher is fetch_public_source):
         settings_hosts = frozenset(filter(None, current["allowed_hosts"].split(",")))
         if scope == "personal":
             personal_hosts = frozenset(
@@ -285,13 +303,17 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
 def main():
     parser = argparse.ArgumentParser(description="Process one waiting Holocron source item")
     parser.add_argument("--database", type=Path, default=Path("data/holocron.sqlite3"))
-    parser.add_argument("--provider", choices=["chatgpt"], required=True,
+    parser.add_argument("--provider", choices=["chatgpt", "agy"], required=True,
                         help="Explicitly authorize source text to be sent to this provider")
-    parser.add_argument("--model", required=True, help="A model slug returned by chatgpt_auth models")
+    parser.add_argument("--model", required=True, help="A model slug returned by chatgpt_auth or agy_auth models")
     parser.add_argument("--credentials", type=Path, default=Path("data/chatgpt-auth.json"))
+    parser.add_argument("--agy-home", type=Path, default=Path("data/agy-home"))
     args = parser.parse_args()
-    print(process_next(args.database, analyzer=partial(chatgpt_analysis, credentials=args.credentials, model=args.model),
-                       model=args.model), flush=True)
+    if args.provider == "agy":
+        analyzer = partial(agy_analysis, model=args.model, config=AgyConfig(agy_home=args.agy_home))
+    else:
+        analyzer = partial(chatgpt_analysis, credentials=args.credentials, model=args.model)
+    print(process_next(args.database, analyzer=analyzer, model=args.model), flush=True)
 
 
 if __name__ == "__main__":

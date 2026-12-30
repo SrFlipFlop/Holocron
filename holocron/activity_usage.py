@@ -27,6 +27,7 @@ _RATE_LIMIT_HEADERS = (
 
 BILLING_LABELS = {
     "chatgpt_plan": "ChatGPT plan (included; not separately billed)",
+    "antigravity_cli": "Antigravity CLI (account plan; overage credits disabled)",
     "separately_billed_api": "Separately billed API",
     "local_no_inference": "Local (no inference)",
     "fixture": "Fixture (unbilled)",
