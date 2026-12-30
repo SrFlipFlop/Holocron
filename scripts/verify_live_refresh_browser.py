@@ -158,7 +158,7 @@ def _verify_viewport(browser, name: str, viewport: dict[str, int]) -> None:
             page.goto(base + "/")
             assert page.evaluate("window.__holocronCspListenerInstalled")
             assert_layout_and_controls(page, viewport, f"{name}:home-queued")
-            expect(page.locator("#engine-drawer")).to_be_hidden()
+            expect(page.locator("#engine-summary")).to_have_count(0)
             card1 = page.locator(f'article.bento-card[data-item-id="{item1}"]')
             expect(card1).to_contain_text("Working")
             expect(page.locator('[data-live-region="home-items"]')).to_contain_text("Waiting for analysis")
@@ -177,7 +177,8 @@ def _verify_viewport(browser, name: str, viewport: dict[str, int]) -> None:
             w_thread.start()
             assert in_fetch.wait(timeout=10)
             expect(card1).to_contain_text("Acquiring readable source content", timeout=6000)
-            expect(page.locator("#engine-drawer")).to_be_hidden()
+            expect(page.locator("#engine-summary")).to_have_count(0)
+            assert page.url.rstrip("/") == base.rstrip("/")
             if is_desktop:
                 expect(page.locator("#drop-url")).to_have_value("https://unsaved.example/keep-me")
                 assert page.evaluate("document.activeElement && document.activeElement.id") == "drop-url"
@@ -185,7 +186,8 @@ def _verify_viewport(browser, name: str, viewport: dict[str, int]) -> None:
             rel_fetch.set()
             assert in_analyze.wait(timeout=10)
             expect(card1).to_contain_text("Analysis in progress", timeout=6000)
-            expect(page.locator("#engine-drawer")).to_be_hidden()
+            expect(page.locator("#engine-summary")).to_have_count(0)
+            assert page.url.rstrip("/") == base.rstrip("/")
 
             rel_analyze.set()
             w_thread.join(timeout=10)
@@ -207,16 +209,23 @@ def _verify_viewport(browser, name: str, viewport: dict[str, int]) -> None:
                 expect(page.locator('.mob-filter-bar [data-live-filter-count="working_count"]')).to_have_text("0")
             assert_layout_and_controls(page, viewport, f"{name}:home-ready")
 
-            # Open Engine drawer afterwards and verify consistent status/counts/usage.
+            # Navigate to the dedicated Engine page (#86) afterwards and verify consistent status/counts/usage
+            # plus live polling (including offline indicator on failure and recovery).
             trigger = "#sidebar-engine-trigger" if is_desktop else "#mob-engine-pill"
             page.locator(trigger).click()
-            drawer = page.locator("#engine-drawer")
-            expect(drawer).to_be_visible()
-            expect(drawer.locator('[data-engine-value="ready"]')).to_have_text("1")
-            expect(drawer.locator('[data-engine-value="working"]')).to_have_text("0")
-            expect(drawer.locator('[data-engine-value="admissions_text"]').first).to_contain_text("1 /")
-            page.keyboard.press("Escape")
-            expect(drawer).to_be_hidden()
+            summary = page.locator("#engine-summary")
+            expect(summary).to_be_visible()
+            expect(summary.locator('[data-engine-value="ready"]')).to_have_text("1")
+            expect(summary.locator('[data-engine-value="working"]')).to_have_text("0")
+            expect(summary.locator('[data-engine-value="admissions_text"]').first).to_contain_text("1 /")
+            allow_network_errors = True
+            page.route("**/engine/status*", lambda route: route.fulfill(status=503, body="down"))
+            page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+            expect(summary.locator("[data-engine-offline]")).to_be_visible(timeout=6000)
+            page.unroute("**/engine/status*")
+            page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+            expect(summary.locator("[data-engine-offline]")).to_be_hidden(timeout=6000)
+            allow_network_errors = False
 
             # ------------------------------------------------------------------
             # B. Filtered lists: item exits /?status=working & enters /?status=ready
@@ -480,7 +489,7 @@ def _verify_viewport(browser, name: str, viewport: dict[str, int]) -> None:
             expect(page.locator(".live-signed-out")).to_be_visible(timeout=6000)
             expect(page.locator(".live-signed-out")).to_contain_text("Session ended")
             expect(page.locator("#reader-overlay")).to_be_hidden()
-            expect(page.locator("#engine-drawer")).to_be_hidden()
+            expect(page.locator("#engine-summary")).to_have_count(0)
             if is_desktop:
                 expect(page.locator("#drop-url")).to_have_value("")
                 expect(page.locator("#global-search")).to_have_value("")

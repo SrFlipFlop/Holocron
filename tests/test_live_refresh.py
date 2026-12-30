@@ -202,6 +202,20 @@ class LiveRefreshHTTPTest(unittest.TestCase):
             conn.execute("UPDATE jobs SET priority=7 WHERE item_id=?", (item_id,))
         record("priority changed", q)
 
+        # #85 larger-download size limit block and one-time override
+        with app.connect(self.database) as conn:
+            conn.execute(
+                "UPDATE jobs SET blocked_size_limit=524288, blocked_size_declared=1048576 WHERE item_id=?",
+                (item_id,),
+            )
+        record("size limit recorded", q)
+        with app.connect(self.database) as conn:
+            conn.execute(
+                "UPDATE jobs SET next_max_bytes=4194304 WHERE item_id=?",
+                (item_id,),
+            )
+        record("larger download override set", q)
+
         # retry -> queued
         with app.connect(self.database) as conn:
             conn.execute("UPDATE source_items SET status='captured' WHERE id=?", (item_id,))
@@ -336,8 +350,18 @@ class LiveRefreshHTTPTest(unittest.TestCase):
                 self.assertIn("State: running", backlog)
                 self.assertIn(expected_stage, backlog)
 
+        # Engine routes (#86) allow same-origin live status polling without reader JS or data-live-route.
+        for route in ("/engine", "/settings"):
+            with self.subTest(engine_route=route):
+                st_e, hdrs_e, body_e = self._get(route)
+                self.assertEqual(st_e, 200)
+                self.assertEqual(hdrs_e.get("Content-Security-Policy"), expected_interactive_csp)
+                self.assertIn('id="engine-summary"', body_e)
+                self.assertNotIn("data-live-route=", body_e)
+                self.assertNotIn('src="/assets/workspace-reader.js"', body_e)
+
         # Non-live routes keep workspace CSP without connect-src, even with smart-unblock.js text.
-        for route in ("/settings", "/sources", "/topics"):
+        for route in ("/sources", "/topics"):
             with self.subTest(non_live=route):
                 st_n, hdrs_n, body_n = self._get(route)
                 self.assertEqual(st_n, 200)

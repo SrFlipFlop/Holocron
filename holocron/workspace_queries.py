@@ -222,7 +222,8 @@ def live_state_version(connection, *, item_id=None, status_data=None):
         "active_jobs",
         connection.execute(
             "SELECT id, item_id, status, attempts, retry_at, lease_until, priority, refresh_requested, "
-            "LENGTH(COALESCE(last_error, '')), COALESCE(blocked_host, '') "
+            "LENGTH(COALESCE(last_error, '')), COALESCE(blocked_host, ''), "
+            "blocked_size_limit, blocked_size_declared, next_max_bytes "
             "FROM jobs WHERE status NOT IN ('proposed', 'resolved', 'superseded') "
             "ORDER BY id DESC LIMIT 200"
         ).fetchall(),
@@ -279,7 +280,8 @@ def live_state_version(connection, *, item_id=None, status_data=None):
             "item_job",
             connection.execute(
                 "SELECT status, attempts, retry_at, lease_until, priority, refresh_requested, "
-                "LENGTH(COALESCE(last_error, '')), COALESCE(blocked_host, '') "
+                "LENGTH(COALESCE(last_error, '')), COALESCE(blocked_host, ''), "
+                "blocked_size_limit, blocked_size_declared, next_max_bytes "
                 "FROM jobs WHERE item_id=?",
                 (item_id,),
             ).fetchone(),

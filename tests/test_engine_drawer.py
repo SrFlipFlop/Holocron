@@ -167,9 +167,11 @@ class EnginePageHTTPTest(unittest.TestCase):
         self.assertEqual(s_status, 200)
         self.assertEqual(
             s_headers.get("Content-Security-Policy"),
-            "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; form-action 'self'; base-uri 'none'",
+            "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'",
         )
-        self.assertNotIn("connect-src", s_headers.get("Content-Security-Policy", ""))
+        src_status, src_headers, _ = self._get("/sources")
+        self.assertEqual(src_status, 200)
+        self.assertNotIn("connect-src", src_headers.get("Content-Security-Policy", ""))
         self.assertNotRegex(body, r"\bon(?:click|submit|input|change|keydown|keyup|load)\s*=")
 
         # Desktop expanded/collapsed trigger, mobile header pill, and mobile bottom tab.
