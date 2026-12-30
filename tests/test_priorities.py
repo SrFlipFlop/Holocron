@@ -104,7 +104,7 @@ class PrioritiesTest(unittest.TestCase):
         self.assertIn("Inactive: not used for suggestions", archive_part)
         self.assertIn(f'action="/priorities/{project}/restore"', archive_part)
         self.assertIn("Archived (1)", archive_part)
-        self.assertIn('<span class="muted side-count">3</span>', body)
+        self.assertIn('<span class="muted side-count" data-live-count="priorities_count">3</span>', body)
         self.assertIn("Rust and hardened allocators", active_part)
         for pid in (interest, goal, question):
             self.assertIn(f'action="/priorities/{pid}/archive"', active_part)

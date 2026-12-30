@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import compilation, consultation, exercises, priorities, ratings, reading, draft_review, learning, recall, revisits, acquisition_policy, mcp, processing_actions, topics, review, discovery, kev, source_links, activity, workspace, reader_ui, runtime, recovery_http, recovery_ui
+from . import compilation, consultation, exercises, priorities, ratings, reading, draft_review, learning, recall, revisits, acquisition_policy, mcp, processing_actions, topics, review, discovery, kev, source_links, activity, workspace, workspace_queries, reader_ui, runtime, recovery_http, recovery_ui
 from .workspace import page
 from . import capture_ui
 from .agy_provider import AgyConfig, DEFAULT_AGY_HOME
@@ -255,6 +255,14 @@ class CaptureHandler(BaseHTTPRequestHandler):
         ):
             self._discard_limit = _MAX_DISCARDED_BODY
             return True
+        if self.headers.get("X-Holocron-Live") == "1":
+            self.respond(
+                401,
+                json.dumps({"error": "Authentication required"}),
+                content_type="application/json; charset=utf-8",
+                csp="default-src 'none'",
+            )
+            return False
         self.respond(
             401,
             page("Sign in", "<p>Sign in as owner to view your private inbox.</p>", include_script=False),
@@ -263,13 +271,13 @@ class CaptureHandler(BaseHTTPRequestHandler):
         )
         return False
 
-    def respond(self, status, body, extra=None, *, content_type="text/html; charset=utf-8", csp=None):
+    def respond(self, status, body, extra=None, *, content_type="text/html; charset=utf-8", csp=None, allow_connect=False):
         csrf_token = getattr(self.server, "csrf_token", None)
         if body and csrf_token and content_type.startswith("text/html"):
             body = _inject_csrf_tokens(body, csrf_token)
         if csp is None:
             if isinstance(body, str) and content_type.startswith("text/html"):
-                if any(f'<script src="/assets/{name}.js" defer></script>' in body
+                if allow_connect or any(f'<script src="/assets/{name}.js" defer></script>' in body
                        for name in ("recovery-draft", "smart-unblock", "workspace-reader")):
                     csp = _INTERACTIVE_CSP
                 elif '<script src="/assets/workspace-shell.js"' in body:
@@ -338,10 +346,20 @@ class CaptureHandler(BaseHTTPRequestHandler):
         parsed_url = urlsplit(self.path)
         route = parsed_url.path
         if route == "/engine/status":
+            raw_item = parse_qs(parsed_url.query).get("item", [""])[0].strip()
+            item_id = (
+                int(raw_item)
+                if raw_item.isdigit() and raw_item.isascii() and len(raw_item) <= 19 and 0 < int(raw_item) <= 2**63 - 1
+                else None
+            )
             with connect(self.server.database) as connection:
                 ctx = workspace.shell_context(connection, credentials=self.server.credentials, agy_config=self.server.agy_config)
+                status_payload = workspace.engine_status(ctx)
+                status_payload["state_version"] = workspace_queries.live_state_version(
+                    connection, item_id=item_id, status_data=status_payload
+                )
             self.respond(
-                200, json.dumps(workspace.engine_status(ctx)),
+                200, json.dumps(status_payload),
                 content_type="application/json; charset=utf-8", csp="default-src 'none'",
             )
             return
@@ -428,15 +446,27 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 or reader_ui.render(connection, self.path)
             )
         if rendered is not None:
-            headers = None
-            item_route = re.fullmatch(r"/items/(\d+)", urlsplit(self.path).path)
-            if item_route:
-                with connect(self.server.database) as connection:
-                    job = connection.execute("SELECT status FROM jobs WHERE item_id=?", (item_route[1],)).fetchone()
-                    enabled = runtime.settings(connection)["analysis_enabled"]
-                if enabled and job and job[0] in ("waiting", "running"):
-                    headers = {"Refresh": "5"}
             route = urlsplit(self.path).path
+            item_route = re.fullmatch(r"/items/(\d+)", route)
+            live_route = ""
+            live_item_id = None
+            if route == "/":
+                live_route = "home"
+            elif route == "/inbox":
+                live_route = "inbox"
+            elif route in ("/library", "/search"):
+                live_route = "library"
+            elif item_route:
+                live_route = "item"
+                live_item_id = int(item_route[1])
+            live_version = ""
+            if live_route:
+                with connect(self.server.database) as connection:
+                    live_version = workspace_queries.live_state_version(
+                        connection,
+                        item_id=live_item_id,
+                        status_data=workspace.engine_status(shell),
+                    )
             active = ('/' if route == '/' else
                       '/review' if route.startswith(('/proposals/', '/review')) else
                       '/library' if route.startswith(('/pages/', '/library', '/search', '/consult', '/learn')) else
@@ -446,13 +476,46 @@ class CaptureHandler(BaseHTTPRequestHandler):
                       '/priorities' if route.startswith('/priorities') else
                       '/reading' if route == '/reading' else '')
             title, body = rendered
-            self.respond(200, page(title, body, active=active, shell=shell, include_reader=route in ("/", "/library", "/search")), headers)
+            self.respond(
+                200,
+                page(
+                    title,
+                    body,
+                    active=active,
+                    shell=shell,
+                    include_reader=route in ("/", "/library", "/search"),
+                    live_route=live_route,
+                    live_item_id=live_item_id,
+                    live_version=live_version,
+                ),
+                allow_connect=bool(live_route),
+            )
             return
         with connect(self.server.database) as connection:
             activity_page = activity.render(connection, self.path)
         if activity_page is not None:
+            route = urlsplit(self.path).path
+            is_live_backlog = route in ("/backlog", "/processing")
+            live_version = ""
+            if is_live_backlog:
+                with connect(self.server.database) as connection:
+                    live_version = workspace_queries.live_state_version(
+                        connection,
+                        status_data=workspace.engine_status(shell),
+                    )
             title, body = activity_page
-            self.respond(200, page(title, body, active="/backlog", shell=shell))
+            self.respond(
+                200,
+                page(
+                    title,
+                    body,
+                    active="/backlog",
+                    shell=shell,
+                    live_route="backlog" if is_live_backlog else "",
+                    live_version=live_version,
+                ),
+                allow_connect=is_live_backlog,
+            )
             return
         with connect(self.server.database) as connection:
             review_body = discovery.render(connection, self.path)

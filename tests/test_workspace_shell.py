@@ -306,12 +306,12 @@ class WorkspaceShellHTTPTest(unittest.TestCase):
         expected_reader_csp = (
             "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'"
         )
-        for route in ("/", "/library", "/settings", "/engine"):
+        for route in ("/", "/library", "/inbox", "/backlog", f"/items/{item_id}", "/settings", "/engine"):
             with self.subTest(route=route):
                 st, hdrs, _ = self._raw_get(route)
                 self.assertEqual(st, 200)
                 self.assertEqual(hdrs.get("Content-Security-Policy"), expected_reader_csp)
-        for route in ("/inbox", "/sources", "/backlog", f"/items/{item_id}"):
+        for route in ("/sources",):
             with self.subTest(route=route):
                 st, hdrs, _ = self._raw_get(route)
                 self.assertEqual(st, 200)
