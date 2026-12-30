@@ -571,6 +571,7 @@ def render(connection, path, *, now=None):
             )
             bill_short = {
                 "chatgpt_plan": "ChatGPT plan",
+                "antigravity_cli": "Antigravity CLI",
                 "separately_billed_api": "Separately billed API",
                 "local_no_inference": "Local",
                 "fixture": "Fixture",

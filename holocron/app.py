@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 from . import compilation, consultation, exercises, priorities, ratings, reading, draft_review, learning, recall, revisits, acquisition_policy, mcp, processing_actions, topics, review, discovery, kev, source_links, activity, workspace, workspace_queries, reader_ui, runtime, recovery_http, recovery_ui
 from .workspace import page
 from . import capture_ui
+from .agy_provider import AgyConfig, DEFAULT_AGY_HOME
 from .supervisor import Supervisor
 from .db import connect, initialize
 from .schema import CORE_SCHEMA as SCHEMA
@@ -162,6 +163,7 @@ class CaptureServer(ThreadingHTTPServer):
     database: Path
     password: str
     credentials: Path
+    agy_config: AgyConfig
     request_timeout: float
     csrf_secret: bytes
     csrf_token: str
@@ -331,9 +333,9 @@ class CaptureHandler(BaseHTTPRequestHandler):
 
     def show_engine(self, status=200, **options):
         with connect(self.server.database) as connection:
-            shell = workspace.shell_context(connection, "/engine", credentials=self.server.credentials)
+            shell = workspace.shell_context(connection, "/engine", credentials=self.server.credentials, agy_config=self.server.agy_config)
             body = runtime.render(connection, self.server.credentials, getattr(self.server, "supervisor", None),
-                                  summary=workspace.engine_summary(shell), **options)
+                                  summary=workspace.engine_summary(shell), agy_config=self.server.agy_config, **options)
         self.respond(status, page("Engine", body, active="/settings", shell=shell), csp=_INTERACTIVE_CSP)
 
     def do_GET(self):
@@ -351,7 +353,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 else None
             )
             with connect(self.server.database) as connection:
-                ctx = workspace.shell_context(connection, credentials=self.server.credentials)
+                ctx = workspace.shell_context(connection, credentials=self.server.credentials, agy_config=self.server.agy_config)
                 status_payload = workspace.engine_status(ctx)
                 status_payload["state_version"] = workspace_queries.live_state_version(
                     connection, item_id=item_id, status_data=status_payload
@@ -431,9 +433,9 @@ class CaptureHandler(BaseHTTPRequestHandler):
             self.show_engine()
             return
         with connect(self.server.database) as connection:
-            shell = workspace.shell_context(connection, self.path, credentials=self.server.credentials)
+            shell = workspace.shell_context(connection, self.path, credentials=self.server.credentials, agy_config=self.server.agy_config)
             rendered = (
-                workspace.render(connection, self.path, credentials=self.server.credentials, shell=shell)
+                workspace.render(connection, self.path, credentials=self.server.credentials, shell=shell, agy_config=self.server.agy_config)
                 or consultation.render(connection, self.path)
                 or learning.render(connection, self.path)
                 or exercises.render(connection, self.path)
@@ -708,12 +710,19 @@ class CaptureHandler(BaseHTTPRequestHandler):
             if self.path == "/engine/models":
                 if fields:
                     raise ValueError("Refresh models without additional settings.")
+                with connect(self.server.database) as connection:
+                    current_provider = runtime.settings(connection)["provider"]
                 try:
-                    models = runtime.discover_models(self.server.credentials)
-                except Exception:
-                    # Credential, refresh and catalog errors can contain private provider details.
-                    self.show_engine(error="Could not refresh models. Check the connection and owner-only file permissions, "
-                                           "sign in again if needed, then refresh. Saved settings are unchanged.")
+                    models = runtime.discover_models(self.server.credentials, provider=current_provider, agy_config=self.server.agy_config)
+                except Exception as exc:
+                    if current_provider == "agy":
+                        from .redaction import redact_text
+                        detail = redact_text(str(exc), max_len=220) or "Could not refresh Antigravity models."
+                        self.show_engine(error=f"{detail} Saved settings are unchanged.")
+                    else:
+                        # Credential, refresh and catalog errors can contain private provider details.
+                        self.show_engine(error="Could not refresh models. Check the connection and owner-only file permissions, "
+                                               "sign in again if needed, then refresh. Saved settings are unchanged.")
                 else:
                     self.show_engine(models=models)
                 return
@@ -742,7 +751,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     raise ValueError("Submit each setting once.")
                 raw_return_to = fields.pop("return_to", [None])[0]
                 with connect(self.server.database) as connection:
-                    saved = runtime.save(connection, {key: values[0] for key, values in fields.items()}, self.server.credentials)
+                    saved = runtime.save(connection, {key: values[0] for key, values in fields.items()}, self.server.credentials, agy_config=self.server.agy_config)
                 if wants_json:
                     self.respond(
                         200,
@@ -1076,7 +1085,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
         self.respond(303, "", {"Location": location})
 
 
-def create_server(host, port, database, password, *, credentials=Path("data/chatgpt-auth.json"), request_timeout=30):
+def create_server(host, port, database, password, *, credentials=Path("data/chatgpt-auth.json"), agy_home=DEFAULT_AGY_HOME, agy_config=None, request_timeout=30):
     if not password:
         raise ValueError("Set a nonempty owner password.")
     database = Path(database)
@@ -1087,6 +1096,7 @@ def create_server(host, port, database, password, *, credentials=Path("data/chat
     server.database = database
     server.password = password
     server.credentials = Path(credentials)
+    server.agy_config = agy_config or AgyConfig(agy_home=Path(agy_home))
     server.csrf_secret = os.urandom(32)
     server.csrf_token = hmac.new(server.csrf_secret, b"holocron-csrf-v1", hashlib.sha256).hexdigest()
     return server
@@ -1098,12 +1108,13 @@ def main():
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--database", type=Path, default=Path("data/holocron.sqlite3"))
     parser.add_argument("--credentials", type=Path, default=Path("data/chatgpt-auth.json"))
+    parser.add_argument("--agy-home", type=Path, default=DEFAULT_AGY_HOME)
     args = parser.parse_args()
     password = os.environ.get("HOLOCRON_PASSWORD")
     if not password:
         parser.error("set HOLOCRON_PASSWORD before starting")
-    with create_server(args.host, args.port, args.database, password, credentials=args.credentials) as server:
-        server.supervisor = Supervisor(args.database, args.credentials)
+    with create_server(args.host, args.port, args.database, password, credentials=args.credentials, agy_home=args.agy_home) as server:
+        server.supervisor = Supervisor(args.database, args.credentials, agy_config=server.agy_config)
         server.supervisor.start()
         print(f"Holocron listening on http://{args.host}:{server.server_port}", flush=True)
         try:

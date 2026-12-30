@@ -7,14 +7,21 @@ from .db import connect, initialize as initialize_app
 from .settings_store import settings
 from .redaction import redact_text
 from . import scheduling, worker, arxiv, discovery, hn, kev
+from .agy_provider import AgyConfig
 
 def _safe_error(error):
     return redact_text(str(error), max_len=200) or type(error).__name__
 
 
-def _default_analyzer(database, *, model, credentials, allowed_hosts):
+def _default_analyzer(database, *, model, credentials, allowed_hosts, agy_config=None, cancel_event=None):
     # The worker snapshots saved policy/model/hosts in the atomic claim transaction.
-    return worker.process_next(database, app_managed=True, runtime_credentials=credentials)
+    return worker.process_next(
+        database,
+        app_managed=True,
+        runtime_credentials=credentials,
+        agy_config=agy_config,
+        cancel_event=cancel_event,
+    )
 
 
 def _default_pollers():
@@ -32,9 +39,11 @@ class Supervisor:
         discovery_interval=60,
         analyzer=None,
         pollers=None,
+        agy_config=None,
     ):
         self.database = Path(database)
         self.credentials = Path(credentials)
+        self.agy_config = agy_config or AgyConfig()
         self.interval = max(0.01, float(interval))
         self.discovery_interval = max(0.01, float(discovery_interval))
         self._analyzer = analyzer
@@ -150,7 +159,8 @@ class Supervisor:
                     return "stopped"
             if not current["analysis_enabled"] or provider_paused or policy_wait:
                 acquired = worker.process_next(self.database,
-                    acquire_only=True, app_managed=True, runtime_credentials=self.credentials)
+                    acquire_only=True, app_managed=True, runtime_credentials=self.credentials,
+                    agy_config=self.agy_config)
                 if acquired != "idle":
                     self._record_status(column_prefix="analysis", status=acquired, error=None)
             if not current["analysis_enabled"]:
@@ -158,17 +168,28 @@ class Supervisor:
             if provider_paused:
                 return "idle"
             runner = self._analyzer or _default_analyzer
+            active_model = current["agy_model"] if current.get("provider") == "agy" else current["model"]
             # Admission is this check, serialized with stop(). Once admitted,
             # the runner may finish without holding the lifecycle lock.
             with self._lifecycle_lock:
                 if self._stop.is_set():
                     return "stopped"
-            outcome = runner(
-                self.database,
-                model=current["model"],
-                credentials=self.credentials,
-                allowed_hosts=allowed_hosts,
-            )
+            if self._analyzer is not None:
+                outcome = runner(
+                    self.database,
+                    model=active_model,
+                    credentials=self.credentials,
+                    allowed_hosts=allowed_hosts,
+                )
+            else:
+                outcome = runner(
+                    self.database,
+                    model=active_model,
+                    credentials=self.credentials,
+                    allowed_hosts=allowed_hosts,
+                    agy_config=self.agy_config,
+                    cancel_event=self._stop,
+                )
             status = str(outcome or "idle")[:60]
             self._record_status(column_prefix="analysis", status=status, error=None)
             return outcome

@@ -179,14 +179,43 @@ Open **Sources** and enable the official CISA Known Exploited Vulnerabilities ca
 
 Each CVE has one source item. New or changed records appear in the inbox without creating analysis jobs. The item retains every observed distinct record as an immutable structured source version, linked to the CISA catalog and its catalog version, release time and observation time. **Promote for analysis** processes the latest retained record through the existing cited proposal and owner review path. A later changed record can be promoted again; its earlier evidence remains linked under retained revisions. The worker uses the selected structured record rather than fetching generic catalog HTML. Polling observes current snapshots; edits made and reverted between polls cannot be recovered.
 
-### Antigravity availability
+### Google Antigravity (`agy`) analysis engine
 
-**Unavailable for source analysis (#90).** Engine and the worker keep their existing ChatGPT path. Installing or signing in to agy grants Holocron no consent. The app does not probe the CLI, send it source data, switch providers or spend credits. Use of Antigravity for repository development is separate.
+Holocron supports the official unmodified `agy` CLI as an **opt-in** background analysis engine alongside ChatGPT (#90). Existing databases default to ChatGPT and remain unchanged until the owner explicitly switches providers and consents. No automatic provider fallback ever occurs, and installing or signing in to `agy` grants Holocron no consent.
 
-On 2026-12-28 we checked the official CLI 1.6.4 help, model discovery and the documentation below without running application inference.
+#### Isolation boundary
 
-- The [CLI reference](https://antigravity.google/docs/cli/reference/) covers installation checks (`agy --version`), sign-in status (`agy login --status`) and account-specific models (`agy models`). [Eligibility and billing](https://antigravity.google/docs/plans/) depend on the personal plan or managed account and administrator. A model listing alone cannot establish entitlement or cost. `agy usage --json` reports account quota where available. Missing usage is unknown, never zero or an estimate of per-attempt tokens.
-- [Headless mode](https://antigravity.google/docs/cli/headless/) supports `--print`, `--model`, `--output-format json`, `--json-schema` and `--print-timeout`. A successful exit can include denied tool calls. Session setting `useG1Credits: false` disables extra AI credits, without making pay-as-you-go accounts free.
-- **Blocker.** Even with a temporary working directory, `--no-server`, `--disable-slash-commands` and strict [tool permissions](https://antigravity.google/docs/permissions/), the CLI supports [global hooks](https://antigravity.google/docs/hooks/?tab=cli) in `~/.gemini/config/hooks.json`. These can run shell commands on prompt submission. The terminal sandbox limits commands and can be unavailable. We found no supported invocation that guarantees an authenticated, instruction-free and hook-free process with all tools disabled and no access to private files. A fake executable cannot establish those guarantees.
+Earlier investigation (`issue-90-gate`) noted that invoking `agy` directly under the host `$HOME` loads global hooks (`~/.gemini/config/hooks.json`), plugins, MCP configs, and exposes private files. Holocron solves this technically by running **every** `agy` call inside a mandatory Linux `bwrap` (bubblewrap) namespace jail (`--unshare-all --share-net --die-with-parent --new-session --clearenv`):
 
-Before enabling this provider, require a verifiable isolation boundary and billing mode, separate owner consent and a pinned model. Test cancellation, output bounds, hostile inputs, evidence validation, worker accounting and restart with an isolated fake CLI first. Live analysis requires separate authorization.
+- Minimal read-only OS mounts only (`/usr`, `/lib*`, `/bin`, `/sbin`, and required `/etc` TLS/DNS/loader files); host `/home`, the repository, SQLite database, and ChatGPT credentials are not mounted.
+- A per-invocation ephemeral `HOME` (`/home/agy`) seeded only with Holocron's isolated `antigravity-oauth-token` (`0600`), synced back atomically with mode `0600` only if refreshed with valid JSON, then deleted.
+- Read-only empty `/home/agy/.gemini/config` (physically prevents `hooks.json`, plugins, and MCP configs) and read-only empty `/work`.
+- Headless defense-in-depth flags: `--no-server --disable-slash-commands --mode plan --model <pinned> --input-format stream-json --output-format stream-json --json-schema /cfg/schema.json --settings /cfg/settings.json --print-timeout <timeout>s`, with `useG1Credits: false`, `toolPermission: "strict"`, empty allow/ask lists, and wildcard deny rules for `read_file(*)`, `write_file(*)`, `command(*)`, `mcp(*)`, `read_url(*)`, `execute_url(*)`, and `download_url(*)`.
+- Any executed tool step reported in `stream-json` causes the result to be rejected.
+
+If `bwrap` or Linux user namespaces are unavailable, `agy` fails closed and refuses to run unsandboxed.
+
+#### Setup and switching
+
+1. Sign in to an isolated profile (separate from your personal `~/.gemini` and OS keyring):
+
+   ```bash
+   python3 -m holocron.agy_auth sign-in
+   python3 -m holocron.agy_auth status
+   python3 -m holocron.agy_auth models
+   ```
+
+   Pass `--agy-home PATH` to match `python3 -m holocron.app --agy-home PATH` if you use a custom location (default: `data/agy-home`).
+
+2. Open **Engine** (`/engine`), select **Google Antigravity (agy CLI)**, and click **Switch provider**. Switching pauses background analysis, clears the prior provider's pause, and preserves your ChatGPT model setting for switching back.
+3. Click **Refresh models**, choose and save a model, review the data-sent notice, check the Antigravity consent box, and click **Enable analysis**. ChatGPT credentials are not required when `agy` is selected.
+4. Switch back to **ChatGPT plan** at any time from **Engine**.
+
+#### Eligibility, usage signals and limitations
+
+- Model discovery uses `agy --no-server models` inside the jail. A model listing does not establish billing terms; `useG1Credits: false` disables paid AI credit overages, while account/PAYG billing still depends on your plan.
+- Token usage is recorded as `provider_reported` only when `agy` reports nonzero counts on a successful result; missing or zero counts are recorded as `unavailable` (never zero or locally estimated).
+- Affected tasks: source analyses, topic compilations, consultations and practical exercises. Private notes, repository files, host hooks and ChatGPT credentials are never sent.
+- Requires Linux with `bwrap` and user namespaces. Non-Linux hosts or environments blocking user namespaces cannot enable `agy`.
+- Network access uses `--share-net` so `agy` can reach Google APIs over HTTPS; `bwrap` alone cannot enforce per-destination egress filtering. Keep local services authenticated (Holocron and MCP require owner password/bearer token).
+- Automated tests (`tests/test_agy_provider.py`) verify the full flow using a fake `bwrap` and fake `agy` with an isolated database so tests stay runnable inside nested sandboxes. Real `/usr/bin/bwrap` kernel-namespace isolation was verified separately on Linux with a fake `agy`. Live provider inference calls require separate owner authorization.
