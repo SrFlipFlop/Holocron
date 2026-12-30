@@ -1044,6 +1044,8 @@ blockquote footer { font-size: 12px; color: var(--ink-3); }
    PROCESSING & USAGE (.pu-*) AND RUNTIME SETTINGS (.rt-*)
    ============================================================================ */
 .pu-wrap { display: grid; gap: 18px; width: 100%; }
+[data-live-region] { min-width: 0; }
+.pu-wrap > [data-live-region] { display: grid; gap: 18px; }
 .pu-card {
   min-width: 0;
   background: var(--surface);
@@ -1871,3 +1873,31 @@ body.resizing-sheet .sheet-resizer::after {
   .revisit-grid { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .revisit-actions .btn { flex: 1 1 100%; }
 }
+
+.live-stale-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin: 12px clamp(14px, 3vw, 28px) 0;
+  padding: 10px 14px;
+  border: 1px solid var(--gold-ring);
+  border-radius: 10px;
+  background: var(--gold-soft);
+  color: var(--ink);
+  font-size: 13px;
+  scroll-margin-top: 72px;
+}
+.live-stale-banner[hidden] { display: none; }
+.live-signed-out {
+  max-width: 520px;
+  margin: 24px 0;
+  padding: 18px 20px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--surface);
+  display: grid;
+  gap: 10px;
+}
+.live-signed-out h1, .live-signed-out p { margin: 0; }

@@ -64,7 +64,7 @@ def _analysis(connection, aid, version_id, coverage=None):
     body += '<h2>Takeaways</h2><ol class="hr-takeaways">'
     for kind, text in connection.execute('SELECT kind,text FROM takeaways WHERE analysis_id=? ORDER BY ordinal', (aid,)):
         body += f'<li><span class="hr-type">{esc(kind)}</span>{esc(text)}</li>'
-    body += '</ol><details><summary>Detailed summary</summary><pre>' + esc(detailed) + '</pre></details>'
+    body += '</ol><details data-details-key="detailed-summary"><summary>Detailed summary</summary><pre>' + esc(detailed) + '</pre></details>'
     body += '<h2>Claims and source passages</h2>'
     for text, passage_id, passage in connection.execute(
             'SELECT c.text,p.id,p.text FROM claims c LEFT JOIN passages p ON p.version_id=? '
@@ -101,7 +101,9 @@ def _reader(
     linked_origins = source_links.linked_origins(connection, item_id) if analysis_id is None else []
     social_context = social.get_context(connection, item_id) if analysis_id is None else None
     origin_social = social.linked_contexts(connection, [o[0] for o in linked_origins]) if linked_origins else {}
-    body = f'<div class="hr-kicker">Source reader · {"Historical analysis" if analysis_id else "Retained source item"}</div><h1>{esc(title)}</h1>'
+    live_item = analysis_id is None
+    body = '<div data-live-region="item-header">' if live_item else ''
+    body += f'<div class="hr-kicker">Source reader · {"Historical analysis" if analysis_id else "Retained source item"}</div><h1>{esc(title)}</h1>'
     if version:
         body += (f'<p class="hr-byline">{esc(version[2])} · {esc(version[3] or "Publication date not retained")}<br>'
                  f'Observed {esc(version[4])} · <a href="/sources/{version[0]}">Retained source version #{version[0]}</a></p>')
@@ -127,6 +129,8 @@ def _reader(
         body += (f'<div class="hr-notice"><h2>Resolved to direct source</h2>'
                  f'<p>This capture is linked to <a href="/items/{tid}">{esc(ttitle)}</a> ({esc(tstate)}). '
                  'Your original encounter and personal notes remain retained here and on the linked source item.</p></div>')
+    if live_item:
+        body += '</div><div data-live-region="item-content">'
     latest_coverage = None
     latest_provenance = None
     if version:
@@ -137,7 +141,7 @@ def _reader(
             else ''
         )
         body += f'<p class="hr-notice">{origin_label}{esc(_coverage_explanation(latest_coverage))}</p>'
-        body += '<details open><summary>Retained readable content</summary>'
+        body += '<details open data-details-key="retained-content"><summary>Retained readable content</summary>'
         for pid, text in connection.execute('SELECT id,text FROM passages WHERE version_id=? ORDER BY ordinal', (version[0],)):
             body += f'<p id="retained-passage-{pid}">{esc(text)} <a href="/sources/{version[0]}#passage-{pid}">Exact passage</a></p>'
         body += '</details>'
@@ -161,6 +165,8 @@ def _reader(
         body += _analysis(connection, aid, version[0], coverage=latest_coverage)
     elif not resolved_target and not (social_context and social_context['resolution_state'] == 'needs_selection'):
         body += '<div class="hr-notice"><h2>Waiting for analysis</h2><p>No summary or takeaways have been generated for this retained item.</p></div>'
+    if live_item:
+        body += '</div><div data-live-region="item-recovery">'
     if (
         analysis_id is None
         and not resolved_target
@@ -249,10 +255,10 @@ def _reader(
             if prominent:
                 body += smart_card
             else:
-                body += f'<details class="hr-history"><summary>Manual recovery: link direct source or paste text</summary>{smart_card}</details>'
+                body += f'<details class="hr-history" data-details-key="manual-recovery"><summary>Manual recovery: link direct source or paste text</summary>{smart_card}</details>'
     # Capture notes belong to the item; historical analyses intentionally retain their own source context.
     if analysis_id is None:
-        body += '<section class="hr-note"><h2>Personal notes · yours</h2>'
+        body += '</div><div data-live-region="item-notes"><section class="hr-note"><h2>Personal notes · yours</h2>'
         captures = connection.execute('SELECT original_url,note,provenance,captured_at FROM captures WHERE item_id=? ORDER BY id', (item_id,)).fetchall()
         notes: list[tuple[str, tuple[int, str] | None]] = [(note, None) for _, note, _, _ in captures if note]
         origin_labels = {}
@@ -308,7 +314,7 @@ def _reader(
                     body += '</p>'
                 body += '</li>'
             body += '</ol></section>'
-        body += '<details class="hr-history"><summary>Capture history</summary><ol>'
+        body += '<details class="hr-history" data-details-key="capture-history"><summary>Capture history</summary><ol>'
         for url, note, provenance, at in captures:
             body += f'<li><strong>{esc(provenance[:1].upper() + provenance[1:])}</strong> · {esc(at)}'
             if url:
@@ -319,6 +325,7 @@ def _reader(
             body += f'<p>Note: {esc(note)}</p></li>' if note else '</li>'
         body += '</ol></details>'
         body += discovery.item_metadata(connection, item_id) + kev.item_metadata(connection, item_id)
+        body += '</div>'
     state = {'captured': 'Saved · Captured', 'preparing': 'Acquiring', 'waiting_for_inference': 'Waiting for inference',
              'analyzing': 'Analyzing', 'proposed': 'Analyzed', 'needs_owner_action': 'Blocked',
              'retry_at': 'Blocked · waiting to retry', 'resolved': 'Resolved · linked to direct source'}.get(item[1], item[1].title())
@@ -363,11 +370,11 @@ def _reader(
                 )
     proposals = connection.execute('SELECT p.id,p.status FROM proposals p JOIN analyses a ON a.id=p.analysis_id JOIN source_versions v ON v.id=a.version_id WHERE v.item_id=? ' + ('AND a.id=? ' if analysis_id else '') + 'ORDER BY p.id DESC', (item_id, aid) if analysis_id else (item_id,)).fetchall()
     if analysis_id is None:
-        body += ratings.render_section(connection, item_id)
-        body += relationships.render(connection, item_id=item_id)
+        body += f'<div data-live-region="item-ratings">{ratings.render_section(connection, item_id)}</div>'
+        body += f'<div data-live-region="item-relationships">{relationships.render(connection, item_id=item_id)}</div>'
     side += f'<p><a class="btn sm learn-link" href="/learn/sources/{item_id}">Learning progress</a></p>'
     side += '<h3>Page proposals</h3>' + (''.join(f'<p><a href="/proposals/{pid}">Review proposal #{pid}</a> · {esc(state)}</p>' for pid, state in proposals) or '<p>No proposal is ready for review.</p>')
-    side += '<details><summary>Source and analysis history</summary>'
+    side += '<details data-details-key="source-history"><summary>Source and analysis history</summary>'
     for vid, label, old_aid in connection.execute('SELECT v.id,v.title,a.id FROM source_versions v LEFT JOIN analyses a ON a.version_id=v.id WHERE v.item_id=? AND (? IS NULL OR v.id=?) ORDER BY v.id DESC', (item_id, version[0] if analysis_id else None, version[0] if analysis_id else None)):
         side += f'<p><a href="/sources/{vid}">Source version #{vid}: {esc(label)}</a>'
         if old_aid:
@@ -376,7 +383,8 @@ def _reader(
     side += '</details>'
     if analysis_id is None and not resolved_target and latest_provenance != 'owner-supplied' and acquisition_policy.is_download_url(item[0]):
         side += f'<form method="post" action="/items/{item_id}/refresh"><button>Check source revision</button></form>'
-    return title, CSS + f'<div class="hr-reader"><article class="hr-paper">{body}</article><aside class="hr-side" aria-label="Source review and history">{side}</aside></div>'
+    side_attr = ' data-live-region="item-side"' if live_item else ''
+    return title, CSS + f'<div class="hr-reader"><article class="hr-paper">{body}</article><aside class="hr-side"{side_attr} aria-label="Source review and history">{side}</aside></div>'
 
 
 def _proposal(connection, pid):

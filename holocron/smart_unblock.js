@@ -63,6 +63,12 @@
   }
 
   function initSmartForm(form) {
+    if (!form || (typeof form.getAttribute === "function" && form.getAttribute("data-su-bound") === "1")) {
+      return null;
+    }
+    if (typeof form.setAttribute === "function") {
+      form.setAttribute("data-su-bound", "1");
+    }
     var draftUrl = form.getAttribute("data-draft-url") || "";
     var itemId = form.getAttribute("data-item-id") || "";
     if (!draftUrl) {
@@ -98,6 +104,13 @@
     var requestSeq = 0;
     var discardedThrough = 0;
     var latestEditSeq = initialDirty ? 1 : 0;
+
+    function syncDirtyAttr() {
+      if (typeof form.setAttribute === "function") {
+        form.setAttribute("data-su-dirty", (dirty || saving) ? "1" : "0");
+      }
+    }
+    syncDirtyAttr();
 
     function readFields() {
       var parsed = parseSmartInput(smartInput.value);
@@ -261,6 +274,7 @@
       var canKeepalive = keepalive && body.length <= KEEPALIVE_MAX_BYTES;
       saving = true;
       dirty = false;
+      syncDirtyAttr();
       setStatus("saving", "Saving draft\u2026");
 
       fetch(draftUrl, {
@@ -268,12 +282,24 @@
         credentials: "same-origin",
         headers: {
           "Content-Type": "application/x-www-form-urlencoded",
-          "Accept": "application/json"
+          "Accept": "application/json",
+          "X-Holocron-Live": "1"
         },
         body: body,
         keepalive: canKeepalive
       })
         .then(function (response) {
+          if (response.status === 401 || response.status === 403 || response.redirected) {
+            clearLocalBackup();
+            dirty = false;
+            saving = false;
+            submitPending = false;
+            syncDirtyAttr();
+            if (typeof window.__holocronHandleSessionLoss === "function") {
+              window.__holocronHandleSessionLoss();
+            }
+            return null;
+          }
           return response.text().then(function (text) {
             var parsed = null;
             try {
@@ -294,8 +320,9 @@
           });
         })
         .then(function (parsed) {
-          if (reqId <= discardedThrough) return;
+          if (!parsed || reqId <= discardedThrough) return;
           saving = false;
+          syncDirtyAttr();
           updateHiddenTokens(parsed.revision, parsed.confirm_token);
           if (reqId < requestSeq || latestEditSeq > editSnapshot) {
             if (pendingFlush || dirty) {
@@ -321,10 +348,12 @@
           if (reqId <= discardedThrough) return;
           saving = false;
           if (err && err.stale && reqId < requestSeq) {
+            syncDirtyAttr();
             return;
           }
           submitPending = false;
           dirty = true;
+          syncDirtyAttr();
           if (err && err.stale && typeof err.serverRevision === "number") {
             clearLocalBackup();
           }
@@ -336,6 +365,7 @@
     function scheduleSave(immediate) {
       submitPending = false;
       dirty = true;
+      syncDirtyAttr();
       latestEditSeq += 1;
       writeLocalBackup();
       if (debounceTimer !== null) {
@@ -392,6 +422,7 @@
         updateDetection();
         if (restoredAny) {
           dirty = true;
+          syncDirtyAttr();
           latestEditSeq += 1;
           saveDraft({ force: true });
         } else {
@@ -462,6 +493,7 @@
           discardedThrough = requestSeq;
           dirty = false;
           saving = false;
+          syncDirtyAttr();
           pendingFlush = false;
           submitPending = false;
           if (debounceTimer !== null) {
@@ -482,53 +514,50 @@
     };
   }
 
-  var largerForms = typeof document.querySelectorAll === "function"
-    ? document.querySelectorAll("[data-larger-download-form]")
-    : [];
-  for (var lf = 0; lf < largerForms.length; lf += 1) {
-    (function (largerForm) {
-      var submitted = false;
-      var submitBtn = typeof largerForm.querySelector === "function"
-        ? largerForm.querySelector('button[type="submit"]')
-        : null;
-      var originalLabel = submitBtn ? submitBtn.textContent : "";
-      largerForm.addEventListener("submit", function (event) {
-        if (submitted) {
-          event.preventDefault();
-          return;
-        }
-        submitted = true;
-        if (submitBtn) {
-          submitBtn.disabled = true;
-          submitBtn.textContent = "Queueing retry…";
+  function initLargerDownloadForm(largerForm) {
+    if (!largerForm || (typeof largerForm.getAttribute === "function" && largerForm.getAttribute("data-larger-bound") === "1")) {
+      return;
+    }
+    if (typeof largerForm.setAttribute === "function") {
+      largerForm.setAttribute("data-larger-bound", "1");
+    }
+    var submitted = false;
+    var submitBtn = typeof largerForm.querySelector === "function"
+      ? largerForm.querySelector('button[type="submit"]')
+      : null;
+    var originalLabel = submitBtn ? submitBtn.textContent : "";
+    largerForm.addEventListener("submit", function (event) {
+      if (submitted) {
+        event.preventDefault();
+        return;
+      }
+      submitted = true;
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = "Queueing retry…";
+      }
+    });
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("pageshow", function (event) {
+        if (event && event.persisted) {
+          submitted = false;
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = originalLabel;
+          }
         }
       });
-      if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
-        window.addEventListener("pageshow", function (event) {
-          if (event && event.persisted) {
-            submitted = false;
-            if (submitBtn) {
-              submitBtn.disabled = false;
-              submitBtn.textContent = originalLabel;
-            }
-          }
-        });
-      }
-    })(largerForms[lf]);
-  }
-
-  var forms = typeof document.querySelectorAll === "function"
-    ? document.querySelectorAll("[data-su-form]")
-    : [];
-  var controllers = [];
-  for (var i = 0; i < forms.length; i += 1) {
-    var ctrl = initSmartForm(forms[i]);
-    if (ctrl) {
-      controllers.push(ctrl);
     }
   }
 
-  if (controllers.length > 0) {
+  var controllers = [];
+  var listenersInstalled = false;
+
+  function installGlobalListeners() {
+    if (listenersInstalled) {
+      return;
+    }
+    listenersInstalled = true;
     document.addEventListener("visibilitychange", function () {
       if (document.visibilityState === "hidden") {
         for (var j = 0; j < controllers.length; j += 1) {
@@ -542,4 +571,31 @@
       }
     });
   }
+
+  function initAll(root) {
+    var scope = root && typeof root.querySelectorAll === "function" ? root : document;
+    var forms = typeof scope.querySelectorAll === "function"
+      ? scope.querySelectorAll("[data-su-form]")
+      : [];
+    var largerForms = typeof scope.querySelectorAll === "function"
+      ? scope.querySelectorAll("[data-larger-download-form]")
+      : [];
+    for (var lf = 0; lf < largerForms.length; lf += 1) {
+      initLargerDownloadForm(largerForms[lf]);
+    }
+    var added = 0;
+    for (var i = 0; i < forms.length; i += 1) {
+      var ctrl = initSmartForm(forms[i]);
+      if (ctrl) {
+        controllers.push(ctrl);
+        added += 1;
+      }
+    }
+    if (added > 0) {
+      installGlobalListeners();
+    }
+  }
+
+  window.__holocronInitSmartUnblock = initAll;
+  initAll(document);
 })();

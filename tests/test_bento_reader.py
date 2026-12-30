@@ -541,11 +541,11 @@ class SlideOverReaderEndpointTest(unittest.TestCase):
         self.assertEqual(data["personal_notes"][0]["text"], "My private reflection <tag>")
         self.assertEqual(data["proposal_url"], "/proposals/1")
 
-        # Standalone /items/<id> continues rendering complete HTML without JS.
+        # Standalone /items/<id> continues rendering complete HTML without JS reader asset.
         st_html, hdrs_html, html_body = self._raw_get(f"/items/{item_id}")
         self.assertEqual(st_html, 200)
         self.assertNotIn("/assets/workspace-reader.js", html_body)
-        self.assertNotIn("connect-src", hdrs_html.get("Content-Security-Policy", ""))
+        self.assertIn("connect-src 'self'", hdrs_html.get("Content-Security-Policy", ""))
         for expected in (
             "Slide-Over Paper",
             "Concise brief for Slide-Over Paper",
@@ -630,15 +630,14 @@ class SlideOverReaderEndpointTest(unittest.TestCase):
                 self.assertNotRegex(r_body, r"\bon(?:click|submit|input|change|keydown|keyup|load)\s*=")
                 self.assertEqual(len(re.findall(r"<style\b", r_body, flags=re.IGNORECASE)), 1)
 
-        # Both Engine URLs poll the authenticated queue status, without loading the reader.
-        for route in ("/engine", "/settings"):
+        for route in ("/inbox", "/backlog", f"/items/{item_id}", "/engine", "/settings"):
             with self.subTest(route=route):
-                status, headers, body = self._raw_get(route)
-                self.assertEqual(status, 200)
-                self.assertEqual(headers.get("Content-Security-Policy"), reader_csp)
-                self.assertNotIn('src="/assets/workspace-reader.js"', body)
+                s_st, s_hdrs, s_body = self._raw_get(route)
+                self.assertEqual(s_st, 200)
+                self.assertEqual(s_hdrs.get("Content-Security-Policy"), reader_csp)
+                self.assertNotIn('src="/assets/workspace-reader.js"', s_body)
 
-        for route in ("/inbox", "/sources", "/backlog", f"/items/{item_id}"):
+        for route in ("/sources",):
             with self.subTest(route=route):
                 s_st, s_hdrs, s_body = self._raw_get(route)
                 self.assertEqual(s_st, 200)
