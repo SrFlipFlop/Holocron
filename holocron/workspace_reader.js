@@ -24,6 +24,7 @@
     activeData: null,
     activeItemId: null,
     lastPayloadJson: null,
+    pendingDeferred: false,
     requestSeq: 0,
     trigger: null,
   };
@@ -557,11 +558,19 @@
     if (largerBanner && (!data.larger_download || !data.larger_download.eligible) && largerBanner.querySelector("form[data-larger-download-form]")) {
       removeStaleBanner(largerBanner);
     }
-    state.lastPayloadJson = JSON.stringify(data);
-    state.activeData = data;
     if (preservePosition && hasActiveBorrowedDraft()) {
+      state.pendingDeferred = true;
       return;
     }
+    state.pendingDeferred = false;
+    var savedPostStates = {};
+    if (preservePosition) {
+      bodyEl.querySelectorAll("details[data-post-key]").forEach(function (node) {
+        savedPostStates[node.getAttribute("data-post-key")] = node.open;
+      });
+    }
+    state.lastPayloadJson = JSON.stringify(data);
+    state.activeData = data;
     var savedScroll = preservePosition ? sheet.scrollTop : 0;
     var focusKey = preservePosition ? captureReaderFocus() : null;
     if (preservePosition && borrowedCard && bodyEl.contains(borrowedCard)) {
@@ -569,8 +578,13 @@
     }
     clear(bodyEl);
     bodyEl.appendChild(buildMetaRow(data));
-    (data.pasted_posts || []).forEach(function (post) {
+    (data.pasted_posts || []).forEach(function (post, idx) {
       var details = el("details", "reader-panel");
+      var postKey = post.permalink || (post.label + ":" + idx);
+      details.setAttribute("data-post-key", postKey);
+      if (preservePosition && Object.prototype.hasOwnProperty.call(savedPostStates, postKey)) {
+        details.open = Boolean(savedPostStates[postKey]);
+      }
       details.appendChild(el("summary", "", post.label));
       details.appendChild(el("p", "muted", [post.title, post.attribution, post.permalink].filter(Boolean).join(" · ")));
       details.appendChild(el("blockquote", "", post.commentary));
@@ -629,6 +643,7 @@
     state.activeTab = "brief";
     state.activeItemId = String(itemId);
     state.lastPayloadJson = null;
+    state.pendingDeferred = false;
     state.requestSeq += 1;
     var seq = state.requestSeq;
     applyWidth(state.width);
@@ -686,6 +701,7 @@
     state.requestSeq += 1;
     state.activeItemId = null;
     state.lastPayloadJson = null;
+    state.pendingDeferred = false;
     restoreCard();
     overlay.hidden = true;
     document.body.classList.remove("reader-open");
@@ -702,7 +718,7 @@
 
   function refreshOpenReader() {
     if (overlay.hidden || !state.activeItemId) {
-      return Promise.resolve();
+      return Promise.resolve(true);
     }
     var itemId = state.activeItemId;
     var seq = state.requestSeq;
@@ -713,25 +729,33 @@
     })
       .then(function (resp) {
         if (handleAuthFailure(resp)) {
-          return null;
+          return { ok: true, data: null };
         }
         if (!resp.ok) {
-          return null;
+          return { ok: false, data: null };
         }
-        return resp.json();
+        return resp.json().then(function (data) {
+          return { ok: true, data: data };
+        });
       })
-      .then(function (data) {
+      .then(function (result) {
+        if (!result.ok) {
+          return false;
+        }
+        var data = result.data;
         if (!data || seq !== state.requestSeq || overlay.hidden || state.activeItemId !== itemId) {
-          return;
+          return true;
         }
         var serialized = JSON.stringify(data);
         if (serialized === state.lastPayloadJson) {
-          return;
+          state.pendingDeferred = false;
+          return true;
         }
         renderPayload(data, { preservePosition: true });
+        return true;
       })
       .catch(function () {
-        // Live stale banner is managed by workspace_shell.js.
+        return false;
       });
   }
 
@@ -743,6 +767,7 @@
     state.activeData = null;
     state.activeItemId = null;
     state.lastPayloadJson = null;
+    state.pendingDeferred = false;
     state.trigger = null;
     overlay.hidden = true;
     document.body.classList.remove("reader-open");
@@ -752,6 +777,9 @@
   window.__holocronReaderLive = {
     getOpenItemId: function () {
       return (!overlay.hidden && state.activeItemId) ? state.activeItemId : null;
+    },
+    hasPendingUpdate: function () {
+      return Boolean(!overlay.hidden && state.activeItemId && state.pendingDeferred);
     },
     refresh: refreshOpenReader,
     clearForSessionLoss: clearForSessionLoss,

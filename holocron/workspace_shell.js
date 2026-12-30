@@ -143,6 +143,7 @@
   var errorStep = 0;
   var lastActivityAt = Date.now();
   var sessionLost = false;
+  var deferredDocUpdate = false;
   var smartUnblockLoading = false;
 
   function canUseLiveFetch() {
@@ -548,8 +549,28 @@
       var input = document.getElementById(id);
       if (input && "value" in input) {
         input.value = "";
+        input.defaultValue = "";
+        if (typeof input.removeAttribute === "function") {
+          input.removeAttribute("value");
+        }
       }
     });
+    try {
+      if (typeof window.localStorage !== "undefined") {
+        var keysToRemove = [];
+        for (var i = 0; i < window.localStorage.length; i += 1) {
+          var k = window.localStorage.key(i);
+          if (k && k.indexOf("holocron:recovery-draft:") === 0) {
+            keysToRemove.push(k);
+          }
+        }
+        keysToRemove.forEach(function (k) {
+          window.localStorage.removeItem(k);
+        });
+      }
+    } catch (_err) {
+      // Ignore storage restrictions.
+    }
     var engineTrigger = document.getElementById("sidebar-engine-trigger");
     if (engineTrigger) {
       engineTrigger.title = "Engine & Settings";
@@ -577,7 +598,7 @@
       desc.textContent = "Your private content has been cleared. Sign in again to continue.";
       var link = document.createElement("a");
       link.className = "btn primary sm";
-      link.href = window.location.pathname + window.location.search;
+      link.href = window.location.pathname;
       link.textContent = "Sign in again";
       card.appendChild(heading);
       card.appendChild(desc);
@@ -613,6 +634,7 @@
       return false;
     }
     if (options && options.skipIfDirty && (hasUnsavedFormState(cur) || cur.contains(document.activeElement))) {
+      deferredDocUpdate = true;
       return false;
     }
     var detailsState = captureDetailsState(cur);
@@ -724,8 +746,36 @@
         }
         nextIds[cardId] = true;
         var existingAnywhere = document.querySelector('[data-su-card="' + cardId + '"]');
+        var hiddenWrapNow = curRegion.querySelector("div[hidden]");
         if (existingAnywhere) {
-          // Never clobber an existing card (especially one mounted in the reader or being edited).
+          if (hiddenWrapNow && hiddenWrapNow.contains(existingAnywhere)) {
+            // Promote a previously hidden card into the visible strip instead of skipping and deleting it.
+            var promoMore = curStrip.querySelector(".su-more-count");
+            if (promoMore) {
+              curStrip.insertBefore(existingAnywhere, promoMore);
+            } else {
+              curStrip.appendChild(existingAnywhere);
+            }
+          } else if (
+            curStrip.contains(existingAnywhere) &&
+            !hasUnsavedFormState(existingAnywhere) &&
+            !existingAnywhere.contains(document.activeElement)
+          ) {
+            var curLarger = existingAnywhere.querySelector(".su-larger-download-banner");
+            var nextLarger = nextCards[i].querySelector(".su-larger-download-banner");
+            if (curLarger && nextLarger && curLarger.outerHTML !== nextLarger.outerHTML) {
+              curLarger.replaceWith(document.importNode(nextLarger, true));
+            } else if (curLarger && !nextLarger) {
+              curLarger.remove();
+            } else if (!curLarger && nextLarger) {
+              var formNode = existingAnywhere.querySelector("form[data-su-form]");
+              if (formNode) {
+                existingAnywhere.insertBefore(document.importNode(nextLarger, true), formNode);
+              } else {
+                existingAnywhere.appendChild(document.importNode(nextLarger, true));
+              }
+            }
+          }
           continue;
         }
         var imported = document.importNode(nextCards[i], true);
@@ -1025,6 +1075,7 @@
   }
 
   function applyDocumentUpdate(nextDoc) {
+    deferredDocUpdate = false;
     var mainEl = document.getElementById("content");
     preserveScrollAnchor(mainEl, function () {
       reconcileSidebarTopics(nextDoc);
@@ -1143,23 +1194,32 @@
 
       var nextVersion = status.state_version || "";
       var changed = Boolean(nextVersion && nextVersion !== currentVersion);
-      if (liveRoute && (changed || forceDocumentRefresh)) {
+      if (liveRoute && (changed || forceDocumentRefresh || deferredDocUpdate)) {
         var ok = await refreshDocument(request.signal);
         if (!ok || request.signal.aborted || sessionLost) {
           return;
         }
-        currentVersion = nextVersion;
-      } else if (nextVersion) {
-        currentVersion = nextVersion;
       }
 
+      var readerPending = Boolean(
+        window.__holocronReaderLive &&
+        typeof window.__holocronReaderLive.hasPendingUpdate === "function" &&
+        window.__holocronReaderLive.hasPendingUpdate()
+      );
       if (
-        changed &&
+        (changed || forceDocumentRefresh || readerPending) &&
         window.__holocronReaderLive &&
         typeof window.__holocronReaderLive.getOpenItemId === "function" &&
         window.__holocronReaderLive.getOpenItemId()
       ) {
-        window.__holocronReaderLive.refresh();
+        var readerOk = await window.__holocronReaderLive.refresh();
+        if (!readerOk) {
+          throw new Error("Reader refresh unavailable");
+        }
+      }
+
+      if (nextVersion) {
+        currentVersion = nextVersion;
       }
 
       if (status.active_work) {

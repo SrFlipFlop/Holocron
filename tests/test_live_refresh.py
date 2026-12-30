@@ -369,6 +369,16 @@ class LiveRefreshHTTPTest(unittest.TestCase):
                 self.assertNotIn("connect-src", hdrs_n.get("Content-Security-Policy", ""))
                 self.assertNotIn("data-live-route=", body_n)
 
+    def test_paused_waiting_queue_is_not_active_work(self):
+        app.capture(self.database, "https://example.com/paused-item", "Note")
+        st, _, raw = self._get("/engine/status", headers={"X-Holocron-Live": "1"})
+        self.assertEqual(st, 200)
+        data = json.loads(raw)
+        self.assertEqual(data["waiting"], 1)
+        self.assertEqual(data["running"], 0)
+        self.assertFalse(data["active_work"])
+        self.assertFalse(data["spinning"])
+
 
 if __name__ == "__main__":
     unittest.main()

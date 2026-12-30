@@ -282,12 +282,24 @@
         credentials: "same-origin",
         headers: {
           "Content-Type": "application/x-www-form-urlencoded",
-          "Accept": "application/json"
+          "Accept": "application/json",
+          "X-Holocron-Live": "1"
         },
         body: body,
         keepalive: canKeepalive
       })
         .then(function (response) {
+          if (response.status === 401 || response.status === 403 || response.redirected) {
+            clearLocalBackup();
+            dirty = false;
+            saving = false;
+            submitPending = false;
+            syncDirtyAttr();
+            if (typeof window.__holocronHandleSessionLoss === "function") {
+              window.__holocronHandleSessionLoss();
+            }
+            return null;
+          }
           return response.text().then(function (text) {
             var parsed = null;
             try {
@@ -308,7 +320,7 @@
           });
         })
         .then(function (parsed) {
-          if (reqId <= discardedThrough) return;
+          if (!parsed || reqId <= discardedThrough) return;
           saving = false;
           syncDirtyAttr();
           updateHiddenTokens(parsed.revision, parsed.confirm_token);

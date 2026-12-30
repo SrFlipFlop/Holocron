@@ -320,7 +320,7 @@ def engine_status(ctx):
         "waiting_label": f'{waiting} waiting {"job" if waiting == 1 else "jobs"}',
         "spinning": bool(info["is_live"] and (running or waiting)),
         "mob_spinning": bool(info["is_live"] and running),
-        "active_work": bool(ctx["working_count"] or running or waiting),
+        "active_work": bool(running or (ctx["analysis_enabled"] and waiting)),
         "jobs": f'{waiting} waiting · {running} running',
         "model": ctx["model"], "credentials": cred_label,
         "measured": measured_text, "estimated": estimated_text, "unavailable": unavailable_text,
