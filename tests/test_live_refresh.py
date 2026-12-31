@@ -350,14 +350,17 @@ class LiveRefreshHTTPTest(unittest.TestCase):
                 self.assertIn("State: running", backlog)
                 self.assertIn(expected_stage, backlog)
 
-        # Engine routes (#86) allow same-origin live status polling without reader JS or data-live-route.
+        # Engine routes (#86/#101) allow same-origin live status and ledger/cap region polling without reader JS.
         for route in ("/engine", "/settings"):
             with self.subTest(engine_route=route):
                 st_e, hdrs_e, body_e = self._get(route)
                 self.assertEqual(st_e, 200)
                 self.assertEqual(hdrs_e.get("Content-Security-Policy"), expected_interactive_csp)
                 self.assertIn('id="engine-summary"', body_e)
-                self.assertNotIn("data-live-route=", body_e)
+                self.assertIn('data-live-route="engine"', body_e)
+                self.assertIn("data-live-version=", body_e)
+                self.assertIn('data-live-region="engine-ledger"', body_e)
+                self.assertIn('data-live-region="engine-cap"', body_e)
                 self.assertNotIn('src="/assets/workspace-reader.js"', body_e)
 
         # Non-live /sources route keeps workspace CSP without connect-src.

@@ -60,22 +60,204 @@ def _analysis(connection, aid, version_id, coverage=None):
     analysis = connection.execute('SELECT brief_summary,detailed_summary,explanation_depth FROM analyses WHERE id=?', (aid,)).fetchone()
     brief, detailed, depth = analysis
     label = explanation_depth.reader_label(depth)
-    body = f'<p class="hr-byline">Requested explanation depth: {esc(label)}</p>'
+    body = f'<section class="wr-section" id="overview"><h2>Overview</h2>'
+    body += f'<p class="wr-depth-pill">Requested explanation depth: {esc(label)}</p>'
     if coverage and coverage != 'full':
-        body += f'<p class="hr-notice">{esc(_coverage_explanation(coverage))}</p>'
-    body += f'<h2>Brief summary</h2><p class="hr-brief">{esc(brief)}</p>'
-    body += '<h2>Takeaways</h2><ol class="hr-takeaways">'
-    for kind, text in connection.execute('SELECT kind,text FROM takeaways WHERE analysis_id=? ORDER BY ordinal', (aid,)):
-        body += f'<li><span class="hr-type">{esc(kind)}</span>{esc(text)}</li>'
-    body += '</ol><details data-details-key="detailed-summary"><summary>Detailed summary</summary><pre>' + esc(detailed) + '</pre></details>'
-    body += '<h2>Claims and source passages</h2>'
-    for text, passage_id, passage in connection.execute(
-            'SELECT c.text,p.id,p.text FROM claims c LEFT JOIN passages p ON p.version_id=? '
-            'AND p.ordinal=c.passage_ordinal WHERE c.analysis_id=? ORDER BY c.id', (version_id, aid)):
-        body += f'<p>{esc(text)} · {_citation({"version": version_id, "passage": passage_id})}</p>'
-        if passage is not None:
-            body += f'<blockquote id="passage-{passage_id}">{esc(passage)}</blockquote>'
+        body += f'<div class="wr-coverage-warning" role="note"><strong>Coverage boundary</strong> · {esc(_coverage_explanation(coverage))}</div>'
+    elif coverage == 'full':
+        body += f'<p class="wr-coverage-full">{esc(_coverage_explanation(coverage))}</p>'
+    body += f'<h3>Brief summary</h3><p class="hr-brief">{esc(brief)}</p></section>'
+
+    takeaway_rows = connection.execute('SELECT kind,text FROM takeaways WHERE analysis_id=? ORDER BY ordinal', (aid,)).fetchall()
+    body += '<section class="wr-section" id="takeaways"><h2>Takeaways</h2>'
+    if takeaway_rows:
+        body += '<ol class="wr-takeaways">'
+        for kind, text in takeaway_rows:
+            norm_kind = (kind or 'claim').strip().lower()
+            kind_cls = norm_kind if norm_kind in ('claim', 'interpretation', 'application') else 'claim'
+            body += (
+                f'<li class="wr-takeaway-item is-{kind_cls}">'
+                f'<span class="wr-takeaway-kind is-{kind_cls}">{esc(kind)}</span>'
+                f'{esc(text)}</li>'
+            )
+        body += '</ol>'
+    else:
+        body += '<p class="muted">No takeaways recorded for this analysis.</p>'
+    body += '</section>'
+
+    body += (
+        '<section class="wr-section" id="detailed-explanation"><h2>Detailed explanation</h2>'
+        f'<p class="wr-depth-pill">Depth: {esc(label)}</p>'
+        '<details class="wr-detail-box" open data-details-key="detailed-summary">'
+        '<summary>Detailed summary</summary>'
+        f'<pre>{esc(detailed)}</pre></details></section>'
+    )
+
+    claim_rows = connection.execute(
+        'SELECT c.text,c.supported,p.id,p.text FROM claims c LEFT JOIN passages p ON p.version_id=? '
+        'AND p.ordinal=c.passage_ordinal WHERE c.analysis_id=? ORDER BY c.id',
+        (version_id, aid),
+    ).fetchall()
+    body += '<section class="wr-section" id="claims-citations"><h2>Claims and source passages</h2>'
+    if claim_rows:
+        passage_order = {}
+        evidence_entries = []
+        claims_html = []
+        for claim_idx, (text, supported, passage_id, passage) in enumerate(claim_rows, 1):
+            claim_dom_id = f'claim-{claim_idx}'
+            has_passage = passage_id is not None and bool((passage or '').strip())
+            is_supported = bool(supported) and has_passage
+            cite_html = ''
+            if has_passage:
+                if passage_id not in passage_order:
+                    cite_num = len(evidence_entries) + 1
+                    passage_order[passage_id] = (cite_num, claim_dom_id)
+                    evidence_entries.append((cite_num, passage_id, passage, claim_dom_id))
+                cite_num, _ = passage_order[passage_id]
+                cite_html = (
+                    f'<a class="wr-cite" href="#passage-{passage_id}" data-cite-return="{claim_dom_id}" '
+                    f'aria-label="Jump to citation {cite_num}">[{cite_num}]</a> '
+                    f'<a class="wr-claim-source-link" href="/sources/{version_id}#passage-{passage_id}">'
+                    f'Source version #{version_id}, passage #{passage_id}</a>'
+                )
+            if is_supported:
+                claims_html.append(
+                    f'<li class="wr-claim-item" id="{claim_dom_id}">'
+                    f'{esc(text)} {cite_html}</li>'
+                )
+            elif has_passage:
+                claims_html.append(
+                    f'<li class="wr-claim-item is-unsupported" id="{claim_dom_id}">'
+                    f'{esc(text)} '
+                    '<span class="wr-unsupported-badge" role="note">Unsupported</span> '
+                    '<strong class="warning">Unsupported: marked unsupported</strong> '
+                    f'{cite_html}</li>'
+                )
+            else:
+                claims_html.append(
+                    f'<li class="wr-claim-item is-unsupported" id="{claim_dom_id}">'
+                    f'{esc(text)} '
+                    '<span class="wr-unsupported-badge" role="note">Unsupported</span> '
+                    '<strong class="warning">Unsupported: passage missing</strong></li>'
+                )
+        body += '<ol class="wr-claims-list">' + ''.join(claims_html) + '</ol>'
+        if evidence_entries:
+            body += '<h3 class="wr-evidence-heading">Evidence passages</h3><ol class="wr-evidence-list">'
+            for cite_num, passage_id, passage, origin_claim_id in evidence_entries:
+                body += (
+                    f'<li class="wr-passage-card" id="passage-{passage_id}" data-passage-id="{passage_id}">'
+                    '<div class="wr-passage-meta">'
+                    f'<span class="wr-passage-num">[{cite_num}] Passage #{passage_id}</span>'
+                    f'<a href="/sources/{version_id}#passage-{passage_id}">Inspect in source version #{version_id} ↗</a>'
+                    '</div>'
+                    f'<blockquote class="wr-passage-text">{esc(passage)}</blockquote>'
+                    '<div class="wr-passage-actions">'
+                    f'<a class="wr-return-claim" href="#{origin_claim_id}" data-return-claim="{origin_claim_id}">'
+                    '↩ Return to claim</a>'
+                    '</div></li>'
+                )
+            body += '</ol>'
+    else:
+        body += '<p class="muted">No claims extracted for this analysis.</p>'
+    body += '</section>'
     return body
+
+
+def _render_see_also(connection, item_id):
+    """Render the Wiki Prism See Also section from relationships with Suggested/Supported badges."""
+    mem_edges = relationships.memberships(connection, item_id=item_id)
+    rev_edges = relationships.reviewed_links(connection, item_id=item_id)
+    sug_edges = relationships.suggestions(connection, item_id)
+    if not (mem_edges or rev_edges or sug_edges):
+        return ''
+    items_html = []
+    for edge in mem_edges:
+        topic = edge['topic']
+        url = '/topics?' + urlencode({'name': topic})
+        items_html.append(
+            '<li class="wr-see-also-item">'
+            '<div class="wr-see-also-head">'
+            '<span class="wr-rel-badge is-topic">Topic</span>'
+            f'<strong>Topic membership</strong> · <span class="muted">{esc(edge["origin"])}</span>'
+            '</div>'
+            f'<span>This source → <a href="{url}">{esc(topic)}</a></span></li>'
+        )
+    for edge in rev_edges:
+        version_id, passage_id = edge['version_id'], edge['passage_id']
+        page_url = f'/pages/{edge["page_id"]}/versions/{edge["page_version_id"]}'
+        if passage_id:
+            badge = '<span class="wr-rel-badge is-supported">Source-supported</span>'
+            label = 'Source-supported claim'
+            evidence = (
+                f'<a href="/sources/{version_id}#passage-{passage_id}">'
+                f'Version #{version_id}, passage #{passage_id} · {esc(edge["coverage"])}</a>'
+                ' · Support has not been independently verified.'
+            )
+        else:
+            badge = '<span class="wr-rel-badge is-unavailable">Citation</span>'
+            label = 'Reviewed citation'
+            evidence = f'Evidence unavailable for source version #{version_id}.'
+        items_html.append(
+            '<li class="wr-see-also-item">'
+            f'<div class="wr-see-also-head">{badge}<strong>{label}</strong> · '
+            f'<a href="{page_url}">Reviewed page: {esc(edge["title"])}</a></div>'
+            f'<span>{esc(edge["claim"])}</span>'
+            f'<small class="muted">{evidence}</small></li>'
+        )
+    for edge in sug_edges:
+        items_html.append(
+            '<li class="wr-see-also-item">'
+            '<div class="wr-see-also-head">'
+            '<span class="wr-rel-badge is-suggested">Suggested</span>'
+            f'<strong>Suggested reading</strong> · <span class="muted">Shared topic: {esc(edge["topic"])}</span>'
+            '</div>'
+            f'<span>This source → <a href="/items/{edge["target_id"]}">{esc(edge["title"])}</a></span>'
+            '<small class="muted">Shared membership alone implies no agreement.</small></li>'
+        )
+    return (
+        '<section class="wr-section" id="see-also" aria-label="Relationships">'
+        '<h2>See also</h2>'
+        '<ul class="wr-see-also-list">' + ''.join(items_html) + '</ul></section>'
+    )
+
+
+def _toc_links_html(has_see_also, has_ratings):
+    entries = [
+        ('#overview', 'Overview'),
+        ('#takeaways', 'Takeaways'),
+        ('#detailed-explanation', 'Detailed Explanation'),
+        ('#claims-citations', 'Claims & Citations'),
+        ('#original-source', 'Original Source'),
+    ]
+    if has_see_also:
+        entries.append(('#see-also', 'See Also'))
+    entries.append(('#personal-note', 'Personal Note'))
+    if has_ratings:
+        entries.append(('#ratings', 'Ratings'))
+    return '<ul class="wr-toc-list">' + ''.join(
+        f'<li><a class="wr-toc-link" href="{href}">{esc(label)}</a></li>'
+        for href, label in entries
+    ) + '</ul>'
+
+
+def _item_topic_label(connection, item_id, version_id):
+    row = connection.execute(
+        'SELECT topic FROM topic_memberships WHERE item_id=? ORDER BY topic LIMIT 1',
+        (item_id,),
+    ).fetchone()
+    if row and row[0]:
+        return row[0].strip()
+    if version_id is not None:
+        kp_row = connection.execute(
+            'SELECT kp.topic FROM grouped_pages kp '
+            'JOIN page_versions pv ON pv.id=(SELECT id FROM page_versions WHERE page_id=kp.id ORDER BY id DESC LIMIT 1) '
+            "JOIN json_each(pv.citations) c WHERE json_extract(c.value,'$.version')=? "
+            'ORDER BY pv.id DESC LIMIT 1',
+            (version_id,),
+        ).fetchone()
+        if kp_row and kp_row[0]:
+            return kp_row[0].strip()
+    return ''
 
 
 def _primary_source_suggestion(connection, analysis_id):
@@ -123,25 +305,77 @@ def _reader(
     origin_social = social.linked_contexts(connection, [o[0] for o in linked_origins]) if linked_origins else {}
     origin_rels = source_links.origin_relations(connection, [o[0] for o in linked_origins]) if linked_origins else {}
     live_item = analysis_id is None
-    body = '<div data-live-region="item-header">' if live_item else ''
-    body += f'<div class="hr-kicker">Source reader · {"Historical analysis" if analysis_id else "Retained source item"}</div><h1>{esc(title)}</h1>'
+    state = {'captured': 'Saved · Captured', 'preparing': 'Acquiring', 'waiting_for_inference': 'Waiting for inference',
+             'analyzing': 'Analyzing', 'proposed': 'Analyzed', 'needs_owner_action': 'Blocked',
+             'retry_at': 'Blocked · waiting to retry', 'resolved': 'Resolved · linked to direct source'}.get(item[1], item[1].title())
+
+    latest_coverage = None
+    latest_provenance = None
+    latest_provenance_note = ''
+    passages_rows = []
+    char_count = 0
     if version:
-        body += (f'<p class="hr-byline">{esc(version[2])} · {esc(version[3] or "Publication date not retained")}<br>'
-                 f'Observed {esc(version[4])} · <a href="/sources/{version[0]}">Retained source version #{version[0]}</a></p>')
-    if acquisition_policy.is_download_url(item[0]):
-        body += f'<p><a href="{esc(item[0])}">Read original source ↗</a></p>'
-    else:
-        body += '<p class="hr-byline">Origin: Owner-supplied standalone text (no external URL)</p>'
+        latest_coverage, latest_provenance, latest_provenance_note = connection.execute(
+            'SELECT coverage, provenance, provenance_note FROM source_versions WHERE id=?', (version[0],)
+        ).fetchone()
+        passages_rows = connection.execute(
+            'SELECT id,text FROM passages WHERE version_id=? ORDER BY ordinal',
+            (version[0],),
+        ).fetchall()
+        char_count = sum(len(ptext or '') for _, ptext in passages_rows)
+    read_time = workspace_queries.estimate_read_time(char_count)
+    host = workspace_queries.extract_host(item[0])
+    topic_label = _item_topic_label(connection, item_id, version[0] if version else None)
+    depth_label = ''
+    if aid:
+        drow = connection.execute('SELECT explanation_depth FROM analyses WHERE id=?', (aid,)).fetchone()
+        if drow:
+            depth_label = explanation_depth.reader_label(drow[0])
+
+    # Top utility bar above the 3-column layout
+    status_pill_cls = (
+        'ready' if item[1] == 'proposed'
+        else 'blocked' if item[1] in ('needs_owner_action', 'retry_at')
+        else 'neutral' if item[1] == 'resolved'
+        else 'working'
+    )
+    top_bar = (
+        '<div class="wr-bar">'
+        '<div class="wr-bar-left">'
+        '<a class="wr-back" href="/library">← Library</a>'
+        f'<span class="pill {status_pill_cls}">{esc(state)}</span>'
+        + (f'<span class="wr-bar-meta">{esc(read_time)} read</span>' if read_time and aid else '')
+        + (f'<span class="wr-bar-meta">· {esc(host)}</span>' if host else '')
+        + '</div>'
+        '<div class="wr-bar-right">'
+        + (f'<a class="btn ghost sm" href="/learn/sources/{item_id}">Learning progress</a>' if analysis_id is None else '')
+        + (f'<a class="btn sm" href="{esc(item[0])}">Read original source ↗</a>' if acquisition_policy.is_download_url(item[0]) else '')
+        + '</div></div>'
+    )
+
+    # Header block (grid-area: header, live region item-header)
+    header_html = f'<header class="wr-header"{" data-live-region=\"item-header\"" if live_item else ""}>'
+    header_html += f'<div class="hr-kicker">Source reader · {"Historical analysis" if analysis_id else "Retained source item"}</div>'
+    header_html += f'<h1>{esc(title)}</h1>'
+    if version:
+        header_html += (
+            f'<p class="hr-byline">{esc(version[2])} · {esc(version[3] or "Publication date not retained")}<br>'
+            f'Observed {esc(version[4])} · <a href="/sources/{version[0]}">Retained source version #{version[0]}</a></p>'
+        )
+    if not acquisition_policy.is_download_url(item[0]):
+        header_html += '<p class="hr-byline">Origin: Owner-supplied standalone text (no external URL)</p>'
     if analysis_id:
-        body += f'<p><a href="/items/{item_id}">Current source item and capture history</a></p>'
+        header_html += f'<p><a href="/items/{item_id}">Current source item and capture history</a></p>'
     if analysis_id is None:
         for record in social.pasted_contexts(connection, item_id, linked_origins):
             related = record["related_id"]
             link = f'<a href="/items/{related}">Open related source item</a>' if related else ""
-            body += (f'<details><summary>{esc(record["label"])}</summary>{link}'
-                     f'<p>{esc(record["title"])} · {esc(record["attribution"])} · '
-                     f'{esc(record["permalink"])}</p><blockquote>{esc(record["commentary"])}</blockquote>'
-                     '</details>')
+            header_html += (
+                f'<details><summary>{esc(record["label"])}</summary>{link}'
+                f'<p>{esc(record["title"])} · {esc(record["attribution"])} · '
+                f'{esc(record["permalink"])}</p><blockquote>{esc(record["commentary"])}</blockquote>'
+                '</details>'
+            )
     if resolved_target:
         tid, ttitle, tstatus = resolved_target
         tstate = {'captured': 'Saved', 'preparing': 'Acquiring', 'waiting_for_inference': 'Waiting for inference',
@@ -151,7 +385,7 @@ def _reader(
             dup_conv = duplicates.convergence_for_secondary(connection, item_id)
             reason = dup_conv['reason'] if dup_conv else 'Merged duplicate'
             mode = dup_conv['mode'] if dup_conv else 'manual'
-            body += (
+            header_html += (
                 f'<div class="dup-banner" role="status">'
                 f'<h2>Converged with #{tid}</h2>'
                 f'<p>Converged ({esc(mode)}) with <a href="/items/{tid}">#{tid} {esc(ttitle)}</a> ({esc(tstate)}). '
@@ -167,20 +401,28 @@ def _reader(
                     f'<form method="post" action="/items/{item_id}/undo-intermediary">'
                     '<button type="submit">Analyze this intermediary page separately</button></form>'
                 )
-            body += (f'<div class="hr-notice"><h2>Resolved to direct source</h2>'
-                     f'<p>This capture is linked to <a href="/items/{tid}">{esc(ttitle)}</a> ({esc(tstate)}). '
-                     'Your original encounter and personal notes remain retained here and on the linked source item.</p>'
-                     f'{undo_form}</div>')
+            header_html += (
+                f'<div class="hr-notice"><h2>Resolved to direct source</h2>'
+                f'<p>This capture is linked to <a href="/items/{tid}">{esc(ttitle)}</a> ({esc(tstate)}). '
+                'Your original encounter and personal notes remain retained here and on the linked source item.</p>'
+                f'{undo_form}</div>'
+            )
     if analysis_id is None:
-        body += duplicates.render_item_banners(connection, item_id)
-    if live_item:
-        body += '</div><div data-live-region="item-content">'
-    latest_coverage = None
-    latest_provenance = None
+        header_html += duplicates.render_item_banners(connection, item_id)
+    header_html += '</header>'
+
+    # Central reading column (grid-area: article)
+    body = '<div data-live-region="item-content">' if live_item else ''
+    if aid:
+        body += _analysis(connection, aid, version[0], coverage=latest_coverage)
+    elif not resolved_target and not (social_context and social_context['resolution_state'] == 'needs_selection'):
+        body += '<section class="wr-section" id="overview"><h2>Overview</h2><div class="hr-notice"><h3>Waiting for analysis</h3><p>No summary or takeaways have been generated for this retained item.</p></div></section>'
+        if latest_coverage and latest_coverage != 'full':
+            body += f'<div class="wr-coverage-warning" role="note"><strong>Coverage boundary</strong> · {esc(_coverage_explanation(latest_coverage))}</div>'
+
+    # Original Source & Discovery context section
+    body += '<section class="wr-section" id="original-source"><h2>Original source</h2>'
     if version:
-        latest_coverage, latest_provenance, latest_provenance_note = connection.execute(
-            'SELECT coverage, provenance, provenance_note FROM source_versions WHERE id=?', (version[0],)
-        ).fetchone()
         origin_label = (
             'Origin: Owner-supplied source text · ' if latest_provenance == 'owner-supplied'
             else 'Origin: Accessible social post · ' if latest_provenance == 'fetched-social-post'
@@ -188,11 +430,28 @@ def _reader(
             if latest_provenance == source_versions.ARXIV_ABSTRACT_FALLBACK_PROVENANCE
             else ''
         )
-        body += f'<p class="hr-notice">{origin_label}{esc(_coverage_explanation(latest_coverage))}</p>'
-        body += '<details open data-details-key="retained-content"><summary>Retained readable content</summary>'
-        for pid, text in connection.execute('SELECT id,text FROM passages WHERE version_id=? ORDER BY ordinal', (version[0],)):
+        cov_cls = 'wr-coverage-warning' if latest_coverage and latest_coverage != 'full' else 'wr-coverage-full'
+        body += f'<div class="{cov_cls}">{origin_label}{esc(_coverage_explanation(latest_coverage))}</div>'
+        body += '<div class="wr-source-card">'
+        body += (
+            f'<p><strong>{esc(version[2])}</strong> · {esc(version[3] or "Publication date not retained")}<br>'
+            f'<small class="muted">Observed {esc(version[4])} · '
+            f'<a href="/sources/{version[0]}">Retained source version #{version[0]}</a></small></p>'
+        )
+        if acquisition_policy.is_download_url(item[0]):
+            body += f'<p><a href="{esc(item[0])}">{esc(item[0])}</a></p>'
+        body += '<details data-details-key="retained-content"><summary>Retained readable content</summary>'
+        for pid, text in passages_rows:
             body += f'<p id="retained-passage-{pid}">{esc(text)} <a href="/sources/{version[0]}#passage-{pid}">Exact passage</a></p>'
-        body += '</details>'
+        body += '</details></div>'
+    else:
+        body += '<div class="wr-source-card">'
+        if acquisition_policy.is_download_url(item[0]):
+            body += f'<p>Captured link: <a href="{esc(item[0])}">{esc(item[0])}</a></p>'
+        else:
+            body += '<p class="muted">Owner-supplied standalone text (no external URL).</p>'
+        body += '</div>'
+
     if social_context and social_context['commentary'] and latest_provenance != 'fetched-social-post':
         is_intermediary_ctx = social_context.get('context_kind') == 'intermediary'
         if not is_intermediary_ctx or latest_provenance is None:
@@ -204,7 +463,7 @@ def _reader(
             if is_intermediary_ctx:
                 site = social_context.get('platform') or 'intermediary page'
                 body += (
-                    f'<section class="hr-history"><h2>Discovery context · intermediary summary from {esc(site)}</h2>'
+                    f'<section class="wr-discovery-card"><h3>Discovery context · intermediary summary from {esc(site)}</h3>'
                     f'<p class="hr-byline">Attributed to the intermediary page; separate from underlying source claims.{cov_note}</p>'
                     f'<blockquote>{esc(social_context["commentary"])}</blockquote></section>'
                 )
@@ -215,26 +474,24 @@ def _reader(
                     else f"{social_context['platform']} post"
                 )
                 body += (
-                    f'<section class="hr-history"><h2>Discovery post commentary · attributed to {esc(who)}</h2>'
+                    f'<section class="wr-discovery-card"><h3>Discovery post commentary · attributed to {esc(who)}</h3>'
                     f'<p class="hr-byline">Attributed to the social post; separate from underlying source claims.{cov_note}</p>'
                     f'<blockquote>{esc(social_context["commentary"])}</blockquote></section>'
                 )
-    if aid:
-        body += _analysis(connection, aid, version[0], coverage=latest_coverage)
-        if analysis_id is None and not resolved_target:
-            ps_info = _primary_source_suggestion(connection, aid)
-            if ps_info:
-                conf_label = str(ps_info.get('confidence') or 'medium').capitalize()
-                body += (
-                    '<section id="primary-source-suggestion" class="hr-notice" aria-label="Original source detected">'
-                    '<h2>Original source detected</h2>'
-                    f'<p>This page appears to summarize <a href="{esc(ps_info["url"])}">{esc(ps_info["url"])}</a> '
-                    f'(confidence: {esc(conf_label)}). {esc(ps_info.get("reason") or "")}</p>'
-                    f'<form method="post" action="/items/{item_id}/follow-primary-source">'
-                    '<button type="submit">Follow original source &amp; converge</button></form></section>'
-                )
-    elif not resolved_target and not (social_context and social_context['resolution_state'] == 'needs_selection'):
-        body += '<div class="hr-notice"><h2>Waiting for analysis</h2><p>No summary or takeaways have been generated for this retained item.</p></div>'
+    if aid and analysis_id is None and not resolved_target:
+        ps_info = _primary_source_suggestion(connection, aid)
+        if ps_info:
+            conf_label = str(ps_info.get('confidence') or 'medium').capitalize()
+            body += (
+                '<section id="primary-source-suggestion" class="wr-discovery-card" aria-label="Original source detected">'
+                '<h3>Original source detected</h3>'
+                f'<p>This page appears to summarize <a href="{esc(ps_info["url"])}">{esc(ps_info["url"])}</a> '
+                f'(confidence: {esc(conf_label)}). {esc(ps_info.get("reason") or "")}</p>'
+                f'<form method="post" action="/items/{item_id}/follow-primary-source">'
+                '<button type="submit">Follow original source &amp; converge</button></form></section>'
+            )
+    body += '</section>'
+
     if live_item:
         body += '</div><div data-live-region="item-recovery">'
     if (
@@ -338,9 +595,13 @@ def _reader(
                 body += smart_card
             else:
                 body += f'<details class="hr-history" data-details-key="manual-recovery"><summary>Manual recovery: link direct source or paste text</summary>{smart_card}</details>'
+
+    see_also_html = ''
     # Capture notes belong to the item; historical analyses intentionally retain their own source context.
     if analysis_id is None:
-        body += '</div><div data-live-region="item-notes"><section class="hr-note"><h2>Personal notes · yours</h2>'
+        body += '</div><section class="wr-section" id="personal-note"><div data-live-region="item-notes">'
+        body += '<div class="wr-note-box"><span class="wr-local-badge">Local only · excluded from AI and search</span>'
+        body += '<h2>Personal notes · yours</h2>'
         captures = connection.execute('SELECT original_url,note,provenance,captured_at FROM captures WHERE item_id=? ORDER BY id', (item_id,)).fetchall()
         notes: list[tuple[str, tuple[int, str] | None]] = [(note, None) for _, note, _, _ in captures if note]
         origin_labels = {}
@@ -362,9 +623,9 @@ def _reader(
                     body += f'<p>{esc(note)}</p>'
         else:
             body += '<p>No personal note retained.</p>'
-        body += '</section>'
+        body += '</div>'
         if linked_origins:
-            body += '<section class="hr-history"><h2>Discovery &amp; linked encounters</h2><ol>'
+            body += '<section class="wr-discovery-card"><h3>Discovery &amp; linked encounters</h3><ol>'
             for origin_id, origin_url, assoc_note, assoc_at in linked_origins:
                 origin_caps = connection.execute(
                     'SELECT original_url,note,provenance,captured_at FROM captures WHERE item_id=? ORDER BY id',
@@ -438,10 +699,57 @@ def _reader(
         body += '</ol></details>'
         body += discovery.item_metadata(connection, item_id) + kev.item_metadata(connection, item_id)
         body += '</div>'
-    state = {'captured': 'Saved · Captured', 'preparing': 'Acquiring', 'waiting_for_inference': 'Waiting for inference',
-             'analyzing': 'Analyzing', 'proposed': 'Analyzed', 'needs_owner_action': 'Blocked',
-             'retry_at': 'Blocked · waiting to retry', 'resolved': 'Resolved · linked to direct source'}.get(item[1], item[1].title())
-    side = f'<div class="hr-kicker">Your workbench</div><h2>Source item #{item_id}</h2><p>Status: {esc(state)} · Captured {esc(item[2])}</p>'
+        # Keep the local note form outside data-live-region="item-notes" so #84 live updates never wipe unsaved edits.
+        body += (
+            f'<form class="wr-note-form" id="personal-note-form" method="post" action="/items/{item_id}/notes">'
+            '<label for="personal-note-input">Add a personal note (stays on this device)</label>'
+            '<textarea id="personal-note-input" name="note" maxlength="4096" rows="3" '
+            'placeholder="Your own observation, question, or proposed application…"></textarea>'
+            '<div class="wr-note-form-foot">'
+            '<small class="muted">Never sent to inference and never included in /search.json.</small>'
+            '<button class="btn sm" type="submit">Save note</button>'
+            '</div></form></section>'
+        )
+        see_also_html = _render_see_also(connection, item_id)
+        body += f'<div data-live-region="item-relationships">{see_also_html}</div>'
+        body += f'<section class="wr-section" data-live-region="item-ratings">{ratings.render_section(connection, item_id)}</section>'
+
+    # Right Sticky Infobox (grid-area: infobox, live region item-side)
+    rating_summary = ratings.effective(connection, item_id) if analysis_id is None else None
+    avg_display = (
+        f'{rating_summary["average"]:.1f} / 5'
+        if rating_summary and rating_summary['average'] is not None
+        else 'Unrated'
+    )
+    info_rows = [('Status', state)]
+    if topic_label:
+        info_rows.append(('Topic', topic_label))
+    if host:
+        info_rows.append(('Source', host))
+    if latest_coverage:
+        info_rows.append(('Coverage', latest_coverage.replace('-', ' ').capitalize()))
+    if char_count:
+        info_rows.append(('Length', f'{read_time} ({char_count:,} chars)' if read_time else f'{char_count:,} chars'))
+    if depth_label:
+        info_rows.append(('Depth', depth_label))
+    if version and version[3]:
+        info_rows.append(('Published', version[3]))
+    if version and version[4]:
+        info_rows.append(('Observed', version[4][:10]))
+    info_rows.append(('Captured', item[2][:10] if isinstance(item[2], str) else str(item[2])))
+    if analysis_id is None:
+        info_rows.append(('Rating', avg_display))
+
+    side = '<div class="wr-infobox-title">Source Infobox</div>'
+    side += '<dl class="wr-info-list">' + ''.join(
+        f'<div class="wr-info-row"><dt>{esc(k)}</dt><dd>{esc(v)}</dd></div>'
+        for k, v in info_rows
+    ) + '</dl>'
+    if analysis_id is None:
+        side += ratings.render_infobox_ratings(connection, item_id)
+    side += '<div class="wr-workbench">'
+    side += f'<div class="hr-kicker">Your workbench</div><h3>Source item #{item_id}</h3>'
+    side += f'<p class="wr-workbench-status">Status: {esc(state)} · Captured {esc(item[2])}</p>'
     if resolved_target:
         tid, ttitle, _ = resolved_target
         side += f'<p>Direct source: <a href="/items/{tid}">{esc(ttitle)}</a></p>'
@@ -481,11 +789,8 @@ def _reader(
                     f'Observed provider reset: {esc(pause_retry_at or "not supplied; owner retry required")}.</p>'
                 )
     proposals = connection.execute('SELECT p.id,p.status FROM proposals p JOIN analyses a ON a.id=p.analysis_id JOIN source_versions v ON v.id=a.version_id WHERE v.item_id=? ' + ('AND a.id=? ' if analysis_id else '') + 'ORDER BY p.id DESC', (item_id, aid) if analysis_id else (item_id,)).fetchall()
-    if analysis_id is None:
-        body += f'<div data-live-region="item-ratings">{ratings.render_section(connection, item_id)}</div>'
-        body += f'<div data-live-region="item-relationships">{relationships.render(connection, item_id=item_id)}</div>'
     side += f'<p><a class="btn sm learn-link" href="/learn/sources/{item_id}">Learning progress</a></p>'
-    side += '<h3>Page proposals</h3>' + (''.join(f'<p><a href="/proposals/{pid}">Review proposal #{pid}</a> · {esc(state)}</p>' for pid, state in proposals) or '<p>No proposal is ready for review.</p>')
+    side += '<h3>Page proposals</h3>' + (''.join(f'<p><a href="/proposals/{pid}">Review proposal #{pid}</a> · {esc(pstate)}</p>' for pid, pstate in proposals) or '<p>No proposal is ready for review.</p>')
     side += '<details data-details-key="source-history"><summary>Source and analysis history</summary>'
     for vid, label, old_aid in connection.execute('SELECT v.id,v.title,a.id FROM source_versions v LEFT JOIN analyses a ON a.version_id=v.id WHERE v.item_id=? AND (? IS NULL OR v.id=?) ORDER BY v.id DESC', (item_id, version[0] if analysis_id else None, version[0] if analysis_id else None)):
         side += f'<p><a href="/sources/{vid}">Source version #{vid}: {esc(label)}</a>'
@@ -495,8 +800,27 @@ def _reader(
     side += '</details>'
     if analysis_id is None and not resolved_target and latest_provenance != 'owner-supplied' and acquisition_policy.is_download_url(item[0]):
         side += f'<form method="post" action="/items/{item_id}/refresh"><button>Check source revision</button></form>'
+    side += '</div>'
+
+    toc_links = _toc_links_html(has_see_also=bool(see_also_html), has_ratings=(analysis_id is None))
+    desktop_toc = f'<nav class="wr-toc" aria-label="Contents"><div class="wr-toc-title">Contents</div>{toc_links}</nav>'
+    mob_toc = f'<details class="wr-mob-toc" data-details-key="reader-mob-toc"><summary>Contents</summary>{toc_links}</details>'
     side_attr = ' data-live-region="item-side"' if live_item else ''
-    return title, CSS + f'<div class="hr-reader"><article class="hr-paper">{body}</article><aside class="hr-side"{side_attr} aria-label="Source review and history">{side}</aside></div>'
+    reader_script_tag = '<script src="/assets/workspace-reader.js" defer></script>'
+    return (
+        title,
+        CSS
+        + f'<div class="wr-shell" data-wr-reader>'
+        + top_bar
+        + f'<div class="hr-reader wr-grid">'
+        + header_html
+        + desktop_toc
+        + mob_toc
+        + f'<aside class="hr-side wr-infobox"{side_attr} aria-label="Source infobox and review">{side}</aside>'
+        + f'<article class="hr-paper wr-article">{body}</article>'
+        + '</div></div>'
+        + reader_script_tag,
+    )
 
 
 def _proposal(connection, pid):

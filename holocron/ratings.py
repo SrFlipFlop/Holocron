@@ -650,6 +650,109 @@ def handle_post(connection, route, fields):
     return f'/items/{item_id}#rating-{dimension}'
 
 
+def json_payload(connection, item_id, *, dimension=None):
+    """Return a JSON-serializable effective vs. generated ratings payload for one item."""
+    rating = effective(connection, item_id)
+    if rating is None:
+        return None
+    return {
+        'ok': True,
+        'item_id': item_id,
+        'dimension': dimension,
+        'average': rating['average'],
+        'available': rating['available'],
+        'total': rating['total'],
+        'complete': rating['complete'],
+        'missing': list(rating['missing']),
+        'dimensions': {
+            dim: {
+                'label': LABELS[dim],
+                'generated': data['generated'],
+                'correction': data['correction'],
+                'effective': data['effective'],
+                'source': data['source'],
+                'is_corrected': data['source'] == 'owner',
+                'note': data['note'],
+                'reason': data['reason'],
+                'save_url': f'/items/{item_id}/ratings/{dim}',
+                'clear_url': f'/items/{item_id}/ratings/{dim}/clear',
+            }
+            for dim, data in rating['dimensions'].items()
+        },
+    }
+
+
+def render_infobox_ratings(connection, item_id):
+    """Render compact sticky-infobox rating sliders with JSON save-on-change and HTML fallback."""
+    rating = effective(connection, item_id)
+    if rating is None:
+        return ''
+    if rating['average'] is None:
+        avg_text = '—'
+        avg_meta = 'No scores yet'
+    else:
+        avg_text = f'{rating["average"]:.1f} / 5'
+        avg_meta = f'{rating["available"]} of {rating["total"]} dims'
+    rows = []
+    for dim in DIMENSIONS:
+        data = rating['dimensions'][dim]
+        state = data['source']
+        eff = data['effective']
+        gen = data['generated']
+        slider_val = str(eff) if eff is not None else '3'
+        score_text = f'{eff} / 5' if eff is not None else '—'
+        if state == 'owner':
+            badge_cls = 'is-owner'
+            badge_text = 'Override'
+            hint_text = f'Generated: {gen} / 5' if gen is not None else 'Generated: Missing'
+            clear_hidden = ''
+        elif state == 'generated':
+            badge_cls = 'is-generated'
+            badge_text = 'Generated'
+            hint_text = f'Auto · {eff} / 5'
+            clear_hidden = ' hidden'
+        else:
+            badge_cls = 'is-missing'
+            badge_text = 'Missing'
+            hint_text = 'Unrated · drag to set'
+            clear_hidden = ' hidden'
+        rows.append(
+            f'<div class="wr-rating-row" data-wr-rating-row="{dim}" data-wr-source="{state}">'
+            '<div class="wr-rating-top">'
+            f'<label class="wr-rating-label" for="wr-slider-{dim}">{LABELS[dim]}</label>'
+            f'<span class="wr-rating-score" data-wr-score="{dim}">{_esc(score_text)}</span>'
+            '</div>'
+            f'<form class="wr-rating-form" method="post" action="/items/{item_id}/ratings/{dim}" '
+            f'data-rating-slider-form="{dim}">'
+            f'<input class="wr-rating-slider" id="wr-slider-{dim}" name="score" type="range" '
+            f'min="{SCALE[0]}" max="{SCALE[1]}" step="1" value="{slider_val}" '
+            f'data-default-value="{slider_val}" aria-label="{LABELS[dim]} rating (1 to 5)">'
+            '<button class="btn ghost sm wr-rating-save-btn" type="submit">Save</button>'
+            '</form>'
+            '<div class="wr-rating-meta">'
+            f'<span class="wr-rating-badge {badge_cls}" data-wr-badge="{dim}">{badge_text}</span>'
+            f'<span class="wr-rating-hint" data-wr-hint="{dim}">{_esc(hint_text)}</span>'
+            f'<form class="wr-rating-clear-form" method="post" action="/items/{item_id}/ratings/{dim}/clear" '
+            f'data-rating-clear-form="{dim}"{clear_hidden}>'
+            '<button class="wr-rating-clear-btn" type="submit">Clear correction</button>'
+            '</form>'
+            '</div>'
+            '</div>'
+        )
+    return (
+        '<section class="wr-infobox-ratings" data-wr-infobox-ratings aria-label="Item ratings">'
+        '<div class="wr-infobox-ratings-head">'
+        '<h3>Ratings</h3>'
+        f'<span class="wr-rating-avg"><strong data-wr-avg>{_esc(avg_text)}</strong> '
+        f'<small data-wr-avg-meta>{_esc(avg_meta)}</small></span>'
+        '</div>'
+        '<p class="wr-rating-status" data-wr-rating-status role="status" aria-live="polite" hidden></p>'
+        + ''.join(rows)
+        + '<p class="wr-rating-foot"><a href="#ratings">Explain scores &amp; add notes ↓</a></p>'
+        '</section>'
+    )
+
+
 
 
 def _esc(value):
