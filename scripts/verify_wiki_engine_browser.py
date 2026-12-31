@@ -177,15 +177,28 @@ def main():
                 overflow_1280 = page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
                 assert overflow_1280, "Horizontal overflow at 1280x800"
 
-                # Type into reading budget input (do NOT submit), mutate DB admissions, wait for live poll
+                # Type into reading budget input (do NOT submit), mutate DB admissions + attempts, wait for live poll
                 budget_input = page.locator("#rt-reading-budget")
                 budget_input.fill("42")
                 with app.connect(db_path) as conn:
-                    conn.execute("INSERT INTO analysis_admissions (job_id, admitted_at) VALUES (1, ?)", (datetime.now(timezone.utc).isoformat(),))
+                    mut_iso = datetime.now(timezone.utc).isoformat()
+                    conn.execute("INSERT INTO analysis_admissions (job_id, admitted_at) VALUES (1, ?)", (mut_iso,))
+                    conn.execute(
+                        "INSERT INTO processing_attempts (job_id, item_id, task_type, stage, status, provider, model, "
+                        "billing_mode, started_at, ended_at, usage_origin, usage_unit, input_quantity, output_quantity, total_quantity, outcome) "
+                        "VALUES (1, 1, 'source_analysis', 'analyze', 'succeeded', 'chatgpt', 'gpt-6.2-sol', 'chatgpt_plan', ?, ?, "
+                        "'provider_reported', 'tokens', 160, 40, 200, 'Live refreshed synthetic attempt')",
+                        (mut_iso, mut_iso),
+                    )
                 page.wait_for_function(
-                    "() => Array.from(document.querySelectorAll('[data-engine-value=\"admissions_text\"]')).some(n => n.textContent.includes('5 / 10'))",
+                    "() => Array.from(document.querySelectorAll('[data-engine-value=\"admissions_text\"]')).some(n => n.textContent.includes('5 / 10')) "
+                    "&& document.querySelector('[data-live-region=\"engine-cap\"]')?.textContent.includes('5 / 10 admissions') "
+                    "&& document.querySelector('[data-live-region=\"engine-ledger\"]')?.textContent.includes('Live refreshed synthetic attempt') "
+                    "&& document.querySelector('[data-live-region=\"engine-chatgpt-accounting\"]')?.textContent.includes('2,660 total')",
                     timeout=10000,
                 )
+                assert page.locator('[data-live-region="engine-cap"] [role="progressbar"]').get_attribute("aria-valuenow") == "5"
+                assert "5 / 10 in 24h" in page.locator('[data-engine-value="usage_line"]').inner_text()
                 assert budget_input.input_value() == "42", "Live refresh wiped in-progress form input!"
                 # Verify live refresh never shows a spurious provider-slug alert or downgrades provider label!
                 visible_alerts = page.evaluate(
@@ -220,7 +233,7 @@ def main():
                 server.agy_config = AgyConfig(agy_home=agy_home, agy_binary=agy_bin, bwrap_binary=bwrap_bin)
                 with app.connect(db_path) as conn:
                     conn.execute(
-                        "UPDATE runtime_settings SET provider='agy', agy_model='gemini-synthetic', agy_consented_at=? WHERE id=1",
+                        "UPDATE runtime_settings SET provider='agy', analysis_enabled=1, agy_model='gemini-synthetic', agy_consented_at=? WHERE id=1",
                         (datetime.now(timezone.utc).isoformat(),),
                     )
                 page.set_viewport_size({"width": 1280, "height": 800})
@@ -229,6 +242,8 @@ def main():
                 assert "Available (bwrap)" in agy_text
                 assert "Signed in (isolated profile)" in agy_text
                 assert "gemini-synthetic" in agy_text
+                assert page.locator("[data-agy-disclosure]").is_visible(), "Expected persistent agy disclosure when enabled"
+                assert "useG1Credits: false" in agy_text
                 assert page.locator("[data-agy-unavailable]").count() == 0
                 assert "SYNTH_AGY_TOK" not in page.inner_text("body")
                 page.screenshot(path=str(OUT_DIR / "engine-desktop-1280-agy-ready.png"), full_page=True)

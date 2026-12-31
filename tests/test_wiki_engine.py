@@ -249,9 +249,108 @@ class WikiPrismEngineTest(unittest.TestCase):
         self.assertIn("Signed in (isolated profile)", body)
         self.assertIn("gemini-test", body)
         self.assertIn('name="agy_consent"', body)
+        self.assertIn("data-agy-disclosure", body)
+        self.assertIn("useG1Credits: false", body)
         self.assertNotIn("data-agy-unavailable", body)
         self.assertNotIn("SECRET_AGY_TOKEN_999", body)
         self.assertNotIn("owner@private.test", body)
+
+        # Persistent disclosure stays visible even after analysis is enabled!
+        with app.connect(self.database) as conn:
+            conn.execute(
+                "UPDATE runtime_settings SET analysis_enabled=1, agy_consented_at=? WHERE id=1",
+                (datetime.now(timezone.utc).isoformat(),),
+            )
+        st_en, _, body_en = self._get("/engine")
+        self.assertEqual(st_en, 200)
+        self.assertIn("data-agy-disclosure", body_en)
+        self.assertIn("retained source text, metadata, coverage and task prompts", body_en)
+        self.assertIn("private notes, repository files, host hooks and ChatGPT credentials", body_en)
+        self.assertIn("useG1Credits: false", body_en)
+
+    def test_standby_agy_skips_network_auth_status_probe(self):
+        self._write_chatgpt_creds()
+        self._write_fake_ready_agy()
+        from holocron import agy_provider
+        calls = []
+        orig_run = agy_provider._run_bounded
+
+        def spy_run(argv, **kwargs):
+            calls.append(list(argv))
+            return orig_run(argv, **kwargs)
+
+        with patch("holocron.agy_provider._run_bounded", side_effect=spy_run):
+            st, _, body = self._get("/engine")
+        self.assertEqual(st, 200)
+        self.assertIn("Profile present (not verified)", body)
+        self.assertIn("Standby (unverified)", body)
+        self.assertNotIn("data-agy-unavailable", body)
+        for argv in calls:
+            self.assertFalse(
+                "login" in argv and "--status" in argv,
+                f"Standby agy unexpectedly ran network auth probe: {argv}",
+            )
+
+    def test_partial_usage_display_and_sql_status_counts(self):
+        now_dt = datetime.now(timezone.utc)
+        now_iso = now_dt.isoformat()
+        expired_iso = (now_dt - timedelta(hours=2)).isoformat()
+        with app.connect(self.database) as conn:
+            conn.execute(
+                "INSERT INTO source_items (canonical_url, original_url, status, created_at) "
+                "VALUES ('https://example.com/partial', 'https://example.com/partial', 'proposed', ?)",
+                (now_iso,),
+            )
+            conn.execute(
+                "INSERT INTO jobs (item_id, status, lease_until, created_at) VALUES (1, 'running', ?, ?)",
+                (expired_iso, now_iso),
+            )
+            # Measured attempt 1: full counts
+            conn.execute(
+                "INSERT INTO processing_attempts (job_id, item_id, task_type, stage, status, provider, model, "
+                "billing_mode, started_at, ended_at, usage_origin, usage_unit, input_quantity, output_quantity, total_quantity) "
+                "VALUES (1, 1, 'source_analysis', 'analyze', 'succeeded', 'chatgpt', 'gpt-6.2-sol', 'chatgpt_plan', ?, ?, "
+                "'provider_reported', 'tokens', 1000, 200, 1200)",
+                (now_iso, now_iso),
+            )
+            # Measured attempt 2: partial counts (output_quantity & total_quantity missing)
+            conn.execute(
+                "INSERT INTO processing_attempts (job_id, item_id, task_type, stage, status, provider, model, "
+                "billing_mode, started_at, ended_at, usage_origin, usage_unit, input_quantity, output_quantity, total_quantity) "
+                "VALUES (1, 1, 'source_analysis', 'analyze', 'succeeded', 'chatgpt', 'gpt-6.2-sol', 'chatgpt_plan', ?, ?, "
+                "'provider_reported', 'tokens', 500, NULL, NULL)",
+                (now_iso, now_iso),
+            )
+            # Running attempt on expired lease -> interrupted via SQL aggregate
+            conn.execute(
+                "INSERT INTO processing_attempts (job_id, item_id, task_type, stage, status, provider, model, "
+                "billing_mode, started_at, usage_origin) "
+                "VALUES (1, 1, 'source_analysis', 'analyze', 'running', 'chatgpt', 'gpt-6.2-sol', 'chatgpt_plan', ?, 'unavailable')",
+                (now_iso,),
+            )
+            # Explicit failed attempt
+            conn.execute(
+                "INSERT INTO processing_attempts (job_id, item_id, task_type, stage, status, provider, model, "
+                "billing_mode, started_at, ended_at, usage_origin, outcome) "
+                "VALUES (1, 1, 'source_analysis', 'analyze', 'failed', 'agy', 'gemini-test', 'antigravity_cli', ?, ?, "
+                "'unavailable', 'Upstream failure')",
+                (now_iso, now_iso),
+            )
+            # Explicit interrupted attempt
+            conn.execute(
+                "INSERT INTO processing_attempts (job_id, item_id, task_type, stage, status, provider, model, "
+                "billing_mode, started_at, ended_at, usage_origin) "
+                "VALUES (1, 1, 'source_analysis', 'analyze', 'interrupted', 'agy', 'gemini-test', 'antigravity_cli', ?, ?, 'unavailable')",
+                (now_iso, now_iso),
+            )
+            self.assertEqual(runtime._problem_status_counts(conn, now_iso), (2, 1))
+
+        st, _, body = self._get("/engine")
+        self.assertEqual(st, 200)
+        self.assertIn("1,500 in / 200 out (1/2 known) / 1,200 total (1/2 known)", body)
+        self.assertIn("2 measured; 1 partial", body)
+        self.assertIn("2 provider-reported attempts (1 partial)", body)
+        self.assertIn("2 interrupted · 1 failed", body)
 
     def test_local_operational_brake_label_and_cap_gauge(self):
         now_dt = datetime.now(timezone.utc)
@@ -278,6 +377,13 @@ class WikiPrismEngineTest(unittest.TestCase):
         st_p, _, proc_body = self._get("/processing")
         self.assertEqual(st_p, 200)
         self.assertIn("local operational brake, not a provider balance or quota", proc_body.lower())
+
+        # Header status chip must use rolling 24h wording, not "today".
+        st_s, _, raw_status = self._get("/engine/status")
+        self.assertEqual(st_s, 200)
+        status_json = json.loads(raw_status)
+        self.assertEqual(status_json["usage_line"], "4 / 10 in 24h")
+        self.assertNotIn("today", status_json["usage_line"])
 
     def test_honest_ledger_separates_measured_estimated_unavailable_and_redacts_errors(self):
         now_dt = datetime.now(timezone.utc)
@@ -379,6 +485,12 @@ class WikiPrismEngineTest(unittest.TestCase):
             'data-engine-offline',
             'data-live-count="blocked_count"',
             'data-live-count="ready_count"',
+            'data-live-region="engine-ledger"',
+            'data-live-region="engine-cap"',
+            'data-live-region="engine-chatgpt-accounting"',
+            'data-live-region="engine-agy-accounting"',
+            'data-live-route="engine"',
+            'data-live-version=',
         ):
             self.assertIn(marker, body)
 

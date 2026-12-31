@@ -339,9 +339,9 @@ def engine_status(ctx):
         provider_label = 'ChatGPT plan'
         auth_heading = 'ChatGPT credentials'
     if ctx['workload_cap']:
-        usage_line = f"{ctx['admitted_24h']} / {ctx['workload_cap']} today"
+        usage_line = f"{ctx['admitted_24h']} / {ctx['workload_cap']} in 24h"
     elif ctx['admitted_24h']:
-        usage_line = f"{ctx['admitted_24h']} today"
+        usage_line = f"{ctx['admitted_24h']} in 24h"
     elif ctx['waiting_count']:
         usage_line = f"{ctx['waiting_count']} queued"
     else:

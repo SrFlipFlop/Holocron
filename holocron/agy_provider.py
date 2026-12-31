@@ -118,10 +118,11 @@ class AgyStatus:
     signed_in: bool
     auth_label: str
     auth_error: str | None
+    auth_verified: bool = True
 
     @property
     def ready(self) -> bool:
-        return self.cli_installed and self.isolation_available and self.signed_in
+        return self.cli_installed and self.isolation_available and self.signed_in and self.auth_verified
 
 
 def token_path(agy_home) -> Path:
@@ -530,8 +531,12 @@ def _prepare_ephemeral_dirs(root: Path, token_bytes: bytes | None = None) -> tup
     return ephemeral_home, empty_config, empty_work, ephemeral_token
 
 
-def probe_status(config: AgyConfig | None = None) -> AgyStatus:
-    """Inspect CLI installation, bwrap isolation, and isolated profile sign-in state."""
+def probe_status(config: AgyConfig | None = None, *, check_auth: bool = True) -> AgyStatus:
+    """Inspect CLI installation, bwrap isolation, and isolated profile sign-in state.
+
+    When check_auth=False (standby UI inspection), avoids spawning the network-enabled
+    `agy login --status` command and reports only local token-file presence.
+    """
     cfg = config or AgyConfig()
     agy = _resolve_binary(cfg.agy_binary, "agy")
     cli_installed = agy is not None
@@ -588,6 +593,17 @@ def probe_status(config: AgyConfig | None = None) -> AgyStatus:
             signed_in=False,
             auth_label="Not signed in",
             auth_error=None,
+        )
+    if not check_auth:
+        return AgyStatus(
+            cli_installed=True,
+            cli_version=cli_version,
+            isolation_available=True,
+            isolation_error=None,
+            signed_in=False,
+            auth_label="Profile present (not verified)",
+            auth_error=None,
+            auth_verified=False,
         )
     try:
         token_bytes = _read_token_bytes(cfg.agy_home)

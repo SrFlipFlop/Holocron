@@ -340,7 +340,15 @@ class CaptureHandler(BaseHTTPRequestHandler):
             shell = workspace.shell_context(connection, "/engine", credentials=self.server.credentials, agy_config=self.server.agy_config)
             body = runtime.render(connection, self.server.credentials, getattr(self.server, "supervisor", None),
                                   summary=workspace.engine_summary(shell), agy_config=self.server.agy_config, **options)
-        self.respond(status, page("Engine", body, active="/settings", shell=shell, allow_connect=True), csp=_INTERACTIVE_CSP)
+            live_version = workspace_queries.live_state_version(
+                connection, status_data=workspace.engine_status(shell)
+            )
+        self.respond(
+            status,
+            page("Engine", body, active="/settings", shell=shell, allow_connect=True,
+                 live_route="engine", live_version=live_version),
+            csp=_INTERACTIVE_CSP,
+        )
 
     def do_GET(self):
         if self._handle_mcp_if_matched():

@@ -400,23 +400,35 @@ def _provider_usage_rollups(connection, now_iso):
     return rollups
 
 
+def _fmt_qty_partial(value, known, total, label, *, prefix=""):
+    if not known or value is None:
+        return f"unknown {label}"
+    text = f"{prefix}{value:,} {label}"
+    if known < total:
+        text += f" ({known}/{total} known)"
+    return text
+
+
 def _fmt_bucket_measured(bucket):
     if not bucket or not bucket["measured_attempts"]:
         return "None reported yet"
+    m = bucket["measured_attempts"]
     unit = ", ".join(sorted(bucket["units"])) or "tokens"
-    in_s = f"{bucket['in_qty']:,} in" if bucket["in_known"] else "unknown in"
-    out_s = f"{bucket['out_qty']:,} out" if bucket["out_known"] else "unknown out"
-    tot_s = f"{bucket['tot_qty']:,} total" if bucket["tot_known"] else "unknown total"
-    return f"{in_s} / {out_s} / {tot_s} {unit} ({bucket['measured_attempts']} measured)"
+    in_s = _fmt_qty_partial(bucket["in_qty"], bucket["in_known"], m, "in")
+    out_s = _fmt_qty_partial(bucket["out_qty"], bucket["out_known"], m, "out")
+    tot_s = _fmt_qty_partial(bucket["tot_qty"], bucket["tot_known"], m, f"total {unit}")
+    suffix = f"; {bucket['partial_measured']} partial" if bucket["partial_measured"] else ""
+    return f"{in_s} / {out_s} / {tot_s} ({m} measured{suffix})"
 
 
 def _fmt_bucket_estimated(bucket):
     if not bucket or not bucket["estimated_attempts"]:
         return "No local estimates"
+    e = bucket["estimated_attempts"]
     unit = ", ".join(sorted(bucket["est_units"])) or "est. tokens"
-    ein = f"~{bucket['est_in']:,} in" if bucket["est_in_known"] else "unknown in"
-    eout = f"~{bucket['est_out']:,} out" if bucket["est_out_known"] else "unknown out"
-    return f"{ein} / {eout} {unit} ({bucket['estimated_attempts']} est.)"
+    ein = _fmt_qty_partial(bucket["est_in"], bucket["est_in_known"], e, "in", prefix="~")
+    eout = _fmt_qty_partial(bucket["est_out"], bucket["est_out_known"], e, "out", prefix="~")
+    return f"{ein} / {eout} {unit} ({e} est.)"
 
 
 def _fmt_provider_accounting(bucket, *, is_agy=False):
@@ -454,47 +466,58 @@ def _fmt_short_ts(value, *, with_seconds=False):
     return dt_utc.strftime("%Y-%m-%d %H:%M:%S UTC" if with_seconds else "%Y-%m-%d %H:%M UTC")
 
 
-def _render_engine_ledger(connection, now_dt, now_iso):
+def _problem_status_counts(connection, now_iso):
+    """Aggregate interrupted and failed attempt counts in SQL without hydrating rows."""
+    row = connection.execute(
+        "SELECT "
+        "COALESCE(SUM(CASE "
+        "WHEN a.status = 'running' AND a.job_id IS NOT NULL AND ("
+        "j.id IS NULL OR j.status <> 'running' "
+        "OR (j.lease_until IS NOT NULL AND julianday(j.lease_until) <= julianday(?)) "
+        "OR (a.claim_token IS NOT NULL AND a.claim_token <> '' AND j.claim_token IS NOT NULL "
+        "AND j.claim_token <> '' AND a.claim_token <> j.claim_token)"
+        ") THEN 1 "
+        "WHEN a.status = 'interrupted' THEN 1 "
+        "ELSE 0 END), 0), "
+        "COALESCE(SUM(CASE WHEN a.status = 'failed' THEN 1 ELSE 0 END), 0) "
+        "FROM processing_attempts a LEFT JOIN jobs j ON j.id = a.job_id",
+        (now_iso,),
+    ).fetchone()
+    return (int(row[0] or 0), int(row[1] or 0)) if row else (0, 0)
+
+
+def _render_engine_ledger(connection, now_dt, now_iso, *, by_provider=None):
     """Render compact honest Attempt & Usage Ledger directly on /engine."""
     try:
         recent = activity_views._load_attempts(connection, now_iso, limit=10, offset=0)
-        by_provider = _provider_usage_rollups(connection, now_iso)
-        all_statuses = connection.execute(
-            "SELECT a.status, a.job_id, j.status, j.lease_until, a.claim_token, j.claim_token "
-            "FROM processing_attempts a LEFT JOIN jobs j ON j.id = a.job_id"
-        ).fetchall()
+        if by_provider is None:
+            by_provider = _provider_usage_rollups(connection, now_iso)
+        interrupted_n, failed_n = _problem_status_counts(connection, now_iso)
     except sqlite3.OperationalError:
         recent = []
         by_provider = {}
-        all_statuses = []
+        interrupted_n, failed_n = 0, 0
 
     measured_n = sum(b["measured_attempts"] for b in by_provider.values())
     estimated_n = sum(b["estimated_attempts"] for b in by_provider.values())
     unavailable_n = sum(b["unavailable_attempts"] for b in by_provider.values())
+    partial_n = sum(b["partial_measured"] for b in by_provider.values())
     in_sum = sum(b["in_qty"] for b in by_provider.values() if b["in_known"])
     out_sum = sum(b["out_qty"] for b in by_provider.values() if b["out_known"])
     tot_sum = sum(b["tot_qty"] for b in by_provider.values() if b["tot_known"])
-    has_in = any(b["in_known"] for b in by_provider.values())
-    has_out = any(b["out_known"] for b in by_provider.values())
-    has_tot = any(b["tot_known"] for b in by_provider.values())
-
-    interrupted_n = 0
-    failed_n = 0
-    for st, jid, j_status, j_lease, a_tok, j_tok in all_statuses:
-        job_map = {jid: {"status": j_status, "lease_until": j_lease, "claim_token": j_tok}} if jid is not None else {}
-        eff = activity_views._effective_status({"status": st, "job_id": jid, "claim_token": a_tok}, job_map, now_iso)
-        if eff == "interrupted":
-            interrupted_n += 1
-        elif eff == "failed":
-            failed_n += 1
+    in_known_n = sum(b["in_known"] for b in by_provider.values())
+    out_known_n = sum(b["out_known"] for b in by_provider.values())
+    tot_known_n = sum(b["tot_known"] for b in by_provider.values())
 
     if measured_n:
         measured_headline = (
-            f"{f'{in_sum:,} in' if has_in else 'unknown in'} / "
-            f"{f'{out_sum:,} out' if has_out else 'unknown out'} / "
-            f"{f'{tot_sum:,} total' if has_tot else 'unknown total'}"
+            f"{_fmt_qty_partial(in_sum, in_known_n, measured_n, 'in')} / "
+            f"{_fmt_qty_partial(out_sum, out_known_n, measured_n, 'out')} / "
+            f"{_fmt_qty_partial(tot_sum, tot_known_n, measured_n, 'total')}"
         )
         measured_sub = f"{measured_n} provider-reported {'attempt' if measured_n == 1 else 'attempts'}"
+        if partial_n:
+            measured_sub += f" ({partial_n} partial)"
     else:
         measured_headline = "None yet"
         measured_sub = "No provider-reported token counts recorded"
@@ -678,7 +701,8 @@ def render(connection, credentials, supervisor=None, *, models=None, summary="",
     current = settings(connection)
     provider = current["provider"]
     connected = _credentials_present(credentials)
-    agy_status = agy_provider.probe_status(agy_config or AgyConfig())
+    # Only run the network-enabled `agy login --status` probe when agy is the active provider.
+    agy_status = agy_provider.probe_status(agy_config or AgyConfig(), check_auth=(provider == "agy"))
     provider_rollups = _provider_usage_rollups(connection, now_iso)
     admitted_24h = _admitted_24h_count(connection, now_dt)
 
@@ -799,7 +823,7 @@ def render(connection, credentials, supervisor=None, *, models=None, summary="",
         f'<div class="we-mini-stat"><small>Model</small><strong class="we-mono">{html.escape(chatgpt_model or "Not selected")}</strong></div>'
         f'<div class="we-mini-stat"><small>Consent</small><strong>{html.escape("Recorded" if current["plan_consented_at"] else "Required")}</strong></div>'
         '</div>'
-        '<div class="we-accounting-box">'
+        '<div class="we-accounting-box" data-live-region="engine-chatgpt-accounting">'
         '<span class="we-accounting-label">Measured accounting (provider-reported)</span>'
         f'<span class="we-accounting-value">{html.escape(chatgpt_val)}</span>'
         f'<span class="we-accounting-note">{html.escape(chatgpt_note)}</span>'
@@ -825,15 +849,25 @@ def render(connection, credentials, supervisor=None, *, models=None, summary="",
         if current["agy_consented_at"]
         else "Consent required before enabling"
     )
+    agy_unverified_standby = (
+        not agy_active
+        and agy_status.cli_installed
+        and agy_status.isolation_available
+        and not agy_status.auth_verified
+    )
     agy_unavail_html = ""
-    if not agy_status.ready:
+    if not agy_status.ready and not agy_unverified_standby:
         agy_unavail_html = (
             '<div class="we-unavail-banner" role="status" data-agy-unavailable>'
             '<strong>Unavailable:</strong> Antigravity cannot enable or queue inference until CLI, bwrap isolation, '
             'and isolated profile sign-in are all ready. Holocron never falls back to ChatGPT automatically.'
             '</div>'
         )
-    auth_note = f'<p class="rt-alert">{html.escape(agy_status.auth_error)}</p>' if agy_status.auth_error else ""
+    auth_note = (
+        '<p class="rt-muted">Local isolated profile token detected. Live <code>agy login --status</code> check runs when you switch to Antigravity.</p>'
+        if agy_unverified_standby
+        else (f'<p class="rt-alert">{html.escape(agy_status.auth_error)}</p>' if agy_status.auth_error else "")
+    )
     agy_controls = (
         '<div class="we-provider-controls">'
         f'{_model_picker(agy_model, models, provider="agy")}'
@@ -853,29 +887,36 @@ def render(connection, credentials, supervisor=None, *, models=None, summary="",
     agy_card_cls = "we-provider-card"
     if agy_active:
         agy_card_cls += " is-active"
-    if not agy_status.ready:
+    if not agy_status.ready and not agy_unverified_standby:
         agy_card_cls += " is-unavailable"
+    agy_badge_cls = " is-active" if agy_active else ("" if agy_unverified_standby else (" is-warn" if not agy_status.ready else ""))
+    agy_badge_text = (
+        "Active provider"
+        if agy_active
+        else ("Standby (unverified)" if agy_unverified_standby else ("Unavailable" if not agy_status.ready else "Opt-in standby"))
+    )
     agy_card = (
         f'<article class="{agy_card_cls}" data-provider-card="agy">'
         '<div class="we-provider-head">'
         '<div><h3 class="we-provider-title">Google Antigravity</h3>'
         '<span class="we-provider-slug">agy · bwrap-isolated CLI</span></div>'
-        f'<span class="we-badge{" is-active" if agy_active else (" is-warn" if not agy_status.ready else "")}">'
-        f'{"Active provider" if agy_active else ("Unavailable" if not agy_status.ready else "Opt-in standby")}</span>'
+        f'<span class="we-badge{agy_badge_cls}">{agy_badge_text}</span>'
         '</div>'
         '<div class="we-provider-stats">'
         f'<div class="we-mini-stat"><small>agy CLI</small><strong class="{"is-ok" if agy_status.cli_installed else "is-warn"}">{html.escape(cli_label)}</strong></div>'
         f'<div class="we-mini-stat"><small>Isolation</small><strong class="{"is-ok" if agy_status.isolation_available else "is-warn"}">{html.escape(iso_label)}</strong></div>'
-        f'<div class="we-mini-stat"><small>Authentication</small><strong class="{"is-ok" if agy_status.signed_in else "is-warn"}">{html.escape(agy_status.auth_label)}</strong></div>'
+        f'<div class="we-mini-stat"><small>Authentication</small><strong class="{"is-ok" if agy_status.signed_in else ("is-kyber" if agy_unverified_standby else "is-warn")}">{html.escape(agy_status.auth_label)}</strong></div>'
         '</div>'
         f'{agy_unavail_html}{auth_note}'
-        '<div class="we-accounting-box">'
+        '<div class="we-accounting-box" data-live-region="engine-agy-accounting">'
         '<span class="we-accounting-label">Estimated / unavailable accounting</span>'
         f'<span class="we-accounting-value">{html.escape(agy_val)}</span>'
         f'<span class="we-accounting-note">{html.escape(agy_note)}</span>'
         '</div>'
-        '<p class="rt-muted">Sign in once using an isolated profile on the host (separate from your personal <code>~/.gemini</code> and keyring). '
-        'Excluded: private notes, repository files, host hooks and ChatGPT credentials. Paid overages are disabled (<code>useG1Credits: false</code>).</p>'
+        '<p class="rt-muted" data-agy-disclosure><strong>Data sent &amp; isolation boundary:</strong> retained source text, metadata, coverage and task prompts '
+        'are sent over stdin inside a bwrap jail with empty read-only config and work mounts (separate from your personal <code>~/.gemini</code> and keyring). '
+        'Excluded: private notes, repository files, host hooks and ChatGPT credentials. Paid AI credit overages are disabled '
+        '(<code>useG1Credits: false</code>); account/PAYG billing depends on your plan.</p>'
         '<code class="setup-code">python3 -m holocron.agy_auth sign-in</code>'
         f'<div class="we-consent-pill-row"><span class="we-badge{" is-ok" if current["agy_consented_at"] else " is-warn"}">{agy_consent_label}</span>'
         f'<span class="rt-muted">Opt-in only · no auto-fallback</span></div>'
@@ -912,7 +953,7 @@ def render(connection, credentials, supervisor=None, *, models=None, summary="",
                   "Allow bounded search, relationship lookup and evidence retrieval without private notes, drafts or credentials.",
                   "mcp", "advanced")
 
-    ledger_html = _render_engine_ledger(connection, now_dt, now_iso)
+    ledger_html = _render_engine_ledger(connection, now_dt, now_iso, by_provider=provider_rollups)
     cap_gauge_html = _render_cap_gauge(admitted_24h, current["workload_cap"])
 
     return (
@@ -948,7 +989,7 @@ def render(connection, credentials, supervisor=None, *, models=None, summary="",
         f'{provider_selector}'
         '</section>'
         f'{summary}'
-        f'{ledger_html}'
+        f'<div data-live-region="engine-ledger">{ledger_html}</div>'
         '<div class="we-controls-grid" id="controls">'
         '<div class="rt-card we-card">'
         '<h2>Explanation depth</h2>'
@@ -975,7 +1016,7 @@ def render(connection, credentials, supervisor=None, *, models=None, summary="",
         '</div>'
         '<div class="rt-card we-card we-span-2">'
         '<h2 id="schedule">Allowed hours, timezone &amp; rolling 24h workload cap</h2>'
-        f'{cap_gauge_html}'
+        f'<div data-live-region="engine-cap">{cap_gauge_html}</div>'
         '<form class="rt-form" method="post" action="/settings">'
         f'{_setting("timezone", "schedule")}'
         '<div class="we-schedule-grid">'
