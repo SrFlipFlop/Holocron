@@ -1,10 +1,99 @@
 """Read retained direct-source recovery, social-resolution, and redirect chains without rewriting their history."""
 
-from .urls import canonical_url
+from .urls import canonical_url, work_identity_for_url
 
 LINK_RELATIONS = ("direct_source_recovery", "social_post_resolution", "redirect_resolution")
 RELATIONS_SQL = "('direct_source_recovery', 'social_post_resolution', 'redirect_resolution')"
 _REL_SQL = RELATIONS_SQL
+
+
+def record_source_identifiers(connection, item_id, *, arxiv_id=None, arxiv_version=None, doi=None):
+    """Fill missing normalized arXiv/DOI identifiers without overwriting existing values."""
+    if not (arxiv_id or arxiv_version or doi):
+        return
+    connection.execute(
+        "UPDATE source_items SET "
+        "arxiv_id = COALESCE(arxiv_id, ?), "
+        "arxiv_version = COALESCE(arxiv_version, ?), "
+        "doi = COALESCE(doi, ?) "
+        "WHERE id = ?",
+        (arxiv_id, arxiv_version, doi, item_id),
+    )
+
+
+_NOT_ARXIV_DISCOVERY_SQL = (
+    "NOT EXISTS ("
+    "SELECT 1 FROM discoveries d "
+    "JOIN discovery_sources ds ON ds.id = d.source_id "
+    "WHERE d.item_id = i.id AND ds.kind = 'arxiv'"
+    ")"
+)
+
+
+def find_source_item(connection, url, *, match_work_identity=True):
+    """Locate an existing source item by canonical URL, then optionally by arXiv ID or DOI."""
+    ident = work_identity_for_url(url)
+    row = connection.execute(
+        "SELECT id FROM source_items WHERE canonical_url = ?",
+        (ident.canonical_url,),
+    ).fetchone()
+    if row is not None:
+        return row[0]
+    if not match_work_identity:
+        return None
+    if ident.arxiv_id:
+        row = connection.execute(
+            "SELECT i.id FROM source_items i "
+            f"WHERE i.arxiv_id = ? AND i.status <> 'resolved' AND {_NOT_ARXIV_DISCOVERY_SQL} "
+            "ORDER BY i.id ASC LIMIT 1",
+            (ident.arxiv_id,),
+        ).fetchone()
+        if row is not None:
+            return row[0]
+    if ident.doi:
+        row = connection.execute(
+            "SELECT i.id FROM source_items i "
+            f"WHERE i.doi = ? AND i.status <> 'resolved' AND {_NOT_ARXIV_DISCOVERY_SQL} "
+            "ORDER BY i.id ASC LIMIT 1",
+            (ident.doi,),
+        ).fetchone()
+        if row is not None:
+            return row[0]
+    return None
+
+
+def ensure_source_item(connection, url, *, now, status='captured', match_work_identity=True):
+    """Return (item_id, created), converging matching works when enabled."""
+    ident = work_identity_for_url(url)
+    existing_id = find_source_item(connection, url, match_work_identity=match_work_identity)
+    if existing_id is not None:
+        record_source_identifiers(
+            connection,
+            existing_id,
+            arxiv_id=ident.arxiv_id,
+            arxiv_version=ident.arxiv_version,
+            doi=ident.doi,
+        )
+        return existing_id, False
+    created = connection.execute(
+        "INSERT OR IGNORE INTO source_items "
+        "(canonical_url, original_url, status, created_at, arxiv_id, arxiv_version, doi) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (ident.canonical_url, url, status, now, ident.arxiv_id, ident.arxiv_version, ident.doi),
+    ).rowcount
+    item_id = connection.execute(
+        "SELECT id FROM source_items WHERE canonical_url = ?",
+        (ident.canonical_url,),
+    ).fetchone()[0]
+    if not created:
+        record_source_identifiers(
+            connection,
+            item_id,
+            arxiv_id=ident.arxiv_id,
+            arxiv_version=ident.arxiv_version,
+            doi=ident.doi,
+        )
+    return item_id, bool(created)
 
 
 def ensure_acquisition_job(connection, item_id, scope, *, now):

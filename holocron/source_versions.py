@@ -14,6 +14,8 @@ MAX_SOURCE_TEXT_LENGTH = 40_000
 MAX_PASSAGES = 80
 OWNER_SUPPLIED_EXTRACTION_VERSION = "owner-supplied-v1"
 OWNER_SUPPLIED_PROVENANCE = "owner-supplied"
+ARXIV_ABSTRACT_FALLBACK_PROVENANCE = "fetched-arxiv-abstract-fallback"
+ARXIV_ABSTRACT_FALLBACK_LABEL = "arXiv abstract fallback (HTML unavailable)"
 _VALID_REUSE_POLICIES = ("strict", "compatible_fetched")
 
 
@@ -246,7 +248,7 @@ def retain_supplied_text(connection, item_id, prepared, *, observed_at, reuse_po
 
 def append_version(connection, item_id, *, previous_version_id, content_fingerprint,
                    title, publisher, published_at, observed_at, extraction_version,
-                   coverage, provenance, passages):
+                   coverage, provenance, passages, provenance_note=""):
     """Retain a new revision and its passages; callers decide whether reuse is valid."""
     # Deduplicate consecutive observations at the caller. Returning to older text
     # or changing its observed scope must retain a new historical identity.
@@ -255,9 +257,9 @@ def append_version(connection, item_id, *, previous_version_id, content_fingerpr
     version_id = connection.execute(
         "INSERT INTO source_versions "
         "(item_id, title, publisher, published_at, observed_at, fingerprint, extraction_version, "
-        "content_fingerprint, coverage, provenance) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "content_fingerprint, coverage, provenance, provenance_note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (item_id, title, publisher, published_at, observed_at, revision, extraction_version,
-         content_fingerprint, coverage, provenance),
+         content_fingerprint, coverage, provenance, provenance_note or ""),
     ).lastrowid
     for ordinal, passage in enumerate(passages, 1):
         connection.execute(
@@ -269,7 +271,8 @@ def append_version(connection, item_id, *, previous_version_id, content_fingerpr
 
 def retain_or_reuse_version(connection, item_id, *, content_fingerprint, title,
                             publisher, published_at, observed_at, extraction_version,
-                            coverage, provenance, passages, match_metadata=False):
+                            coverage, provenance, passages, match_metadata=False,
+                            provenance_note=""):
     """Reuse a consecutive equivalent observation, otherwise retain its lineage.
 
     Supplied text treats explicit attribution/title edits as a new observation;
@@ -293,18 +296,20 @@ def retain_or_reuse_version(connection, item_id, *, content_fingerprint, title,
         published_at=published_at, observed_at=observed_at,
         extraction_version=extraction_version, coverage=coverage,
         provenance=provenance, passages=passages,
+        provenance_note=provenance_note,
     )
 
 
 def retained_version(connection, item_id):
     row = connection.execute(
-        'SELECT id,title,publisher,published_at,extraction_version,coverage,provenance FROM source_versions '
+        'SELECT id,title,publisher,published_at,extraction_version,coverage,provenance,provenance_note FROM source_versions '
         'WHERE item_id=? ORDER BY id DESC LIMIT 1', (item_id,)).fetchone()
     if row is None:
         return None
-    version_id, title, publisher, published, extraction, coverage, provenance = row
+    version_id, title, publisher, published, extraction, coverage, provenance, provenance_note = row
     passages = [p[0] for p in connection.execute(
         'SELECT text FROM passages WHERE version_id=? ORDER BY ordinal', (version_id,))]
     return {'version_id': version_id, 'title': title, 'publisher': publisher,
             'published_at': published, 'extraction_version': extraction, 'coverage': coverage,
-            'provenance': provenance, 'text': '\n'.join(passages), 'passages': passages}
+            'provenance': provenance, 'provenance_note': provenance_note or '',
+            'text': '\n'.join(passages), 'passages': passages}

@@ -139,7 +139,7 @@ def link_social_resolution(
     """Resolve an origin item onto a canonical underlying source item inside an active transaction."""
     if relation not in source_links.LINK_RELATIONS:
         raise ValueError("Unsupported source association relation.")
-    target_identity = canonical_url(target_url)
+    canonical_url(target_url)
     origin = connection.execute(
         "SELECT i.id, i.canonical_url, j.acquisition_scope FROM source_items i "
         "LEFT JOIN jobs j ON j.item_id = i.id WHERE i.id = ?",
@@ -151,16 +151,11 @@ def link_social_resolution(
         acquisition_scope = origin[2] or "restricted"
     if acquisition_scope not in acquisition_policy.VALID_SCOPES:
         raise ValueError("Unsupported acquisition scope.")
-    if target_identity == origin[1]:
-        raise ValueError("Resolved target URL matches this capture's own URL.")
-    connection.execute(
-        "INSERT OR IGNORE INTO source_items (canonical_url, original_url, created_at) VALUES (?, ?, ?)",
-        (target_identity, target_url, now),
+    target_item_id, _ = source_links.ensure_source_item(
+        connection, target_url, now=now, status="captured", match_work_identity=True
     )
-    target_item_id = connection.execute(
-        "SELECT id FROM source_items WHERE canonical_url = ?",
-        (target_identity,),
-    ).fetchone()[0]
+    if target_item_id == origin_item_id:
+        raise ValueError("Resolved target URL matches this capture's own URL.")
     target_item_id = source_links.record_resolution_link(
         connection,
         origin_item_id,

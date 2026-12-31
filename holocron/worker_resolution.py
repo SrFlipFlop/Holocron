@@ -2,7 +2,7 @@
 
 from . import activity_usage as activity, social
 from .db import connect
-from .urls import canonical_url
+from .urls import canonical_url, same_work_url
 from .worker_persistence import owns_lease
 
 
@@ -100,8 +100,8 @@ def resolve_source(database, attempt, source, *, url, now, clock, acquisition_sc
             )
         return "needs_owner_action"
     if resolution is None and source.get("final_url"):
-        final_identity = canonical_url(source["final_url"])
-        if final_identity != url:
+        if not same_work_url(url, source["final_url"]):
+            final_identity = canonical_url(source["final_url"])
             with connect(database) as connection:
                 connection.execute("BEGIN IMMEDIATE")
                 if not owns_lease(connection, attempt, clock()):

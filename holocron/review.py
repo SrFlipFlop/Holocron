@@ -6,7 +6,7 @@ import json
 from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlsplit
 
-from . import compilation
+from . import compilation, source_versions
 
 
 def current(connection, topic):
@@ -154,13 +154,18 @@ def render(connection, path):
         return '<h2>Review proposals</h2>' + ''.join(f'<p><a href="/proposals/{pid}">{esc(topic)}</a> · {esc(status)}</p>' for pid, topic, status in rows)
     if len(parts) == 2 and parts[0] == 'sources' and parts[1].isdigit():
         version_id = int(parts[1])
-        row = connection.execute('SELECT v.title,i.original_url,v.item_id,v.coverage,v.provenance FROM source_versions v JOIN source_items i ON i.id=v.item_id WHERE v.id=?', (version_id,)).fetchone()
+        row = connection.execute('SELECT v.title,i.original_url,v.item_id,v.coverage,v.provenance,v.provenance_note FROM source_versions v JOIN source_items i ON i.id=v.item_id WHERE v.id=?', (version_id,)).fetchone()
         if not row:
             return None
         versions = connection.execute('SELECT id FROM source_versions WHERE item_id=? ORDER BY id', (row[2],)).fetchall()
         passages = connection.execute('SELECT id,text FROM passages WHERE version_id=? ORDER BY ordinal', (version_id,)).fetchall()
         origin_link = f'<a href="{esc(row[1], quote=True)}">Original source</a>' if row[1].startswith(('http://', 'https://')) else '<p>Origin: Owner-supplied standalone text (no external URL)</p>'
-        origin_prefix = 'Origin: Owner-supplied source text · ' if row[4] == 'owner-supplied' else ''
+        origin_prefix = (
+            'Origin: Owner-supplied source text · ' if row[4] == 'owner-supplied'
+            else f'Origin: {esc(row[5] or source_versions.ARXIV_ABSTRACT_FALLBACK_LABEL)} · '
+            if row[4] == source_versions.ARXIV_ABSTRACT_FALLBACK_PROVENANCE
+            else ''
+        )
         if row[3] == 'truncated':
             cov_line = (
                 'Coverage: truncated (capped at the 40,000-character extraction limit). '

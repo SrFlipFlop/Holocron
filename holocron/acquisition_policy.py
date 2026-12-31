@@ -9,7 +9,7 @@ import re
 import sqlite3
 from urllib.parse import urlsplit
 
-from .urls import canonical_url, is_public_ip
+from .urls import is_public_ip, validate_public_url
 
 VALID_SCOPES = ("personal", "discovery", "restricted")
 
@@ -229,7 +229,7 @@ def require_host_access(url, *, allowed_hosts, auto_approve=False, scope="restri
     Returns ``{"decision": "approved_host" | "auto_approved", "host": normalized_host}``
     or raises ``HostApprovalRequiredError`` (or ``ValueError`` for unsafe destinations).
     """
-    canonical = canonical_url(url)
+    canonical = validate_public_url(url)
     parts = urlsplit(canonical)
     scheme = parts.scheme.lower()
     port = parts.port if parts.port is not None else (443 if scheme == "https" else 80)

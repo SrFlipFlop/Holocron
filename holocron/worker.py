@@ -9,9 +9,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from functools import partial
 
-from . import activity_usage as activity, compilation, consultation, exercises, public_fetch, social, source_versions
+from . import activity_usage as activity, compilation, consultation, exercises, public_fetch, social, source_links, source_versions
 from .db import connect, initialize
 from .preparation import prepare_source
+from .urls import parse_arxiv_url
 from .worker_queue import claim_next
 from .worker_policy import (
     classify_failure, _observed_retry_at, MIN_SOURCE_RETRY_DELAY,
@@ -20,7 +21,7 @@ from .worker_policy import (
 from .worker_persistence import (
     Attempt, owns_lease, commit_analysis, commit_consultation, commit_draft, commit_exercise, record_failure, finish_acquisition, admit_inference,
 )
-from .source_extraction import extract_document
+from .source_extraction import ExtractionError, extract_document
 from .worker_resolution import resolve_source
 from .analysis_provider import (
     ANALYSIS_OUTPUT_SCHEMA, ProviderPause, chatgpt_analysis,
@@ -36,6 +37,20 @@ def _read_public(url, max_bytes, *, html_only=True):
 _DEFAULT_PUBLIC_READER = _read_public
 
 
+def _arxiv_fallback_reason(error):
+    if getattr(error, "public_fetch_stage", None) == public_fetch.FetchStage.ROBOTS:
+        return None
+    if isinstance(error, urllib.error.HTTPError):
+        return f"HTTP {error.code}" if error.code in (404, 410) else None
+    if isinstance(error, public_fetch.NonHtmlSourceError):
+        return "non-HTML response"
+    if isinstance(error, public_fetch.SourceSizeLimitError):
+        return "size limit exceeded"
+    if isinstance(error, ExtractionError):
+        return "insufficient extractable HTML"
+    return None
+
+
 def fetch_public_source(
     url,
     *,
@@ -44,19 +59,65 @@ def fetch_public_source(
     respect_robots=True,
     acquisition_scope=None,
     max_bytes_override=None,
+    prefer_arxiv_html=None,
 ):
     """Fetch approved public hosts, validating each hop and respecting published robots rules."""
     is_social = social.is_social_host(url)
-    try:
+    read_hop = None if _read_public is _DEFAULT_PUBLIC_READER else _read_public
+
+    def _fetch_and_extract(target_url):
         document = public_fetch.fetch_public_document(
-            url,
+            target_url,
             allowed_hosts=allowed_hosts,
             auto_approve=auto_approve,
             respect_robots=respect_robots,
             acquisition_scope=acquisition_scope,
             max_bytes_override=max_bytes_override,
-            read_hop=None if _read_public is _DEFAULT_PUBLIC_READER else _read_public,
+            read_hop=read_hop,
         )
+        final_url = document["final_url"]
+        raw = document["body"]
+        if is_social or social.is_social_host(final_url):
+            return social.inspect_social_document(url, final_url, raw)
+        return extract_document(final_url, raw)
+
+    arxiv_ref = None if is_social else parse_arxiv_url(url)
+    use_arxiv_preference = (
+        prefer_arxiv_html
+        if prefer_arxiv_html is not None
+        else (acquisition_scope == "personal" or (arxiv_ref is not None and arxiv_ref.variant == "pdf"))
+    )
+    if arxiv_ref is not None and use_arxiv_preference:
+        with public_fetch.shared_deadline(public_fetch.DEFAULT_TIMEOUT_SECONDS) as deadline:
+            try:
+                result = _fetch_and_extract(arxiv_ref.html_url)
+            except (
+                urllib.error.HTTPError,
+                public_fetch.NonHtmlSourceError,
+                public_fetch.SourceSizeLimitError,
+                ExtractionError,
+            ) as exc:
+                reason = _arxiv_fallback_reason(exc)
+                if reason is None:
+                    raise
+                public_fetch.remaining_timeout(deadline)
+                result = _fetch_and_extract(arxiv_ref.abs_url)
+                if result.get("coverage") != "truncated":
+                    result["coverage"] = "abstract-only"
+                result["provenance"] = source_versions.ARXIV_ABSTRACT_FALLBACK_PROVENANCE
+                result["provenance_note"] = (
+                    f"arXiv abstract fallback (HTML unavailable: {reason}); retained abstract from {result['final_url']}."
+                )
+                return result
+            if result.get("coverage") == "abstract-only":
+                result["provenance"] = source_versions.ARXIV_ABSTRACT_FALLBACK_PROVENANCE
+                result["provenance_note"] = (
+                    f"arXiv abstract fallback (HTML redirected to abstract); retained abstract from {result['final_url']}."
+                )
+            return result
+
+    try:
+        return _fetch_and_extract(url)
     except urllib.error.HTTPError as exc:
         if is_social and exc.code in (401, 403, 404, 410) and getattr(exc, "public_fetch_stage", None) != public_fetch.FetchStage.ROBOTS:
             raise ValueError(
@@ -64,11 +125,6 @@ def fetch_public_source(
                 "use Link a direct source URL or Paste source text below to recover this capture."
             ) from None
         raise
-    final_url = document["final_url"]
-    raw = document["body"]
-    if is_social or social.is_social_host(final_url):
-        return social.inspect_social_document(url, final_url, raw)
-    return extract_document(final_url, raw)
 
 
 def _infer_provider_and_billing(analyzer, model, provider, billing_mode):
@@ -156,6 +212,13 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
             respect_robots=effective_respect_robots,
             acquisition_scope=scope,
             max_bytes_override=claimed.max_bytes_override,
+            prefer_arxiv_html=(scope == "personal"),
+        )
+    elif fetcher is fetch_public_source and scope == "personal":
+        fetcher = partial(
+            fetcher,
+            prefer_arxiv_html=True,
+            max_bytes_override=claimed.max_bytes_override,
         )
     elif claimed.max_bytes_override is not None and (
         fetcher is fetch_public_source or getattr(fetcher, "func", None) is fetch_public_source
@@ -236,6 +299,14 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                         published_at=source.get("published_at"), observed_at=now,
                         extraction_version=source.get("extraction_version", "html-v1"), coverage=coverage,
                         provenance=source.get("provenance", "fetched"), passages=passages,
+                        provenance_note=source.get("provenance_note", ""),
+                    )
+                    source_links.record_source_identifiers(
+                        connection,
+                        item_id,
+                        arxiv_id=source.get("arxiv_id"),
+                        arxiv_version=source.get("arxiv_version"),
+                        doi=source.get("doi"),
                     )
                     if acquire_only:
                         return finish_acquisition(connection, attempt, version_id, clock=clock)

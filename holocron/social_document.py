@@ -4,7 +4,7 @@ import html.parser
 import re
 from urllib.parse import urljoin, urlsplit
 
-from .urls import canonical_url
+from .urls import canonical_url, work_dedup_key
 
 SOCIAL_HOSTS = frozenset({
     "x.com",
@@ -434,7 +434,7 @@ def inspect_social_document(original_url, final_url, raw_html):
     raw_links = parser.article_links if has_article else parser.links
 
     candidates = []
-    seen_urls = {orig_canon, final_canon}
+    seen_urls = {work_dedup_key(orig_canon), work_dedup_key(final_canon)}
     rejected_private = []
     for raw_href, label in raw_links:
         if raw_href.startswith("#"):
@@ -448,9 +448,10 @@ def inspect_social_document(original_url, final_url, raw_html):
         except ValueError:
             rejected_private.append(joined)
             continue
-        if canon in seen_urls or _is_platform_internal_link(canon) or _is_asset_link(canon):
+        dedup_key = work_dedup_key(canon)
+        if dedup_key in seen_urls or _is_platform_internal_link(canon) or _is_asset_link(canon):
             continue
-        seen_urls.add(canon)
+        seen_urls.add(dedup_key)
         candidates.append({"url": canon, "label": label[:200] or canon})
         if len(candidates) >= MAX_CANDIDATES:
             break

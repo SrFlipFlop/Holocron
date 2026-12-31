@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 from . import acquisition_policy, social, source_links, source_versions
 from .db import connect
 from .redaction import redact_text
-from .urls import canonical_url
+from .urls import canonical_url, same_work_url
 
 VALID_COVERAGES = source_versions.VALID_COVERAGES
 MAX_URL_LENGTH = 2048
@@ -930,7 +930,7 @@ def plan_recovery(
         fingerprint = prepared.fingerprint
 
     target_identity = canonical_url(raw_url) if raw_url else None
-    same_source = (target_identity is None) or (target_identity == origin[1])
+    same_source = (target_identity is None) or same_work_url(raw_url, origin[1])
 
     if same_source and not has_text:
         if raw_url:
@@ -962,13 +962,12 @@ def plan_recovery(
         mode = "linked_with_text" if has_text else "linked_url_only"
         target_canonical = target_identity
         target_display_url = raw_url
-        existing_target = connection.execute(
-            "SELECT id, original_url FROM source_items WHERE canonical_url = ?",
-            (target_identity,),
-        ).fetchone()
-        if existing_target:
+        existing_target_id = source_links.find_source_item(
+            connection, raw_url, match_work_identity=True
+        )
+        if existing_target_id is not None:
             resolved_target_id = source_links.terminal_item(
-                connection, existing_target[0], forbidden=(origin_item_id,)
+                connection, existing_target_id, forbidden=(origin_item_id,)
             )
             target_exists = True
             target_row = connection.execute(
@@ -1241,14 +1240,13 @@ def commit_recovery(
             capture_url = origin[2]
         else:
             if plan["target_item_id"] is None:
-                connection.execute(
-                    "INSERT OR IGNORE INTO source_items (canonical_url, original_url, created_at) VALUES (?, ?, ?)",
-                    (plan["target_canonical"], plan["target_url_input"], now),
+                created_id, _ = source_links.ensure_source_item(
+                    connection,
+                    plan["target_url_input"],
+                    now=now,
+                    status="captured",
+                    match_work_identity=True,
                 )
-                created_id = connection.execute(
-                    "SELECT id FROM source_items WHERE canonical_url = ?",
-                    (plan["target_canonical"],),
-                ).fetchone()[0]
                 target_item_id = source_links.terminal_item(
                     connection, created_id, forbidden=(origin_item_id,)
                 )
