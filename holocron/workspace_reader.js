@@ -595,6 +595,65 @@
       }
       bodyEl.appendChild(details);
     });
+    (data.discovery_contexts || []).forEach(function (dctx, idx) {
+      var dDetails = el("details", "reader-panel");
+      var dKey = "discovery:" + (dctx.origin_id || idx);
+      dDetails.setAttribute("data-post-key", dKey);
+      if (preservePosition && Object.prototype.hasOwnProperty.call(savedPostStates, dKey)) {
+        dDetails.open = Boolean(savedPostStates[dKey]);
+      }
+      var isIntermediary = dctx.context_kind === "intermediary";
+      var summaryLabel = isIntermediary
+        ? "Discovery context · Intermediary · " + (dctx.title || dctx.platform || "Summary page")
+        : "Discovery context · " + (dctx.author ? dctx.author + " on " + dctx.platform : (dctx.platform || "Social post"));
+      dDetails.appendChild(el("summary", "", summaryLabel));
+      var metaParts = [dctx.platform, dctx.observed_at ? "Observed " + dctx.observed_at.slice(0, 10) : ""].filter(Boolean);
+      if (metaParts.length) {
+        dDetails.appendChild(el("p", "muted", metaParts.join(" · ")));
+      }
+      dDetails.appendChild(
+        el(
+          "p",
+          "muted",
+          isIntermediary
+            ? "Attributed to the intermediary page — separate from underlying source claims."
+            : "Attributed to the social post — separate from underlying source claims."
+        )
+      );
+      if (isSafeHttpUrl(dctx.origin_url)) {
+        var origLink = el("a", "", dctx.origin_url);
+        origLink.href = dctx.origin_url;
+        origLink.target = "_blank";
+        origLink.rel = "noopener noreferrer";
+        var linkWrap = el("p", "");
+        linkWrap.appendChild(origLink);
+        dDetails.appendChild(linkWrap);
+      }
+      if (dctx.excerpt) {
+        dDetails.appendChild(el("blockquote", "", dctx.excerpt));
+      }
+      var itemRef = el("a", "", "Open discovery encounter →");
+      itemRef.href = "/items/" + dctx.origin_id;
+      dDetails.appendChild(itemRef);
+      bodyEl.appendChild(dDetails);
+    });
+    if (data.primary_source_suggestion && isSafeHttpUrl(data.primary_source_suggestion.url)) {
+      var psBox = el("div", "digest-card");
+      psBox.appendChild(el("div", "reader-panel-label", "Original source detected"));
+      psBox.appendChild(
+        el(
+          "p",
+          "reader-summary-text",
+          "This page appears to summarize " + data.primary_source_suggestion.url +
+            " (confidence: " + (data.primary_source_suggestion.confidence || "medium") + "). " +
+            (data.primary_source_suggestion.reason || "")
+        )
+      );
+      var openItemLink = el("a", "btn primary sm", "Open item to follow original source →");
+      openItemLink.href = data.item_url || ("/items/" + data.id);
+      psBox.appendChild(openItemLink);
+      bodyEl.appendChild(psBox);
+    }
     var titleEl = el("h2", "reader-title", data.title || "Source item");
     titleEl.id = "reader-title";
     bodyEl.appendChild(titleEl);

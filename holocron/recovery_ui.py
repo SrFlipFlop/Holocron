@@ -453,19 +453,26 @@ def _origin_context_html(connection, item_id, original_url):
     parts = []
     social_ctx = social.get_context(connection, item_id)
     if social_ctx and social_ctx.get("commentary"):
-        who = (
-            f"{social_ctx['author']} on {social_ctx['platform']}"
-            if social_ctx.get("author")
-            else f"{social_ctx['platform']} post"
-        )
+        if social_ctx.get("context_kind") == "intermediary":
+            who = social_ctx.get("platform") or "intermediary page"
+            heading = f"Retained intermediary excerpt · attributed to {_esc(who)}"
+            help_text = "Attributed to the intermediary page; preserved separately from underlying source claims."
+        else:
+            who = (
+                f"{social_ctx['author']} on {social_ctx['platform']}"
+                if social_ctx.get("author")
+                else f"{social_ctx['platform']} post"
+            )
+            heading = f"Retained discovery post commentary · attributed to {_esc(who)}"
+            help_text = "Attributed to the social post; preserved separately from underlying source claims."
         cov_note = (
-            " Retained post text is truncated at 40,000 characters."
+            " Retained text is truncated at 40,000 characters."
             if social_ctx.get("commentary_coverage") == "truncated"
             else ""
         )
         parts.append(
-            f'<div class="hr-recover-box"><h3>Retained discovery post commentary · attributed to {_esc(who)}</h3>'
-            f'<p class="hr-recover-help">Attributed to the social post; preserved separately from underlying source claims.{cov_note}</p>'
+            f'<div class="hr-recover-box"><h3>{heading}</h3>'
+            f'<p class="hr-recover-help">{help_text}{cov_note}</p>'
             f'<blockquote>{_esc(social_ctx["commentary"])}</blockquote></div>'
         )
     if social_ctx and social_ctx.get("resolution_state") == "needs_selection" and social_ctx.get("candidates"):

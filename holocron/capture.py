@@ -1,10 +1,12 @@
 """Durable owner capture and recovery operations, independent of HTTP rendering."""
 import hashlib
+import json
 import re
 import uuid
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
 from .db import connect
-from .urls import canonical_url, work_dedup_key
+from .urls import canonical_url, same_work_url, work_dedup_key
 from . import social, source_links, source_versions
 
 
@@ -151,6 +153,51 @@ def recover_direct_link(database, origin_item_id, target_url, note=""):
     return target_item_id
 
 
+def _retain_context_text_version(connection, item_id, ctx, *, original_url, now, is_intermediary):
+    """Retain social or intermediary discovery text as a source_versions row."""
+    commentary = (ctx.get("commentary") or "").strip()
+    passages = [part.strip() for part in commentary.split("\n") if part.strip()]
+    if len(passages) > 80:
+        passages = passages[:79] + ["\n".join(passages[79:])]
+    normalized = "\n".join(passages)
+    fingerprint = hashlib.sha256(normalized.encode()).hexdigest()
+    stored_coverage = ctx.get("commentary_coverage")
+    if stored_coverage == "truncated" or len(normalized) > 40_000:
+        coverage = "truncated"
+    elif stored_coverage in ("full", "excerpt", "abstract-only"):
+        coverage = stored_coverage
+    else:
+        coverage = "excerpt"
+    if is_intermediary:
+        host = (urlsplit(original_url).hostname or "").lower().rstrip(".")
+        publisher = (ctx.get("platform") or "").strip() or host
+        title = (ctx.get("title") or "").strip() or host
+        extraction_ver = "html-v1"
+        prov = "fetched"
+    else:
+        platform = ctx.get("platform") or social.platform_name(original_url)
+        author = (ctx.get("author") or "").strip()
+        publisher = f"{author} on {platform}" if author else f"{platform} post"
+        title = (ctx.get("title") or "").strip() or (
+            f"Post by {author} on {platform}" if author else f"{platform} post"
+        )
+        extraction_ver = "social-post-v1"
+        prov = "fetched-social-post"
+    return source_versions.retain_or_reuse_version(
+        connection,
+        item_id,
+        content_fingerprint=fingerprint,
+        title=title,
+        publisher=publisher,
+        published_at=None,
+        observed_at=now,
+        extraction_version=extraction_ver,
+        coverage=coverage,
+        provenance=prov,
+        passages=passages,
+    )
+
+
 def select_social_source(database, item_id, *, selected_url="", mode="link", note=""):
 
     if mode not in ("link", "standalone"):
@@ -178,44 +225,31 @@ def select_social_source(database, item_id, *, selected_url="", mode="link", not
             raise ValueError("This capture does not have pending candidate links awaiting selection.")
 
         if mode == "standalone":
+            is_intermediary = ctx.get("context_kind") == "intermediary"
             commentary = ctx["commentary"].strip()
             if len(commentary) < 80:
                 raise ValueError(
-                    "Retained post text is too short to analyze as a standalone source; "
+                    "Retained page text is too short to analyze as a standalone source; "
                     "select a candidate link or paste source text instead."
+                    if is_intermediary
+                    else "Retained post text is too short to analyze as a standalone source; "
+                         "select a candidate link or paste source text instead."
                 )
-            passages = [part.strip() for part in commentary.split("\n") if part.strip()]
-            if len(passages) > 80:
-                passages = passages[:79] + ["\n".join(passages[79:])]
-            normalized = "\n".join(passages)
-            fingerprint = hashlib.sha256(normalized.encode()).hexdigest()
-            platform = ctx["platform"] or social.platform_name(item[1])
-            author = ctx["author"].strip()
-            publisher = f"{author} on {platform}" if author else f"{platform} post"
-            title = ctx["title"].strip() or (f"Post by {author} on {platform}" if author else f"{platform} post")
-            stored_coverage = ctx.get("commentary_coverage")
-            if stored_coverage == "truncated" or len(normalized) > 40_000:
-                coverage = "truncated"
-            elif stored_coverage in ("full", "excerpt", "abstract-only"):
-                coverage = stored_coverage
-            else:
-                coverage = "excerpt"
+            cap_prov = "owner-selected standalone page" if is_intermediary else "owner-selected standalone post"
+            new_res_state = "standalone_page" if is_intermediary else "standalone_post"
             if note:
                 connection.execute(
                     "INSERT INTO captures (item_id, original_url, note, provenance, captured_at) "
-                    "VALUES (?, ?, ?, 'owner-selected standalone post', ?)",
-                    (item_id, item[1], note, now),
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (item_id, item[1], note, cap_prov, now),
                 )
-            version_id = source_versions.retain_or_reuse_version(
-                connection, item_id, content_fingerprint=fingerprint,
-                title=title, publisher=publisher, published_at=None,
-                observed_at=now, extraction_version="social-post-v1", coverage=coverage,
-                provenance="fetched-social-post", passages=passages,
+            version_id = _retain_context_text_version(
+                connection, item_id, ctx, original_url=item[1], now=now, is_intermediary=is_intermediary
             )
             connection.execute(
-                "UPDATE social_post_contexts SET resolution_state = 'standalone_post', candidates_json = '[]' "
+                "UPDATE social_post_contexts SET resolution_state = ?, candidates_json = '[]' "
                 "WHERE item_id = ?",
-                (item_id,),
+                (new_res_state, item_id),
             )
             completed = connection.execute(
                 "SELECT 1 FROM analyses a JOIN proposals p ON p.analysis_id = a.id WHERE a.version_id = ?",
@@ -256,13 +290,16 @@ def select_social_source(database, item_id, *, selected_url="", mode="link", not
                 continue
         if chosen not in allowed_candidates:
             raise ValueError("Select one of the retained candidate links for this post, or use Link a direct source URL.")
+        is_intermediary = ctx.get("context_kind") == "intermediary"
         target_id = social.link_social_resolution(
             connection,
             item_id,
             chosen,
             now=now,
-            provenance="owner-selected social link",
+            relation="intermediary_source_resolution" if is_intermediary else "social_post_resolution",
+            provenance="owner-selected intermediary source" if is_intermediary else "owner-selected social link",
             note=note,
+            max_hops=source_links.MAX_RESOLUTION_HOPS,
         )
         connection.execute(
             "UPDATE social_post_contexts SET resolution_state = 'resolved_link', candidates_json = '[]' "
@@ -280,6 +317,141 @@ def select_social_source(database, item_id, *, selected_url="", mode="link", not
             (item_id, now),
         )
         return target_id
+
+
+def follow_primary_source(database, item_id, *, note=""):
+    """Follow a validated analysis-detected primary_source link and retain this page as Discovery context."""
+    if len(note) > 4096:
+        raise ValueError("Note must be 4096 characters or fewer.")
+    now = datetime.now(timezone.utc).isoformat()
+    with connect(database) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        item = connection.execute(
+            "SELECT id, original_url, status FROM source_items WHERE id = ?",
+            (item_id,),
+        ).fetchone()
+        if not item:
+            raise ValueError("Source item not found.")
+        if source_links.is_resolved(connection, item_id):
+            raise ValueError("This capture is already resolved to an underlying source.")
+        job = connection.execute(
+            "SELECT status, lease_until FROM jobs WHERE item_id = ?", (item_id,)
+        ).fetchone()
+        if job and job[0] == "running" and job[1] and job[1] > now:
+            raise ValueError("Source is currently processing; wait for the active worker attempt to finish.")
+        row = connection.execute(
+            "SELECT a.primary_source_json, v.id, v.title, v.publisher, v.coverage "
+            "FROM analyses a JOIN source_versions v ON v.id = a.version_id "
+            "WHERE v.item_id = ? ORDER BY v.id DESC LIMIT 1",
+            (item_id,),
+        ).fetchone()
+        if not row or not row[0]:
+            raise ValueError("No validated original source suggestion is available for this item.")
+        try:
+            suggestion = json.loads(row[0])
+        except ValueError as err:
+            raise ValueError("Original source suggestion could not be read.") from err
+        target_url = canonical_url(suggestion.get("url", ""))
+        if same_work_url(target_url, item[1]):
+            raise ValueError("Suggested original source matches this item's own URL.")
+        version_id, title, publisher, coverage = row[1], row[2], row[3], row[4]
+        passages = [
+            p[0] for p in connection.execute(
+                "SELECT text FROM passages WHERE version_id = ? ORDER BY ordinal", (version_id,)
+            )
+        ]
+        excerpt = "\n".join(passages)
+        host = (urlsplit(item[1]).hostname or "").lower().rstrip(".")
+        social.save_context(
+            connection,
+            item_id,
+            platform=publisher or host,
+            author="",
+            title=title or host,
+            commentary=excerpt,
+            commentary_coverage=coverage,
+            observed_at=now,
+            resolution_state="resolved_link",
+            context_kind="intermediary",
+            discovery_method="analysis_fallback",
+        )
+        return social.link_social_resolution(
+            connection,
+            item_id,
+            target_url,
+            now=now,
+            relation="intermediary_source_resolution",
+            provenance="intermediary source resolution",
+            note=note,
+            max_hops=source_links.MAX_RESOLUTION_HOPS,
+        )
+
+
+def undo_intermediary_resolution(database, item_id):
+    """Undo an intermediary convergence without deleting captures, provenance, or the target item."""
+    now = datetime.now(timezone.utc).isoformat()
+    with connect(database) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        item = connection.execute(
+            "SELECT id, original_url FROM source_items WHERE id = ?",
+            (item_id,),
+        ).fetchone()
+        if not item:
+            raise ValueError("Source item not found.")
+        job = connection.execute(
+            "SELECT status, lease_until FROM jobs WHERE item_id = ?", (item_id,)
+        ).fetchone()
+        if job and job[0] == "running" and job[1] and job[1] > now:
+            raise ValueError("Source is currently processing; wait for the active worker attempt to finish.")
+        active = source_links.active_origin_relation(connection, item_id)
+        if not active or active[1] != "intermediary_source_resolution":
+            raise ValueError("This item is not currently resolved as an intermediary summary page.")
+        target_id, _ = active
+        connection.execute(
+            "UPDATE source_associations SET relation = ? "
+            "WHERE origin_item_id = ? AND target_item_id = ? AND relation = 'intermediary_source_resolution'",
+            (source_links.UNDONE_INTERMEDIARY_RELATION, item_id, target_id),
+        )
+        ctx = social.get_context(connection, item_id)
+        if ctx:
+            connection.execute(
+                "UPDATE social_post_contexts SET resolution_state = 'standalone_page', candidates_json = '[]' "
+                "WHERE item_id = ?",
+                (item_id,),
+            )
+        else:
+            host = (urlsplit(item[1]).hostname or "").lower().rstrip(".")
+            social.save_context(
+                connection,
+                item_id,
+                platform=host,
+                title=host,
+                commentary="",
+                observed_at=now,
+                resolution_state="standalone_page",
+                context_kind="intermediary",
+            )
+        existing_version = connection.execute(
+            "SELECT id FROM source_versions WHERE item_id = ? ORDER BY id DESC LIMIT 1",
+            (item_id,),
+        ).fetchone()
+        if existing_version:
+            source_versions.sync_post_retention_job(connection, item_id, existing_version[0], now=now)
+        elif ctx and len((ctx.get("commentary") or "").strip()) >= 80:
+            vid = _retain_context_text_version(
+                connection, item_id, ctx, original_url=item[1], now=now, is_intermediary=True
+            )
+            source_versions.sync_post_retention_job(connection, item_id, vid, now=now)
+        else:
+            connection.execute("UPDATE source_items SET status = 'captured' WHERE id = ?", (item_id,))
+            connection.execute(
+                "INSERT INTO jobs (item_id, status, created_at, acquisition_scope) VALUES (?, 'waiting', ?, 'personal') "
+                "ON CONFLICT(item_id) DO UPDATE SET status = 'waiting', lease_until = NULL, claim_token = NULL, "
+                "retry_at = NULL, last_error = NULL, refresh_requested = 0, "
+                "blocked_host = NULL, blocked_host_reason = NULL, blocked_host_approvable = 0",
+                (item_id, now),
+            )
+    return item_id
 
 
 def supply_source_text(

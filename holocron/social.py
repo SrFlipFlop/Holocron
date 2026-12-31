@@ -25,8 +25,10 @@ def save_context(
     observed_at,
     resolution_state,
     candidates=(),
+    context_kind="social",
+    discovery_method="",
 ):
-    """Durably upsert retained social post context and any pending candidate links."""
+    """Durably upsert retained social/intermediary discovery context and any pending candidate links."""
     cleaned_candidates = [
         {"url": str(c["url"])[:2048], "label": str(c.get("label") or c["url"])[:200]}
         for c in list(candidates)[:MAX_CANDIDATES]
@@ -38,18 +40,21 @@ def save_context(
         resolved_coverage = "truncated"
     else:
         resolved_coverage = "excerpt"
+    kind = "intermediary" if context_kind == "intermediary" else "social"
     connection.execute(
         "INSERT INTO social_post_contexts "
-        "(item_id, platform, author, title, commentary, commentary_coverage, observed_at, resolution_state, candidates_json) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "(item_id, platform, author, title, commentary, commentary_coverage, observed_at, "
+        "resolution_state, candidates_json, context_kind, discovery_method) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
         "ON CONFLICT(item_id) DO UPDATE SET "
         "platform = excluded.platform, author = excluded.author, title = excluded.title, "
         "commentary = excluded.commentary, commentary_coverage = excluded.commentary_coverage, "
         "observed_at = excluded.observed_at, resolution_state = excluded.resolution_state, "
-        "candidates_json = excluded.candidates_json",
+        "candidates_json = excluded.candidates_json, context_kind = excluded.context_kind, "
+        "discovery_method = excluded.discovery_method",
         (
             item_id,
-            str(platform)[:40],
+            str(platform)[:200],
             str(author)[:200],
             str(title)[:300],
             raw_commentary[:40_000],
@@ -57,22 +62,13 @@ def save_context(
             str(observed_at),
             str(resolution_state)[:40],
             json.dumps(cleaned_candidates, ensure_ascii=False),
+            kind,
+            str(discovery_method)[:80],
         ),
     )
 
 
-def get_context(connection, item_id):
-    try:
-        row = connection.execute(
-            "SELECT item_id, platform, author, title, commentary, commentary_coverage, observed_at, "
-            "resolution_state, candidates_json "
-            "FROM social_post_contexts WHERE item_id = ?",
-            (item_id,),
-        ).fetchone()
-    except sqlite3.OperationalError:
-        return None
-    if not row:
-        return None
+def _row_to_context(row):
     try:
         candidates = json.loads(row[8] or "[]")
     except ValueError:
@@ -87,7 +83,30 @@ def get_context(connection, item_id):
         "observed_at": row[6],
         "resolution_state": row[7],
         "candidates": candidates,
+        "context_kind": (row[9] if len(row) > 9 and row[9] else "social"),
+        "discovery_method": (row[10] if len(row) > 10 and row[10] else ""),
     }
+
+
+def get_context(connection, item_id):
+    try:
+        row = connection.execute(
+            "SELECT item_id, platform, author, title, commentary, commentary_coverage, observed_at, "
+            "resolution_state, candidates_json, context_kind, discovery_method "
+            "FROM social_post_contexts WHERE item_id = ?",
+            (item_id,),
+        ).fetchone()
+    except sqlite3.OperationalError:
+        try:
+            row = connection.execute(
+                "SELECT item_id, platform, author, title, commentary, commentary_coverage, observed_at, "
+                "resolution_state, candidates_json "
+                "FROM social_post_contexts WHERE item_id = ?",
+                (item_id,),
+            ).fetchone()
+        except sqlite3.OperationalError:
+            return None
+    return _row_to_context(row) if row else None
 
 
 def linked_contexts(connection, origin_ids):
@@ -98,30 +117,21 @@ def linked_contexts(connection, origin_ids):
     try:
         rows = connection.execute(
             "SELECT item_id, platform, author, title, commentary, commentary_coverage, observed_at, "
-            "resolution_state, candidates_json "
+            "resolution_state, candidates_json, context_kind, discovery_method "
             f"FROM social_post_contexts WHERE item_id IN ({placeholders})",
             ids,
         ).fetchall()
     except sqlite3.OperationalError:
-        return {}
-    result = {}
-    for row in rows:
         try:
-            candidates = json.loads(row[8] or "[]")
-        except ValueError:
-            candidates = []
-        result[row[0]] = {
-            "item_id": row[0],
-            "platform": row[1],
-            "author": row[2],
-            "title": row[3],
-            "commentary": row[4],
-            "commentary_coverage": row[5] or "excerpt",
-            "observed_at": row[6],
-            "resolution_state": row[7],
-            "candidates": candidates,
-        }
-    return result
+            rows = connection.execute(
+                "SELECT item_id, platform, author, title, commentary, commentary_coverage, observed_at, "
+                "resolution_state, candidates_json "
+                f"FROM social_post_contexts WHERE item_id IN ({placeholders})",
+                ids,
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return {}
+    return {row[0]: _row_to_context(row) for row in rows}
 
 
 def link_social_resolution(
@@ -135,6 +145,7 @@ def link_social_resolution(
     note="",
     propagate_process_now=False,
     acquisition_scope=None,
+    max_hops=None,
 ):
     """Resolve an origin item onto a canonical underlying source item inside an active transaction."""
     if relation not in source_links.LINK_RELATIONS:
@@ -163,6 +174,7 @@ def link_social_resolution(
         relation=relation,
         note=note,
         now=now,
+        max_hops=max_hops,
     )
     connection.execute(
         "INSERT INTO captures (item_id, original_url, note, provenance, captured_at) VALUES (?, ?, ?, ?, ?)",

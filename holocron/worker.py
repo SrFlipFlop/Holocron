@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from functools import partial
 
-from . import activity_usage as activity, compilation, consultation, exercises, public_fetch, social, source_links, source_versions
+from . import activity_usage as activity, compilation, consultation, exercises, intermediary_document, public_fetch, social, source_links, source_versions
 from .db import connect, initialize
 from .preparation import prepare_source
 from .urls import parse_arxiv_url
@@ -60,6 +60,7 @@ def fetch_public_source(
     acquisition_scope=None,
     max_bytes_override=None,
     prefer_arxiv_html=None,
+    skip_intermediary=False,
 ):
     """Fetch approved public hosts, validating each hop and respecting published robots rules."""
     is_social = social.is_social_host(url)
@@ -79,7 +80,13 @@ def fetch_public_source(
         raw = document["body"]
         if is_social or social.is_social_host(final_url):
             return social.inspect_social_document(url, final_url, raw)
-        return extract_document(final_url, raw)
+        if not skip_intermediary:
+            intermediary = intermediary_document.inspect_intermediary_document(url, final_url, raw)
+            if intermediary is not None:
+                return intermediary
+        extracted = extract_document(final_url, raw)
+        extracted["outbound_links"] = intermediary_document.extract_public_outbound_links(final_url, raw)
+        return extracted
 
     arxiv_ref = None if is_social else parse_arxiv_url(url)
     use_arxiv_preference = (
@@ -250,8 +257,15 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
         else:
             with connect(database) as connection:
                 source = prepare_source(connection, item_id, refresh_requested)
+                item_ctx = social.get_context(connection, item_id) if source is None else None
             if source is None:
-                source = fetcher(url)
+                skip_intermediary = bool(item_ctx and item_ctx.get("resolution_state") == "standalone_page")
+                if skip_intermediary and (
+                    fetcher is fetch_public_source or getattr(fetcher, "func", None) is fetch_public_source
+                ):
+                    source = fetcher(url, skip_intermediary=True)
+                else:
+                    source = fetcher(url)
             resolution = source.get("resolution")
             resolved = resolve_source(
                 database, attempt, source, url=url, now=now, clock=clock, acquisition_scope=scope
@@ -300,6 +314,7 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                         extraction_version=source.get("extraction_version", "html-v1"), coverage=coverage,
                         provenance=source.get("provenance", "fetched"), passages=passages,
                         provenance_note=source.get("provenance_note", ""),
+                        outbound_links=source.get("outbound_links") or (),
                     )
                     source_links.record_source_identifiers(
                         connection,
@@ -325,11 +340,14 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                         )
                         return "superseded"
                     return finish_acquisition(connection, attempt, version_id, clock=clock)
+            visible_outbound = list(source.get("outbound_links") or ())[:30]
             payload = {"explanation_depth": requested_depth, "url": url, "title": source["title"], "publisher": source["publisher"],
                        "source_version": version_id,
                        "coverage": source.get("coverage", "abstract-only" if source.get("extraction_version") == "arxiv-abstract-v1" else "excerpt"),
                        "provenance": source.get("provenance", "fetched"),
                        "passages": [{"id": i, "text": p} for i, p in enumerate(passages, 1)]}
+            if visible_outbound:
+                payload["outbound_links"] = visible_outbound
         outcome, admission_id = admit_inference(
             database, attempt, version_id=version_id, payload=payload,
             app_managed=app_managed, clock=clock, inputs=claimed.inputs,
@@ -352,9 +370,15 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
         if claimed.exercise_id is not None:
             return commit_exercise(database, attempt, exercises.validate(result, payload), observation, clock)
         _validate(result, len(passages))
+        validated_primary = intermediary_document.validate_primary_source_signal(
+            result.get("primary_source"),
+            page_url=url,
+            outbound_links=payload.get("outbound_links") or (),
+        )
         return commit_analysis(
             database, attempt, version_id=version_id, result=result, passage_count=len(passages),
             requested_depth=requested_depth, created_at=now, observation=observation, clock=clock,
+            primary_source=validated_primary,
         )
     except Exception as error:
         ended_dt = datetime.now(timezone.utc)

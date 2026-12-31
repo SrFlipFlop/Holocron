@@ -196,7 +196,7 @@ def candidates(connection, current_period, *, limit=None):
         record['code'] = record['code'] or bool(_CODE.search(text))
     for target, platform in connection.execute(
             'SELECT sa.target_item_id, s.platform FROM source_associations sa '
-            'JOIN social_post_contexts s ON s.item_id=sa.origin_item_id '
+            "JOIN social_post_contexts s ON s.item_id=sa.origin_item_id AND s.context_kind='social' "
             f'WHERE sa.target_item_id IN ({marks}) ORDER BY sa.id', ids):
         found[target]['discussion'] = found[target]['discussion'] or (platform or 'social')
     for (item_id,) in connection.execute(

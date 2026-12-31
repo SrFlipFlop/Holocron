@@ -141,8 +141,9 @@ class ChatGPTAdapterTest(unittest.TestCase):
         self.assertTrue(output_format["strict"])
         schema = output_format["schema"]
         self.assertEqual(set(schema["required"]), {
-            "brief_summary", "detailed_summary", "takeaways", "claims", "topic", "page_change"
+            "brief_summary", "detailed_summary", "takeaways", "claims", "topic", "page_change", "primary_source"
         })
+        self.assertIn("anyOf", schema["properties"]["primary_source"])
         self.assertFalse(schema["additionalProperties"])
         takeaways = schema["properties"]["takeaways"]
         self.assertNotIn("maxItems", takeaways)
