@@ -4,7 +4,10 @@ from __future__ import annotations
 import base64
 import http.client
 import json
+import os
 import re
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -178,6 +181,49 @@ class DomainGroupingTest(unittest.TestCase):
         domain_slugs = [d.slug for d in grouping.domains]
         self.assertEqual(len(domain_slugs), len(set(domain_slugs)))
 
+    def test_determinism_across_pythonhashseed(self):
+        script = (
+            "import json; from holocron import domain_grouping; "
+            "ps = [{'id': i, 'kind': 'interest', 'title': f'Domain {i} alpha beta', "
+            "'description': 'gamma delta epsilon zeta eta theta'} for i in range(1, 5)]; "
+            "items = [{'id': j, 'status_key': 'ready', 'title': f'Item {j} beta gamma delta', "
+            "'host': 'ex.com', 'publisher': 'Pub', 'brief_summary': 'epsilon zeta'} for j in range(1, 40)]; "
+            "topics = {j: f'Topic {j % 6}' for j in range(1, 40)}; "
+            "g = domain_grouping.group_items(ps, items, topics); "
+            "print(json.dumps(g.to_dict(include_item_ids=True), sort_keys=True))"
+        )
+        outputs = []
+        for seed in ("1", "42", "99999"):
+            env = dict(os.environ, PYTHONHASHSEED=seed, PYTHONPATH=".")
+            proc = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True, env=env)
+            outputs.append(proc.stdout.strip())
+        self.assertEqual(outputs[0], outputs[1])
+        self.assertEqual(outputs[1], outputs[2])
+
+    def test_citation_only_topic_choice_override_matches_schema(self):
+        with db.connect(self.database) as conn:
+            priorities.create(conn, "interest", "AI Research", "Agents")
+            priorities.create(conn, "project", "Databases", "Storage internals")
+            # Item 1 creates a proposal in AI Agents and publishes a page.
+            iid1 = _seed_item(conn, 1, title="Agent Paper", topic="AI Agents")
+            # Item 2 has NO proposal — only cited by page 1, with owner override to "Storage Internals".
+            iid2 = _seed_item(conn, 2, title="B-Tree Note", topic="", item_status="proposed", job_status="proposed")
+            vid2 = conn.execute("SELECT id FROM source_versions WHERE item_id=?", (iid2,)).fetchone()[0]
+            aid1 = conn.execute("SELECT id FROM analyses LIMIT 1").fetchone()[0]
+            pid1 = conn.execute("SELECT id FROM proposals WHERE analysis_id=?", (aid1,)).fetchone()[0]
+            stamp = "2026-01-05T00:00:00+00:00"
+            kp_id = conn.execute("INSERT INTO knowledge_pages(topic) VALUES ('AI Agents')").lastrowid
+            conn.execute(
+                "INSERT INTO page_versions(page_id, body, citations, human_edited, proposal_id, created_at) "
+                "VALUES (?,?,?,?,?,?)",
+                (kp_id, "Synthesis body", json.dumps([{"version": vid2, "passage": 1, "text": "B-Tree"}]), 0, pid1, stamp),
+            )
+            conn.execute("INSERT INTO topic_choices(item_id, topic) VALUES (?,?)", (iid2, "Storage Internals"))
+            grouping = domain_grouping.build_grouping(conn)
+        self.assertEqual(grouping.item_topic[iid2], "Storage Internals")
+        self.assertIn("Storage Internals", grouping.item_topics[iid2])
+        self.assertEqual(grouping.item_domain[iid2], "databases")
+
 
 class WikiLibraryHTTPTest(unittest.TestCase):
     def setUp(self):
@@ -285,6 +331,58 @@ class WikiLibraryHTTPTest(unittest.TestCase):
             status, _, _ = self._get(bad)
             self.assertEqual(status, 200, bad)
 
+    def test_invalid_topic_in_valid_domain_does_not_widen_and_breadcrumbs_clean(self):
+        _, _, bad_topic = self._get("/library?domain=ai-research&topic=does-not-exist")
+        self.assertIn("Folder not found.", bad_topic)
+        self.assertNotIn("Zebra Agent Paper", bad_topic)
+        self.assertNotIn("Alpha Consensus Guide", bad_topic)
+        self.assertIn("View all in AI Research", bad_topic)
+
+        # Valid domain with no topic does not duplicate domain label in breadcrumb.
+        _, _, domain_only = self._get("/library?domain=ai-research")
+        crumb_html = domain_only.split('<nav class="wl-breadcrumb"', 1)[1].split("</nav>", 1)[0]
+        self.assertEqual(crumb_html.count("AI Research"), 1)
+        # Mobile folder badge shows selected folder count (1), not total library count (3).
+        mob_html = domain_only.split('class="wl-mob-summary"', 1)[1].split("</summary>", 1)[0]
+        self.assertIn('<span class="wl-count">1</span>', mob_html)
+
+    def test_recent_asc_preserved_and_private_recovery_draft_excluded_and_filtered_label(self):
+        # Add a private recovery draft note on blocked item 3 — must NEVER appear in /library HTML.
+        with db.connect(self.database) as conn:
+            conn.execute(
+                "INSERT INTO recovery_drafts(item_id, target_url, title, attribution, coverage, source_text, note, updated_at, active) "
+                "VALUES (3, 'https://cook.example.com/pasta', 'Pasta', '', 'excerpt', 'Pasta text', 'ULTRA_PRIVATE_DRAFT_NOTE_103', '2026-01-03T00:00:00+00:00', 1)"
+            )
+        _, _, body = self._get("/library?sort=recent&dir=asc&status=ready")
+        self.assertNotIn("ULTRA_PRIVATE_DRAFT_NOTE_103", body)
+        self.assertIn("Domains · totals", body)
+        self.assertIn("sort=recent&amp;dir=asc", body)
+        self.assertNotIn('class="inline-unblock-strip"', body)
+        self.assertNotIn("data-su-card=", body)
+
+    def test_live_state_version_tracks_priorities_ratings_and_topic_choices(self):
+        from holocron.workspace_queries import live_state_version
+
+        with db.connect(self.database) as conn:
+            v0 = live_state_version(conn)
+            pid = conn.execute("SELECT id FROM priorities LIMIT 1").fetchone()[0]
+            priorities.update(conn, pid, "interest", "AI Research", "Updated priority description")
+            v1 = live_state_version(conn)
+            self.assertNotEqual(v0, v1)
+
+            conn.execute(
+                "INSERT OR REPLACE INTO rating_corrections(item_id, dimension, score, note, corrected_at) "
+                "VALUES (2, 'quality', 5, 'bump', '2026-02-01T00:00:00+00:00')"
+            )
+            v2 = live_state_version(conn)
+            self.assertNotEqual(v1, v2)
+
+            conn.execute(
+                "INSERT OR REPLACE INTO topic_choices(item_id, topic) VALUES (2, 'Renamed Topic')"
+            )
+            v3 = live_state_version(conn)
+            self.assertNotEqual(v2, v3)
+
 
 class WikiLibraryScaleTest(unittest.TestCase):
     def setUp(self):
@@ -361,6 +459,28 @@ class WikiLibraryScaleTest(unittest.TestCase):
         self.assertEqual(total, 700)
         self.assertEqual(len(items), 25)
         self.assertEqual(items[0]["rating"], 5.0)
+
+        # Folder-scoped search across > PAGE_SIZE items: page 1 and page 2 are disjoint and reachable!
+        with db.connect(self.database) as conn:
+            _, s_p1 = workspace.render(connection=conn, path="/library?domain=ai-research&q=Synthetic&page=1")
+            _, s_p2 = workspace.render(connection=conn, path="/library?domain=ai-research&q=Synthetic&page=2")
+        p1_ids = set(re.findall(r'data-item-id="(\d+)"', s_p1))
+        p2_ids = set(re.findall(r'data-item-id="(\d+)"', s_p2))
+        self.assertEqual(len(p1_ids), PAGE_SIZE)
+        self.assertEqual(len(p2_ids), PAGE_SIZE)
+        self.assertEqual(p1_ids & p2_ids, set())
+
+        # Passages inside a folder whose items are older than the global newest 50 must still appear!
+        with db.connect(self.database) as conn:
+            passages, p_total = library_ui._query_passages(
+                conn,
+                query="Synthetic Source 000",
+                item_ids={1, 2, 3, 4, 5},
+                limit=PAGE_SIZE,
+                offset=0,
+            )
+        self.assertEqual(p_total, 5)
+        self.assertEqual(len(passages), 5)
         print(f"\nBENCHMARK: 1,000-item /library render = {elapsed * 1000:.1f} ms")
 
 

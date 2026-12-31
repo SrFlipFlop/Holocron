@@ -45,10 +45,11 @@ _SHORT_ACRONYMS = frozenset({
 
 _WORD_RE = re.compile(r"[^\W_]+(?:['’][^\W_]+)?")
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
-_TITLE_WEIGHT = 3.0
-_DESC_WEIGHT = 1.0
-_TOPIC_NAME_WEIGHT = 3.0
-_PHRASE_BONUS = 5.0
+_TITLE_WEIGHT = 30_000
+_DESC_WEIGHT = 10_000
+_TOPIC_NAME_MULTIPLIER = 3
+_PHRASE_BONUS = 50_000
+_SCORE_UNIT = 10_000
 _ITEM_TEXT_LIMIT = 400
 _TOPIC_ITEM_SAMPLE = 80
 _MAX_REASON_TOKENS = 4
@@ -219,6 +220,15 @@ class LibraryGrouping:
     active_priority_count: int
     item_topic: dict[int, str]
     item_domain: dict[int, str]
+    item_topics: dict[int, tuple[str, ...]] = None  # type: ignore[assignment]
+
+    def __post_init__(self) -> None:
+        if self.item_topics is None:
+            object.__setattr__(
+                self,
+                "item_topics",
+                {iid: ((t,) if t else ()) for iid, t in self.item_topic.items()},
+            )
 
     def find_domain(self, slug: str) -> DomainGroup | None:
         cleaned = (slug or "").strip().casefold()
@@ -306,8 +316,8 @@ def _score_priority(
     primary_phrase: str,
     secondary_counts: Counter[str] | None = None,
     secondary_denom: int = 1,
-) -> tuple[float, int, tuple[str, ...], bool]:
-    """Return (score, title_hit_count, matched_tokens, exact_phrase_hit)."""
+) -> tuple[int, int, tuple[str, ...], bool]:
+    """Return deterministic integer (score, title_hit_count, matched_tokens, exact_phrase_hit)."""
     title_hits_primary = prepared.title_tokens & primary_tokens
     desc_hits_primary = prepared.desc_tokens & primary_tokens
 
@@ -321,26 +331,27 @@ def _score_priority(
         )
     )
 
-    score = 0.0
+    score = 0
     if exact_phrase:
         score += _PHRASE_BONUS
-    score += len(title_hits_primary) * _TITLE_WEIGHT * _TOPIC_NAME_WEIGHT
-    score += len(desc_hits_primary) * _DESC_WEIGHT * _TOPIC_NAME_WEIGHT
+    score += len(title_hits_primary) * _TITLE_WEIGHT * _TOPIC_NAME_MULTIPLIER
+    score += len(desc_hits_primary) * _DESC_WEIGHT * _TOPIC_NAME_MULTIPLIER
 
     sec_title_hits: set[str] = set()
     sec_desc_hits: set[str] = set()
     if secondary_counts and secondary_denom > 0:
-        denom = float(secondary_denom)
-        for token in prepared.title_tokens:
+        for token in sorted(prepared.title_tokens):
             count = secondary_counts.get(token, 0)
             if count > 0:
                 sec_title_hits.add(token)
-                score += _TITLE_WEIGHT * min(1.0, (count / denom) * 2.0)
-        for token in prepared.desc_tokens:
+                factor = min(_SCORE_UNIT, (count * 2 * _SCORE_UNIT) // secondary_denom)
+                score += (_TITLE_WEIGHT * factor) // _SCORE_UNIT
+        for token in sorted(prepared.desc_tokens):
             count = secondary_counts.get(token, 0)
             if count > 0:
                 sec_desc_hits.add(token)
-                score += _DESC_WEIGHT * min(1.0, (count / denom) * 2.0)
+                factor = min(_SCORE_UNIT, (count * 2 * _SCORE_UNIT) // secondary_denom)
+                score += (_DESC_WEIGHT * factor) // _SCORE_UNIT
 
     title_hit_count = len(title_hits_primary | sec_title_hits)
     matched = tuple(sorted(title_hits_primary | desc_hits_primary | sec_title_hits | sec_desc_hits))
@@ -377,7 +388,7 @@ def _best_priority_match(
             secondary_counts=secondary_counts,
             secondary_denom=secondary_denom,
         )
-        if score <= 0.0:
+        if score <= 0:
             continue
         rank = (
             score,
@@ -399,7 +410,7 @@ def _best_priority_match(
                     title=str(prep.record.get("title") or ""),
                     description=str(prep.record.get("description") or ""),
                     matched_tokens=matched,
-                    score=score,
+                    score=score / _SCORE_UNIT,
                     reason=_match_reason(str(prep.record.get("title") or ""), matched, exact_phrase),
                 ),
             )
@@ -717,32 +728,60 @@ def group_items(
     )
 
 
-def _load_effective_topics(connection, item_ids: set[int]) -> dict[int, str]:
-    """Load effective topic per item in bulk (same precedence as workspace_queries)."""
+def _load_effective_topics(connection, item_ids: set[int]) -> tuple[dict[int, str], dict[int, tuple[str, ...]]]:
+    """Load effective primary topic and full membership list per item.
+
+    Aligned with ``schema.py``'s ``topic_memberships`` view:
+    1. Explicit ``topic_choices`` owner override always takes precedence.
+    2. Latest ``grouped_proposals`` assignment comes next.
+    3. Latest cited ``grouped_pages`` membership fills citation-only items.
+    """
     if not item_ids:
-        return {}
+        return {}, {}
     topic_by_item: dict[int, str] = {}
+    multi_by_item: dict[int, set[str]] = defaultdict(set)
+
+    # Align with topic_memberships (includes owner topic_choices overrides on both sources).
+    for t_name, t_item_id in connection.execute("SELECT topic, item_id FROM topic_memberships"):
+        cleaned = (t_name or "").strip()
+        if cleaned and t_item_id in item_ids:
+            multi_by_item[t_item_id].add(cleaned)
+
+    for t_item_id, t_name in connection.execute(
+        "SELECT item_id, topic FROM topic_choices"
+    ):
+        cleaned = (t_name or "").strip()
+        if cleaned and t_item_id in item_ids:
+            topic_by_item[t_item_id] = cleaned
+
     for t_item_id, t_name in connection.execute(
         "SELECT item_id, topic FROM grouped_proposals ORDER BY id DESC"
     ):
         cleaned = (t_name or "").strip()
         if cleaned and t_item_id in item_ids and t_item_id not in topic_by_item:
             topic_by_item[t_item_id] = cleaned
+
     if len(topic_by_item) < len(item_ids):
         for t_item_id, t_name in connection.execute(
-            "SELECT sv.item_id, kp.topic "
+            "SELECT sv.item_id, COALESCE(t.topic, kp.topic) "
             "FROM grouped_pages kp "
             "JOIN page_versions pv ON pv.id = ("
             "  SELECT id FROM page_versions WHERE page_id = kp.id ORDER BY id DESC LIMIT 1"
             ") "
             "JOIN json_each(pv.citations) c "
             "JOIN source_versions sv ON sv.id = json_extract(c.value, '$.version') "
+            "LEFT JOIN topic_choices t ON t.item_id = sv.item_id "
             "ORDER BY pv.id DESC"
         ):
             cleaned = (t_name or "").strip()
             if cleaned and t_item_id in item_ids and t_item_id not in topic_by_item:
                 topic_by_item[t_item_id] = cleaned
-    return topic_by_item
+
+    ordered_multi = {
+        iid: tuple(sorted(multi_by_item.get(iid, ()), key=lambda n: (n.casefold(), n)))
+        for iid in item_ids
+    }
+    return topic_by_item, ordered_multi
 
 
 def build_grouping(connection, *, include_empty_domains: bool = False) -> LibraryGrouping:
@@ -807,10 +846,12 @@ def build_grouping(connection, *, include_empty_domains: bool = False) -> Librar
             ),
         })
 
-    item_topics = _load_effective_topics(connection, item_ids)
-    return group_items(
+    item_topics, multi_topics = _load_effective_topics(connection, item_ids)
+    grouping = group_items(
         active_priorities,
         items,
         item_topics,
         include_empty_domains=include_empty_domains,
     )
+    object.__setattr__(grouping, "item_topics", multi_topics)
+    return grouping

@@ -178,6 +178,7 @@ def _verify_desktop(browser, base_url, auth_header, viewport, database: Path):
         assert updated, f"Live refresh did not update library-count (remained {initial_pill})"
         assert page.url == saved_url, "Live refresh must not reset URL/page/sort"
         assert "61 items" in page.locator('[data-live-region="library-count"]').inner_text()
+        assert "Zzz Live Added Item" in page.locator('[data-live-region="library-results"]').inner_text()
 
     assert not errors, f"Browser errors at {viewport}: {errors}"
     context.close()
@@ -208,9 +209,24 @@ def _verify_mobile(browser, base_url, auth_header, viewport):
     overflow_after = page.evaluate("document.documentElement.scrollWidth > window.innerWidth + 1")
     assert not overflow_after, f"Horizontal overflow after filtering on mobile {viewport}"
 
-    # Verify cards have clean stacked layout and zero clipping.
+    # Verify cards have clean stacked layout and zero topic/status overlap.
     row_display = page.locator("tbody tr.wl-row").first.evaluate("el => getComputedStyle(el).display")
     assert row_display == "grid", f"Expected mobile card grid layout, got {row_display}"
+    overlap = page.evaluate("""() => {
+        const rows = document.querySelectorAll('tbody tr.wl-row');
+        for (const row of rows) {
+            const topic = row.querySelector('.wl-cell-topic');
+            const status = row.querySelector('.wl-cell-status .pill');
+            if (!topic || !status) continue;
+            const tr = topic.getBoundingClientRect();
+            const sr = status.getBoundingClientRect();
+            if (tr.right > sr.left + 1 && tr.bottom > sr.top + 1 && sr.bottom > tr.top + 1) {
+                return { topicRight: tr.right, statusLeft: sr.left, text: topic.textContent };
+            }
+        }
+        return null;
+    }""")
+    assert overlap is None, f"Topic chip overlapped status pill on mobile: {overlap}"
 
     assert not errors, f"Browser errors at {viewport}: {errors}"
     context.close()

@@ -637,7 +637,7 @@
 
   .wl-row {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 1fr) auto;
     gap: 6px 10px;
     background: var(--surface);
     border: 1px solid var(--border);
@@ -664,11 +664,19 @@
 
   .wl-cell-topic {
     grid-column: 1 / 2;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .wl-topic-chip {
+    max-width: 100%;
+    vertical-align: middle;
   }
 
   .wl-cell-status {
     grid-column: 2 / 3;
     justify-self: end;
+    flex-shrink: 0;
   }
 
   .wl-cell-host {

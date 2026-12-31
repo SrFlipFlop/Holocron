@@ -18,10 +18,9 @@ import json
 from typing import Any
 from urllib.parse import urlencode
 
-from . import domain_grouping, learning, recovery_ui, retrieval, source_links
+from . import domain_grouping, learning, retrieval, source_links
 from .pagination import PAGE_SIZE, page_number
-from .scheduling import JobState
-from .workspace_queries import ANALYSIS_FAILURE_SQL, BLOCKED_SQL, extract_host
+from .workspace_queries import ANALYSIS_FAILURE_SQL, BLOCKED_SQL, extract_host, matching_source_ids
 
 SORT_OPTIONS = (
     ("recent", "Recent"),
@@ -116,6 +115,12 @@ _TOPIC_EXPR = (
     " LEFT JOIN review_decisions rd ON rd.id = (SELECT id FROM review_decisions WHERE proposal_id = p.id ORDER BY id DESC LIMIT 1) "
     " LEFT JOIN topic_aliases ta ON ta.original = COALESCE(rd.topic, p.topic) "
     " WHERE sv.item_id = i.id ORDER BY p.id DESC LIMIT 1), "
+    "(SELECT kp.topic "
+    " FROM grouped_pages kp "
+    " JOIN page_versions pv ON pv.id = (SELECT id FROM page_versions WHERE page_id = kp.id ORDER BY id DESC LIMIT 1) "
+    " JOIN json_each(pv.citations) c "
+    " JOIN source_versions sv ON sv.id = json_extract(c.value, '$.version') "
+    " WHERE sv.item_id = i.id ORDER BY pv.id DESC LIMIT 1), "
     "'')"
 )
 _TITLE_EXPR = (
@@ -149,12 +154,13 @@ def _clean_sort(fields: dict[str, list[str]]) -> tuple[str, str]:
 
 def _build_href(path: str, params: dict[str, Any], *, keep_default_scope: bool = False) -> str:
     cleaned = {k: str(v) for k, v in params.items() if v is not None and str(v) != ""}
-    # Omit defaults to keep URLs clean and readable.
+    # Omit defaults to keep URLs clean and readable while preserving recent+asc.
     if not keep_default_scope and cleaned.get("scope") == "all":
         cleaned.pop("scope", None)
     if cleaned.get("sort") == "recent":
-        cleaned.pop("sort", None)
-        cleaned.pop("dir", None)
+        if cleaned.get("dir") != "asc":
+            cleaned.pop("sort", None)
+            cleaned.pop("dir", None)
     elif cleaned.get("sort") in _DEFAULT_DIR and cleaned.get("dir") == _DEFAULT_DIR[cleaned["sort"]]:
         cleaned.pop("dir", None)
     if cleaned.get("page") == "1":
@@ -255,9 +261,6 @@ def query_library_page(
         "rt.avg_score, "
         f"{_UPDATED_EXPR}, "
         "j.last_error, "
-        "j.retry_at, "
-        "j.lease_until, "
-        "j.attempts, "
         "j.blocked_host, "
         "j.blocked_size_limit, "
         f"{ANALYSIS_FAILURE_SQL} "
@@ -279,9 +282,6 @@ def query_library_page(
         avg_score,
         updated_at,
         last_error,
-        retry_at,
-        lease_until,
-        attempts,
         blocked_host,
         blocked_size_limit,
         analysis_failure,
@@ -306,14 +306,6 @@ def query_library_page(
             "analysis_failure": bool(analysis_failure),
             "status": status_key,
             "job": job_status,
-            "job_row": JobState(
-                item_id=item_id,
-                status=job_status,
-                retry_at=retry_at,
-                lease_until=lease_until,
-                attempts=attempts,
-                last_error=last_error,
-            ),
         })
     return items, int(total)
 
@@ -621,17 +613,66 @@ def _page_cards(pages: list[dict[str, Any]], topic_url_fn) -> str:
     return '<div class="library-grid">' + "".join(cards) + "</div>"
 
 
-def _load_pages(connection, *, page_ids=None, limit=None, offset=0) -> list[dict[str, Any]]:
-    where, params = "", []
-    if page_ids is not None:
-        if not page_ids:
-            return []
-        where = " WHERE p.id IN (" + ",".join("?" for _ in page_ids) + ")"
-        params.extend(page_ids)
-    tail = " ORDER BY p.topic, p.id"
-    if limit is not None:
-        tail += " LIMIT ? OFFSET ?"
-        params.extend((limit, offset))
+def _query_pages(
+    connection,
+    *,
+    query: str = "",
+    topics: set[str] | None = None,
+    limit: int = PAGE_SIZE,
+    offset: int = 0,
+) -> tuple[list[dict[str, Any]], int]:
+    """Filter, count, and paginate published knowledge pages entirely in SQLite."""
+    if topics is not None and not topics:
+        return [], 0
+    ctes = [
+        "current_pages AS ("
+        "  SELECT p.id, p.topic, p.title, pv.id AS version_id, pv.body, pv.citations, pv.created_at "
+        "  FROM grouped_pages p "
+        "  JOIN page_versions pv ON pv.id = ("
+        "    SELECT id FROM page_versions WHERE page_id = p.id ORDER BY id DESC LIMIT 1"
+        "  )"
+        ")"
+    ]
+    clauses: list[str] = []
+    params: list[Any] = []
+    if query:
+        connection.create_function("casefold", 1, lambda value: (value or "").casefold(), deterministic=True)
+        ctes.append(
+            "page_sources(page_id, version_id) AS ("
+            "  SELECT pv.page_id, a.version_id FROM page_versions pv "
+            "  JOIN proposals pr ON pr.id = pv.proposal_id "
+            "  JOIN analyses a ON a.id = pr.analysis_id "
+            "  UNION "
+            "  SELECT p.id, json_extract(c.value, '$.version') FROM current_pages p, json_each(p.citations) c"
+            ")"
+        )
+        terms = [
+            "p.topic",
+            "p.title",
+            "p.body",
+            "(SELECT group_concat(v.title, char(10)) FROM page_sources ps "
+            "JOIN source_versions v ON v.id = ps.version_id WHERE ps.page_id = p.id)",
+        ]
+        clauses.append("(" + " OR ".join(f"instr(casefold({t}), ?) > 0" for t in terms) + ")")
+        params.extend([query.casefold()] * len(terms))
+    if topics is not None:
+        topic_list = sorted(topics)
+        if len(topic_list) <= 500:
+            clauses.append("p.topic IN (" + ",".join("?" for _ in topic_list) + ")")
+            params.extend(topic_list)
+        else:
+            clauses.append("p.topic IN (SELECT value FROM json_each(?))")
+            params.append(json.dumps(topic_list))
+    with_sql = "WITH " + ", ".join(ctes) + " "
+    where_sql = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    total = int(
+        connection.execute(f"{with_sql}SELECT COUNT(*) FROM current_pages p{where_sql}", params).fetchone()[0]
+    )
+    rows = connection.execute(
+        f"{with_sql}SELECT p.id, p.version_id, p.topic, p.title, p.body, p.citations, p.created_at "
+        f"FROM current_pages p{where_sql} ORDER BY p.topic, p.id LIMIT ? OFFSET ?",
+        [*params, int(limit), int(offset)],
+    ).fetchall()
     return [
         dict(
             id=pid,
@@ -642,15 +683,46 @@ def _load_pages(connection, *, page_ids=None, limit=None, offset=0) -> list[dict
             citations=json.loads(citations),
             at=at,
         )
-        for pid, vid, topic, title, body, citations, at in connection.execute(
-            "SELECT p.id,v.id,p.topic,p.title,v.body,v.citations,v.created_at "
-            "FROM grouped_pages p JOIN page_versions v "
-            "ON v.id=(SELECT id FROM page_versions WHERE page_id=p.id ORDER BY id DESC LIMIT 1)"
-            + where
-            + tail,
-            params,
-        )
-    ]
+        for pid, vid, topic, title, body, citations, at in rows
+    ], total
+
+
+def _query_passages(
+    connection,
+    *,
+    query: str = "",
+    item_ids: set[int] | None = None,
+    limit: int = PAGE_SIZE,
+    offset: int = 0,
+) -> tuple[list[dict[str, Any]], int]:
+    """Filter, count, and paginate retained passages entirely in SQLite."""
+    if item_ids is not None and not item_ids:
+        return [], 0
+    clauses: list[str] = []
+    params: list[Any] = []
+    if query:
+        connection.create_function("casefold", 1, lambda value: (value or "").casefold(), deterministic=True)
+        clauses.append("instr(casefold(p.text), ?) > 0")
+        params.append(query.casefold())
+    if item_ids is not None:
+        id_list = sorted(int(i) for i in item_ids)
+        if len(id_list) <= 500:
+            clauses.append("v.item_id IN (" + ",".join("?" for _ in id_list) + ")")
+            params.extend(id_list)
+        else:
+            clauses.append("v.item_id IN (SELECT value FROM json_each(?))")
+            params.append(json.dumps(id_list))
+    from_sql = "FROM passages p JOIN source_versions v ON v.id = p.version_id"
+    where_sql = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    total = int(
+        connection.execute(f"SELECT COUNT(*) {from_sql}{where_sql}", params).fetchone()[0]
+    )
+    rows = connection.execute(
+        f"SELECT p.id, v.id, v.item_id, v.title, v.coverage, p.text "
+        f"{from_sql}{where_sql} ORDER BY p.id DESC LIMIT ? OFFSET ?",
+        [*params, int(limit), int(offset)],
+    ).fetchall()
+    return [retrieval._passage(row, query, 600) for row in rows], total
 
 
 def render_library(connection, path: str, fields: dict[str, list[str]], *, topic_url_fn) -> tuple[str, str]:
@@ -676,14 +748,25 @@ def render_library(connection, path: str, fields: dict[str, list[str]], *, topic
 
     grouping = domain_grouping.build_grouping(connection)
 
-    selected_domain = grouping.find_domain(raw_domain) if (grouping.has_active_priorities and raw_domain) else None
+    unknown_folder = False
+    selected_domain = None
     selected_topic = None
-    if raw_topic:
+    if raw_domain:
+        if grouping.has_active_priorities:
+            selected_domain = grouping.find_domain(raw_domain)
+            if selected_domain is None:
+                unknown_folder = True
+        else:
+            unknown_folder = True
+    if raw_topic and not unknown_folder:
         selected_topic = grouping.find_topic(
             raw_topic,
             domain_slug=selected_domain.slug if selected_domain else "",
         )
-        if selected_topic is not None and selected_domain is None and grouping.has_active_priorities:
+        if selected_topic is None:
+            # Never silently widen an invalid topic to the entire parent domain.
+            unknown_folder = True
+        elif selected_domain is None and grouping.has_active_priorities:
             selected_domain = grouping.find_domain(selected_topic.domain_slug)
 
     active_domain_slug = selected_domain.slug if selected_domain else ""
@@ -692,72 +775,23 @@ def render_library(connection, path: str, fields: dict[str, list[str]], *, topic
     # Determine folder-scoped item IDs and topic names (None = all non-converged items).
     folder_ids: set[int] | None = None
     folder_topics: set[str] | None = None
-    if selected_topic is not None:
+    if unknown_folder:
+        folder_ids = set()
+        folder_topics = set()
+    elif selected_topic is not None:
         folder_ids = set(selected_topic.item_ids)
         folder_topics = {selected_topic.name} if not selected_topic.is_untopiced else set()
     elif selected_domain is not None:
         folder_ids = set(selected_domain.item_ids)
         folder_topics = {t.name for t in selected_domain.topics if not t.is_untopiced}
-    elif raw_domain or raw_topic:
-        # Explicit unknown folder returns empty cleanly rather than silently widening.
-        folder_ids = set()
-        folder_topics = set()
 
-    # Retrieval search (reuses existing safe literal search excluding private notes).
-    source_ids_match: list[int] | None = None
-    page_ids: list[int] | None = None
-    passages: list[dict[str, Any]] = []
-    has_more_pages = False
-    has_more_passages = False
-    if not query_too_long:
-        if safe_query:
-            if folder_ids is not None and want_sources and len(folder_ids) == 0:
-                source_ids_match = []
-            search_hits = retrieval.search(
-                connection,
-                safe_query,
-                scope=scope,
-                limit=PAGE_SIZE + 1,
-                offset=start if not (want_sources and folder_ids is not None) else 0,
-            )
-            if want_sources:
-                if folder_ids is None:
-                    # SQL-paginated when browsing/sorting without a folder intersection;
-                    # for search queries, fetch matching IDs so sort & pagination stay SQL-side.
-                    all_src_hits = retrieval.search(
-                        connection, safe_query, scope="sources", limit=PAGE_SIZE + 1, offset=0
-                    )["sources"]
-                    source_ids_match = [hit["item_id"] for hit in all_src_hits]
-                    # If there are > PAGE_SIZE hits, use workspace_queries directly for exact SQL pagination.
-                    if len(all_src_hits) > PAGE_SIZE:
-                        from .workspace_queries import matching_source_ids
-                        source_ids_match = matching_source_ids(connection, safe_query)
-                else:
-                    from .workspace_queries import matching_source_ids
-                    raw_matches = matching_source_ids(connection, safe_query)
-                    source_ids_match = [iid for iid in raw_matches if iid in folder_ids]
-            if want_pages:
-                page_hits = search_hits["pages"]
-                if folder_topics is not None:
-                    page_hits = [h for h in page_hits if h.get("topic") in folder_topics]
-                has_more_pages = len(page_hits) > PAGE_SIZE
-                page_ids = [hit["page_id"] for hit in page_hits[:PAGE_SIZE]]
-            if want_passages:
-                passage_hits = search_hits["passages"]
-                if folder_ids is not None:
-                    passage_hits = [h for h in passage_hits if h.get("item_id") in folder_ids]
-                has_more_passages = len(passage_hits) > PAGE_SIZE
-                passages = passage_hits[:PAGE_SIZE]
-        elif want_passages:
-            passage_hits = retrieval.search(connection, "", scope="passages", limit=PAGE_SIZE + 1, offset=start)["passages"]
-            if folder_ids is not None:
-                passage_hits = [h for h in passage_hits if h.get("item_id") in folder_ids]
-            has_more_passages = len(passage_hits) > PAGE_SIZE
-            passages = passage_hits[:PAGE_SIZE]
-
+    # SQL-filtered & SQL-paginated retrieval across sources, pages, and passages.
     effective_ids: list[int] | tuple[int, ...] | None
-    if source_ids_match is not None:
-        effective_ids = source_ids_match
+    if query_too_long or unknown_folder:
+        effective_ids = []
+    elif safe_query and want_sources:
+        raw_matches = matching_source_ids(connection, safe_query)
+        effective_ids = [iid for iid in raw_matches if iid in folder_ids] if folder_ids is not None else raw_matches
     elif folder_ids is not None:
         effective_ids = sorted(folder_ids)
     else:
@@ -778,22 +812,31 @@ def render_library(connection, path: str, fields: dict[str, list[str]], *, topic
         )
         has_more_sources = (start + len(items)) < source_total
 
-    if not want_pages or query_too_long:
-        pages: list[dict[str, Any]] = []
-    elif safe_query:
-        pages = _load_pages(connection, page_ids=page_ids)
-    elif folder_topics is not None:
-        if not folder_topics:
-            pages = []
-        else:
-            all_pages = _load_pages(connection)
-            filtered_pages = [p for p in all_pages if p["topic"] in folder_topics]
-            has_more_pages = len(filtered_pages) > start + PAGE_SIZE
-            pages = filtered_pages[start : start + PAGE_SIZE]
-    else:
-        pages = _load_pages(connection, limit=PAGE_SIZE + 1, offset=start)
-        has_more_pages = len(pages) > PAGE_SIZE
-        pages = pages[:PAGE_SIZE]
+    pages: list[dict[str, Any]] = []
+    pages_total = 0
+    has_more_pages = False
+    if want_pages and not query_too_long:
+        pages, pages_total = _query_pages(
+            connection,
+            query=safe_query,
+            topics=folder_topics,
+            limit=PAGE_SIZE,
+            offset=start,
+        )
+        has_more_pages = (start + len(pages)) < pages_total
+
+    passages: list[dict[str, Any]] = []
+    passages_total = 0
+    has_more_passages = False
+    if want_passages and not query_too_long:
+        passages, passages_total = _query_passages(
+            connection,
+            query=safe_query,
+            item_ids=folder_ids,
+            limit=PAGE_SIZE,
+            offset=start,
+        )
+        has_more_passages = (start + len(passages)) < passages_total
 
     # URL state carried across links and forms.
     state_params: dict[str, Any] = {
@@ -806,15 +849,20 @@ def render_library(connection, path: str, fields: dict[str, list[str]], *, topic
         "topic": active_topic_slug,
     }
 
-    # Breadcrumb & active folder explanation.
+    # Breadcrumb & active folder explanation (no duplicate domain segments).
     all_crumb = _build_href(path, {**state_params, "domain": "", "topic": "", "page": "1"})
     crumbs = [f'<a href="{_esc(all_crumb)}">Library</a>']
     active_folder_label = "All items"
+    active_folder_count = grouping.total_items
     active_reason = ""
     if selected_domain is not None:
-        d_crumb = _build_href(path, {**state_params, "domain": selected_domain.slug, "topic": "", "page": "1"})
-        crumbs.append(f'<a href="{_esc(d_crumb)}">{_esc(selected_domain.label)}</a>')
+        if selected_topic is not None or (raw_topic and unknown_folder):
+            d_crumb = _build_href(path, {**state_params, "domain": selected_domain.slug, "topic": "", "page": "1"})
+            crumbs.append(f'<a href="{_esc(d_crumb)}">{_esc(selected_domain.label)}</a>')
+        else:
+            crumbs.append(f'<span aria-current="page">{_esc(selected_domain.label)}</span>')
         active_folder_label = selected_domain.label
+        active_folder_count = selected_domain.item_count
         active_reason = selected_domain.reason
     if selected_topic is not None:
         crumbs.append(f'<span aria-current="page">{_esc(selected_topic.name)}</span>')
@@ -823,13 +871,21 @@ def render_library(connection, path: str, fields: dict[str, list[str]], *, topic
             if selected_domain is not None
             else selected_topic.name
         )
+        active_folder_count = selected_topic.item_count
         active_reason = selected_topic.reason
-    elif raw_domain or raw_topic:
-        crumbs.append(f'<span aria-current="page">{_esc(raw_topic or raw_domain)}</span>')
-        active_folder_label = raw_topic or raw_domain
+    elif unknown_folder:
+        missing_label = raw_topic if (raw_topic and (selected_domain is not None or not raw_domain)) else raw_domain
+        crumbs.append(f'<span aria-current="page">{_esc(missing_label)}</span>')
+        active_folder_label = (
+            f"{selected_domain.label} / {missing_label}"
+            if selected_domain is not None and raw_topic
+            else missing_label
+        )
+        active_folder_count = 0
+        active_reason = ""
 
     map_params = {}
-    if selected_domain is not None:
+    if selected_domain is not None and not unknown_folder:
         map_params["domain"] = selected_domain.slug
     if selected_topic is not None:
         map_params["topic"] = selected_topic.slug
@@ -843,10 +899,16 @@ def render_library(connection, path: str, fields: dict[str, list[str]], *, topic
         active_topic=active_topic_slug,
     )
 
-    display_count = source_total if want_sources else (len(pages) if want_pages else len(passages))
-    count_label = "1 item" if display_count == 1 else f"{display_count:,} items"
+    is_filtered = bool(safe_query or status_filter)
+    tree_mode_label = "Domains" if grouping.has_active_priorities else "Topics"
+    tree_mode_title = ""
+    if is_filtered:
+        tree_mode_label += " · totals"
+        tree_mode_title = ' title="Folder counts show total items in each folder before search or status filters."'
+
+    display_count = source_total if want_sources else (pages_total if want_pages else passages_total)
     if want_sources:
-        count_text = count_label
+        count_text = "1 item" if display_count == 1 else f"{display_count:,} items"
     elif want_pages:
         count_text = "1 page" if display_count == 1 else f"{display_count:,} pages"
     else:
@@ -902,59 +964,69 @@ def render_library(connection, path: str, fields: dict[str, list[str]], *, topic
         else ""
     )
 
-    # Blocked items hidden recovery strip compatibility.
-    reader_items = [item for item in items if item["status_key"] == "blocked"] if want_sources else []
-
     sections = []
-    if want_sources:
+    if unknown_folder and not query_too_long:
+        back_links = []
+        if selected_domain is not None:
+            domain_reset = _build_href(path, {**state_params, "domain": selected_domain.slug, "topic": "", "page": "1"})
+            back_links.append(f'<a href="{_esc(domain_reset)}">View all in {_esc(selected_domain.label)}</a>')
+        back_links.append(f'<a href="{_esc(all_crumb)}">Show all items</a>')
         sections.append(
-            '<section class="wl-section" aria-label="Source library">'
-            + _items_table(
-                path,
-                state_params,
-                items,
-                sort_key,
-                sort_dir,
-                grouping,
-                query=safe_query,
-                scope=scope,
+            '<section class="wl-section" aria-label="Folder not found">'
+            '<div class="empty"><h3>Folder not found.</h3>'
+            f'<p>No matching folder was found for <strong>{_esc(raw_topic or raw_domain)}</strong>.</p>'
+            f'<p>{" · ".join(back_links)}</p></div></section>'
+        )
+    else:
+        if want_sources:
+            sections.append(
+                '<section class="wl-section" aria-label="Source library">'
+                + _items_table(
+                    path,
+                    state_params,
+                    items,
+                    sort_key,
+                    sort_dir,
+                    grouping,
+                    query=safe_query,
+                    scope=scope,
+                )
+                + "</section>"
             )
-            + recovery_ui.render_home_unblock_strip(connection, limit=0, reader_items=reader_items)
-            + "</section>"
-        )
-    if want_pages:
-        clear_pages = "/library?scope=pages" if scope == "pages" else "/library"
-        pages_html = (
-            _page_cards(pages, topic_url_fn)
-            if pages or not safe_query
-            else (
-                '<div class="empty"><h3>No matching knowledge pages.</h3>'
-                f'<p>No published pages found. Try a topic, or source title.</p>'
-                f'<a href="{clear_pages}">Show all pages</a></div>'
+        if want_pages:
+            clear_pages = "/library?scope=pages" if scope == "pages" else "/library"
+            pages_html = (
+                _page_cards(pages, topic_url_fn)
+                if pages or not safe_query
+                else (
+                    '<div class="empty"><h3>No matching knowledge pages.</h3>'
+                    f'<p>No published pages found. Try a topic, or source title.</p>'
+                    f'<a href="{clear_pages}">Show all pages</a></div>'
+                )
             )
-        )
-        sections.append(
-            '<section class="wl-section wl-pages-section" aria-label="Knowledge pages">'
-            '<h2 class="wl-section-title">Knowledge pages</h2>'
-            + pages_html
-            + "</section>"
-        )
-    if want_passages:
-        sections.append(
-            '<section class="wl-section wl-passages-section" aria-label="Retained passages">'
-            '<h2 class="wl-section-title">Retained passages</h2>'
-            '<p class="meta">Direct excerpts from retained source versions, including historical revisions.</p>'
-            + _passage_cards(passages, safe_query)
-            + "</section>"
-        )
+            sections.append(
+                '<section class="wl-section wl-pages-section" aria-label="Knowledge pages">'
+                '<h2 class="wl-section-title">Knowledge pages</h2>'
+                + pages_html
+                + "</section>"
+            )
+        if want_passages:
+            sections.append(
+                '<section class="wl-section wl-passages-section" aria-label="Retained passages">'
+                '<h2 class="wl-section-title">Retained passages</h2>'
+                '<p class="meta">Direct excerpts from retained source versions, including historical revisions.</p>'
+                + _passage_cards(passages, safe_query)
+                + "</section>"
+            )
 
+    pager_total = source_total if want_sources else (pages_total if want_pages else passages_total)
     pager = _pager_html(
         path,
         state_params,
         current_page,
-        source_total if want_sources else 0,
+        pager_total,
         has_more_sources or has_more_pages or has_more_passages,
-        show_range=want_sources,
+        show_range=want_sources and not unknown_folder,
     )
 
     body = (
@@ -963,12 +1035,14 @@ def render_library(connection, path: str, fields: dict[str, list[str]], *, topic
         '<div class="wl-header-left">'
         '<p class="eyebrow">SOURCES AND REVIEWED KNOWLEDGE</p>'
         '<h1>Your library</h1>'
+        f'<div data-live-region="library-breadcrumb">'
         f'<nav class="wl-breadcrumb" aria-label="Active folder">{" <span class=\"wl-crumb-sep\" aria-hidden=\"true\">›</span> ".join(crumbs)}</nav>'
         f'{reason_html}'
         '</div>'
+        '</div>'
         '<div class="wl-header-actions">'
         f'<span class="wl-total-pill" data-live-region="library-count">{_esc(count_text)}</span>'
-        f'<a class="btn sm wl-map-link" href="{_esc(map_href)}">View on map →</a>'
+        f'<span data-live-region="library-map-link"><a class="btn sm wl-map-link" href="{_esc(map_href)}">View on map →</a></span>'
         '<a class="btn sm ghost" href="/consult">Ask a question</a>'
         '</div>'
         '</div>'
@@ -977,7 +1051,7 @@ def render_library(connection, path: str, fields: dict[str, list[str]], *, topic
         '<div class="wl-tree-panel" data-live-region="library-tree">'
         '<div class="wl-tree-head">'
         '<span>Folders</span>'
-        f'<span class="wl-tree-mode">{"Domains" if grouping.has_active_priorities else "Topics"}</span>'
+        f'<span class="wl-tree-mode"{tree_mode_title}>{_esc(tree_mode_label)}</span>'
         '</div>'
         f'{tree_inner}'
         '</div>'
@@ -987,7 +1061,7 @@ def render_library(connection, path: str, fields: dict[str, list[str]], *, topic
         f'<details class="wl-mob-folders" data-details-key="library-mob-folders">'
         f'<summary class="wl-mob-summary">'
         f'<span class="wl-mob-sum-label">Folder: <strong>{_esc(active_folder_label)}</strong></span>'
-        f'<span class="wl-count">{grouping.total_items}</span>'
+        f'<span class="wl-count">{active_folder_count}</span>'
         '</summary>'
         f'<div class="wl-mob-tree">{tree_inner}</div>'
         '</details>'
