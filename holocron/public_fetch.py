@@ -20,7 +20,7 @@ from urllib.parse import urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
 
 from . import acquisition_policy
-from .urls import canonical_url, is_public_ip
+from .urls import is_public_ip, parse_arxiv_url, validate_public_url
 
 DEFAULT_TIMEOUT_SECONDS = 20.0
 DEFAULT_MAX_REDIRECTS = 5
@@ -32,7 +32,6 @@ ARXIV_HTML_MAX_BYTES = acquisition_policy.ARXIV_HTML_MAX_BYTES
 LARGER_DOWNLOAD_MAX_BYTES = acquisition_policy.LARGER_DOWNLOAD_MAX_BYTES
 HARD_MAX_DOWNLOAD_BYTES = acquisition_policy.HARD_MAX_DOWNLOAD_BYTES
 _READ_CHUNK_BYTES = 16_384
-_ARXIV_PAPER_HTML_RE = re.compile(r"/html/[0-9]{4}\.[0-9]{4,5}(?:v[1-9][0-9]*)?")
 _DNS_ENV_KEYS = ("PATH", "SYSTEMROOT", "WINDIR", "RES_OPTIONS", "HOSTALIASES", "LOCALDOMAIN", "TZ")
 _REAL_SOCKET_CLASS = socket.socket
 _SSL_CONTEXT = ssl.create_default_context()
@@ -84,6 +83,10 @@ class HopRedirect(ValueError):
         super().__init__(f"Source redirected (HTTP {status}) to another URL.")
         self.location = location
         self.status = status
+
+
+class NonHtmlSourceError(ValueError):
+    """Raised when an HTML-only fetch receives a non-HTML Content-Type."""
 
 
 _MAX_SQLITE_INT = 2**63 - 1
@@ -181,6 +184,9 @@ def _remaining_timeout(deadline):
     if remaining <= 0:
         raise TimeoutError("Source fetch exceeded the configured time budget.")
     return remaining
+
+
+remaining_timeout = _remaining_timeout
 
 
 def _connect_pinned(pinned_addresses, deadline):
@@ -342,6 +348,9 @@ def _shared_deadline(timeout):
         _BUDGET_LOCAL.deadline = previous
 
 
+shared_deadline = _shared_deadline
+
+
 def _resolve_allowed_port(parts, allowed_ports=DEFAULT_ALLOWED_PORTS):
     scheme = parts.scheme.lower()
     port = parts.port if parts.port is not None else (443 if scheme == "https" else 80)
@@ -381,7 +390,7 @@ def read_public_bytes(
     """
     if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes <= 0:
         raise ValueError("Download size limit must be a positive integer.")
-    canonical = canonical_url(url)
+    canonical = validate_public_url(url)
     parts = urlsplit(canonical)
     scheme = parts.scheme.lower()
     host = parts.hostname
@@ -471,7 +480,7 @@ def read_public_bytes(
             raise ValueError(f"Source returned unexpected HTTP status {status}.")
 
         if html_only and response_headers.get_content_type() != "text/html":
-            raise ValueError("Source must be an HTML page.")
+            raise NonHtmlSourceError("Source must be an HTML page.")
 
         raw_length = response_headers.get("Content-Length")
         if raw_length is not None:
@@ -558,8 +567,10 @@ def _normalize_allowed_hosts(allowed_hosts):
 
 def default_max_bytes_for_url(url):
     parts = urlsplit(url)
-    if parts.hostname == "arxiv.org" and _ARXIV_PAPER_HTML_RE.fullmatch(parts.path):
-        return ARXIV_HTML_MAX_BYTES
+    if parts.hostname == "arxiv.org" and not parts.path.endswith("/"):
+        ref = parse_arxiv_url(url)
+        if ref is not None and ref.variant == "html":
+            return ARXIV_HTML_MAX_BYTES
     return GENERIC_MAX_BYTES
 
 
@@ -650,7 +661,7 @@ def fetch_public_document(
         current_robots = robots_url
         hops = 0
         while True:
-            current_robots = canonical_url(current_robots)
+            current_robots = validate_public_url(current_robots)
             if current_robots in visited_robots:
                 raise ValueError("Publisher robots.txt redirect loop detected.")
             visited_robots.add(current_robots)
@@ -670,7 +681,7 @@ def fetch_public_document(
                 hops += 1
                 if hops > ROBOTS_MAX_REDIRECTS:
                     raise ValueError("Publisher robots.txt exceeded the maximum redirect limit.") from None
-                next_robots = canonical_url(redir.location)
+                next_robots = validate_public_url(redir.location)
                 _reject_https_downgrade(robots_parts.scheme.lower(), next_robots)
                 current_robots = next_robots
             except urllib.error.HTTPError as exc:
@@ -692,7 +703,7 @@ def fetch_public_document(
         current = url
         hops = 0
         while True:
-            current = canonical_url(current)
+            current = validate_public_url(current)
             if current in visited:
                 raise ValueError("Source redirect loop detected.")
             visited.add(current)
@@ -729,6 +740,6 @@ def fetch_public_document(
                     hops += 1
                     if hops > max_redirects:
                         raise ValueError("Source exceeded the maximum redirect limit.") from None
-                    next_url = canonical_url(redir.location)
+                    next_url = validate_public_url(redir.location)
                     _reject_https_downgrade(parts.scheme.lower(), next_url)
                 current = next_url

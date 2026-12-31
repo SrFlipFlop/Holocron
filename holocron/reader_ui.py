@@ -5,7 +5,7 @@ import json
 from urllib.parse import urlencode, urlsplit
 
 from . import ratings, relationships
-from . import activity, acquisition_policy, explanation_depth, discovery, kev, recovery, recovery_ui, review, social, source_links, scheduling, workspace_queries
+from . import activity, acquisition_policy, explanation_depth, discovery, kev, recovery, recovery_ui, review, social, source_links, source_versions, scheduling, workspace_queries
 from .redaction import redact_text
 
 CSS = ''
@@ -39,18 +39,21 @@ def _coverage_explanation(coverage):
     return f'Coverage: {coverage}. Explanations apply only to retained material.'
 
 
-def _coverage_note(coverage):
+def _coverage_note(coverage, provenance=None, provenance_note=""):
+    prefix = ""
+    if provenance == source_versions.ARXIV_ABSTRACT_FALLBACK_PROVENANCE:
+        prefix = (provenance_note.strip() or f"{source_versions.ARXIV_ABSTRACT_FALLBACK_LABEL}.") + " "
     if coverage == 'truncated':
         return (
-            'Truncated at the 40,000-character extraction limit. Partial analysis: '
+            prefix + 'Truncated at the 40,000-character extraction limit. Partial analysis: '
             'explanations cover only the retained first 40,000 extracted characters.'
         )
     if coverage in ('excerpt', 'abstract-only'):
         return (
-            f'Coverage: {coverage}. Partial analysis: explanations apply only to retained '
+            prefix + f'Coverage: {coverage}. Partial analysis: explanations apply only to retained '
             'material, not the complete source.'
         )
-    return ''
+    return prefix.strip()
 
 
 def _analysis(connection, aid, version_id, coverage=None):
@@ -134,10 +137,14 @@ def _reader(
     latest_coverage = None
     latest_provenance = None
     if version:
-        latest_coverage, latest_provenance = connection.execute('SELECT coverage, provenance FROM source_versions WHERE id=?', (version[0],)).fetchone()
+        latest_coverage, latest_provenance, latest_provenance_note = connection.execute(
+            'SELECT coverage, provenance, provenance_note FROM source_versions WHERE id=?', (version[0],)
+        ).fetchone()
         origin_label = (
             'Origin: Owner-supplied source text · ' if latest_provenance == 'owner-supplied'
             else 'Origin: Accessible social post · ' if latest_provenance == 'fetched-social-post'
+            else f'Origin: {esc(latest_provenance_note or source_versions.ARXIV_ABSTRACT_FALLBACK_LABEL)} · '
+            if latest_provenance == source_versions.ARXIV_ABSTRACT_FALLBACK_PROVENANCE
             else ''
         )
         body += f'<p class="hr-notice">{origin_label}{esc(_coverage_explanation(latest_coverage))}</p>'
@@ -557,7 +564,7 @@ def reader_payload(connection, item_id):
     )
 
     version = connection.execute(
-        'SELECT id,title,publisher,published_at,observed_at,coverage,provenance '
+        'SELECT id,title,publisher,published_at,observed_at,coverage,provenance,provenance_note '
         'FROM source_versions WHERE item_id=? ORDER BY id DESC LIMIT 1',
         (item_id,),
     ).fetchone()
@@ -615,8 +622,9 @@ def reader_payload(connection, item_id):
     coverage = None
     coverage_label = ''
     provenance = None
+    provenance_note = ''
     if version:
-        version_id, _, publisher, published_at, observed_at, coverage, provenance = version
+        version_id, _, publisher, published_at, observed_at, coverage, provenance, provenance_note = version
         coverage_label = _COVERAGE_LABELS.get(coverage, (coverage or '').replace('-', ' ').capitalize())
         for pid, ordinal, ptext in connection.execute(
             'SELECT id,ordinal,text FROM passages WHERE version_id=? ORDER BY ordinal',
@@ -744,7 +752,7 @@ def reader_payload(connection, item_id):
         'coverage': coverage,
         'coverage_label': coverage_label,
         'is_partial': bool(coverage and coverage != 'full'),
-        'coverage_note': _coverage_note(coverage),
+        'coverage_note': _coverage_note(coverage, provenance=provenance, provenance_note=provenance_note),
         'provenance': provenance,
         'explanation_depth': depth_label,
         'brief_summary': brief_summary,

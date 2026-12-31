@@ -4,7 +4,7 @@ import re
 import uuid
 from datetime import datetime, timezone
 from .db import connect
-from .urls import canonical_url
+from .urls import canonical_url, work_dedup_key
 from . import social, source_links, source_versions
 
 
@@ -18,7 +18,7 @@ def detected_links(text):
             if extra > 0:
                 url = url[:max(len(url.rstrip(closing)), len(url) - extra)]
         try:
-            identity = canonical_url(url)
+            identity = work_dedup_key(url)
         except ValueError:
             continue
         links.setdefault(identity, url)
@@ -26,14 +26,9 @@ def detected_links(text):
 
 
 def _capture_one(connection, url, note, now):
-    identity = canonical_url(url)
-    created = connection.execute(
-        "INSERT OR IGNORE INTO source_items (canonical_url, original_url, created_at) VALUES (?, ?, ?)",
-        (identity, url, now),
-    ).rowcount
-    item_id = connection.execute(
-        "SELECT id FROM source_items WHERE canonical_url = ?", (identity,)
-    ).fetchone()[0]
+    item_id, created = source_links.ensure_source_item(
+        connection, url, now=now, status="captured", match_work_identity=True
+    )
     connection.execute(
         "UPDATE source_items SET status = 'captured' WHERE id = ? AND status = 'discovered'",
         (item_id,),
@@ -47,7 +42,7 @@ def _capture_one(connection, url, note, now):
             "INSERT OR IGNORE INTO jobs (item_id, created_at, acquisition_scope) VALUES (?, ?, 'personal')",
             (item_id, now),
         )
-    return item_id, bool(created)
+    return item_id, created
 
 
 def capture(database, url, note):
@@ -96,7 +91,7 @@ def capture_batch(database, urls, note):
 def recover_direct_link(database, origin_item_id, target_url, note=""):
     if len(note) > 4096:
         raise ValueError("Note must be 4096 characters or fewer.")
-    target_identity = canonical_url(target_url)
+    canonical_url(target_url)
     now = datetime.now(timezone.utc).isoformat()
     with connect(database) as connection:
         connection.execute("BEGIN IMMEDIATE")
@@ -111,15 +106,11 @@ def recover_direct_link(database, origin_item_id, target_url, note=""):
         ).fetchone()
         if origin_job and origin_job[0] == "running" and origin_job[1] and origin_job[1] > now:
             raise ValueError("Source is currently processing; wait for the active worker attempt to finish.")
-        if target_identity == origin[1]:
-            raise ValueError("Direct source URL matches this capture's URL. Retry the job or supply source text instead.")
-        connection.execute(
-            "INSERT OR IGNORE INTO source_items (canonical_url, original_url, created_at) VALUES (?, ?, ?)",
-            (target_identity, target_url, now),
+        target_item_id, _ = source_links.ensure_source_item(
+            connection, target_url, now=now, status="captured", match_work_identity=True
         )
-        target_item_id = connection.execute(
-            "SELECT id FROM source_items WHERE canonical_url = ?", (target_identity,)
-        ).fetchone()[0]
+        if target_item_id == origin_item_id:
+            raise ValueError("Direct source URL matches this capture's URL. Retry the job or supply source text instead.")
         # Resolve both sides consistently while retaining the original association history.
         target_item_id = source_links.record_resolution_link(
             connection,
@@ -330,16 +321,20 @@ def supply_source_text(
 def _retain_text(connection, prepared, note, now, *, item_id=None, url="", standalone_post=False):
     identity = canonical_url(url) if url else None
     if item_id is None:
-        if not identity:
+        if url:
+            item_id, _ = source_links.ensure_source_item(
+                connection, url, now=now, status="captured", match_work_identity=True
+            )
+        else:
             identity = (f"urn:holocron:post:{prepared.fingerprint}" if standalone_post
                         else f"urn:holocron:supplied:{uuid.uuid4().hex}")
-        connection.execute(
-            "INSERT OR IGNORE INTO source_items (canonical_url, original_url, created_at) VALUES (?, ?, ?)",
-            (identity, url, now),
-        )
-        item_id = connection.execute(
-            "SELECT id FROM source_items WHERE canonical_url = ?", (identity,)
-        ).fetchone()[0]
+            connection.execute(
+                "INSERT OR IGNORE INTO source_items (canonical_url, original_url, created_at) VALUES (?, ?, ?)",
+                (identity, url, now),
+            )
+            item_id = connection.execute(
+                "SELECT id FROM source_items WHERE canonical_url = ?", (identity,)
+            ).fetchone()[0]
         capture_url = url
     else:
         existing = connection.execute(

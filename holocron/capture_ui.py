@@ -2,7 +2,8 @@
 import re
 from html import escape
 
-from .urls import canonical_url
+from . import source_links
+from .urls import canonical_url, work_dedup_key
 from .capture import detected_links
 
 
@@ -178,14 +179,14 @@ def _batch_preview(connection, text, note, lines, *, optional=False):
     new = duplicate = invalid = 0
     for url in lines:
         try:
-            identity = canonical_url(url)
+            identity = work_dedup_key(url)
         except ValueError as error:
             label = f"Invalid · {error}"
             invalid += 1
         else:
-            if identity in seen or connection.execute(
-                "SELECT 1 FROM source_items WHERE canonical_url = ?", (identity,)
-            ).fetchone():
+            if identity in seen or source_links.find_source_item(
+                connection, url, match_work_identity=True
+            ) is not None:
                 duplicate += 1
                 label = "Duplicate · adds capture context"
             else:

@@ -1,6 +1,8 @@
 """SQLite schema and upgrade composition; no dependency on workers or HTTP views."""
 import sqlite3
 
+from .urls import work_identity_for_url
+
 CONSULTATIONS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS consultations (
     id INTEGER PRIMARY KEY,
@@ -53,7 +55,10 @@ CREATE TABLE IF NOT EXISTS source_items (
     canonical_url TEXT NOT NULL UNIQUE,
     original_url TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'captured',
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    arxiv_id TEXT,
+    arxiv_version TEXT,
+    doi TEXT
 );
 CREATE TABLE IF NOT EXISTS captures (
     id INTEGER PRIMARY KEY,
@@ -742,6 +747,8 @@ def initialize_connection(connection):
             connection.execute("UPDATE source_versions SET content_fingerprint=fingerprint")
         if "provenance" not in version_columns:
             connection.execute("ALTER TABLE source_versions ADD COLUMN provenance TEXT NOT NULL DEFAULT 'fetched'")
+        if "provenance_note" not in version_columns:
+            connection.execute("ALTER TABLE source_versions ADD COLUMN provenance_note TEXT NOT NULL DEFAULT ''")
         selection_columns = {row[1] for row in connection.execute("PRAGMA table_info(reading_selections)")}
         if "refill_pending" not in selection_columns:
             # Set when a dismissal frees time in today's selection; the next view fills it (#72).
@@ -780,6 +787,40 @@ def initialize_connection(connection):
         ):
             if name not in job_columns:
                 connection.execute(f"ALTER TABLE jobs ADD COLUMN {name} {declaration}")
+        item_columns = {row[1] for row in connection.execute("PRAGMA table_info(source_items)")}
+        for name, declaration in (
+            ("arxiv_id", "TEXT"),
+            ("arxiv_version", "TEXT"),
+            ("doi", "TEXT"),
+        ):
+            if name not in item_columns:
+                connection.execute(f"ALTER TABLE source_items ADD COLUMN {name} {declaration}")
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_source_items_arxiv_id "
+            "ON source_items(arxiv_id) WHERE arxiv_id IS NOT NULL"
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_source_items_doi "
+            "ON source_items(doi) WHERE doi IS NOT NULL"
+        )
+        backfill_rows = connection.execute(
+            "SELECT id, canonical_url, arxiv_id, arxiv_version, doi FROM source_items "
+            "WHERE (arxiv_id IS NULL AND lower(canonical_url) LIKE '%arxiv.org/%') "
+            "OR (doi IS NULL AND lower(canonical_url) LIKE '%doi.org/%')"
+        ).fetchall()
+        for row_id, raw_canon, cur_arxiv, cur_ver, cur_doi in backfill_rows:
+            try:
+                ident = work_identity_for_url(raw_canon)
+            except ValueError:
+                continue
+            new_arxiv = cur_arxiv or ident.arxiv_id
+            new_ver = cur_ver or ident.arxiv_version
+            new_doi = cur_doi or ident.doi
+            if (new_arxiv, new_ver, new_doi) != (cur_arxiv, cur_ver, cur_doi):
+                connection.execute(
+                    "UPDATE source_items SET arxiv_id = ?, arxiv_version = ?, doi = ? WHERE id = ?",
+                    (new_arxiv, new_ver, new_doi, row_id),
+                )
         connection.execute("CREATE INDEX IF NOT EXISTS idx_jobs_status_lease ON jobs(status, lease_until)")
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_jobs_claim_token ON jobs(claim_token) WHERE claim_token IS NOT NULL"
