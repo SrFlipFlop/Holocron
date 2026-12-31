@@ -1,4 +1,5 @@
 """Private browser retrieval followed by durable page and evidence read-back."""
+import json
 import re
 import unittest
 import test_review
@@ -51,7 +52,10 @@ class RetrievalFlowTest(unittest.TestCase):
         self.request('/capture', data={'url': 'https://example.com/advisory', 'note': 'Private needle'})
         self.request('/proposals/1/review', data={'decision': 'correct',
                      'body': 'Owner body needle', 'acknowledge': 'yes'})
-        self.assertIn('action="/library" role="search"', self.request('/')[1])
+        home = self.request('/')[1]
+        self.assertIn('id="wp-cap-form"', home)
+        self.assertIn('id="drop-url"', home)
+        self.assertEqual(json.loads(self.request('/search.json?q=Private+needle')[1])['items'], [])
         for route in ('/library', '/search'):
             private = self.request(route + '?q=Private+needle')[1]
             self.assertNotIn('href="/pages/1"', private)
