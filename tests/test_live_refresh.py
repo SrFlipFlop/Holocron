@@ -282,13 +282,13 @@ class LiveRefreshHTTPTest(unittest.TestCase):
             "form-action 'self'; base-uri 'none'"
         )
 
-        # Empty Home omits smart-unblock.js but mounts reader overlay and live sync markers.
+        # Empty Home omits smart-unblock.js and slide-over reader drawer while mounting live sync markers.
         st_empty, hdrs_empty, empty_home = self._get("/")
         self.assertEqual(st_empty, 200)
         self.assertEqual(hdrs_empty.get("Content-Security-Policy"), expected_interactive_csp)
         self.assertNotIn("/assets/smart-unblock.js", empty_home)
-        self.assertIn('id="reader-overlay"', empty_home)
-        self.assertIn('src="/assets/workspace-reader.js"', empty_home)
+        self.assertNotIn('id="reader-overlay"', empty_home)
+        self.assertNotIn('src="/assets/workspace-reader.js"', empty_home)
         self.assertIn('data-live-route="home"', empty_home)
         self.assertRegex(empty_home, r'data-live-version="[0-9a-f]{24}"')
         self.assertIn('id="workspace-live-stale"', empty_home)
@@ -360,14 +360,20 @@ class LiveRefreshHTTPTest(unittest.TestCase):
                 self.assertNotIn("data-live-route=", body_e)
                 self.assertNotIn('src="/assets/workspace-reader.js"', body_e)
 
-        # Non-live routes keep workspace CSP without connect-src, even with smart-unblock.js text.
-        for route in ("/sources", "/topics"):
+        # Non-live /sources route keeps workspace CSP without connect-src.
+        for route in ("/sources",):
             with self.subTest(non_live=route):
                 st_n, hdrs_n, body_n = self._get(route)
                 self.assertEqual(st_n, 200)
                 self.assertEqual(hdrs_n.get("Content-Security-Policy"), expected_workspace_csp)
                 self.assertNotIn("connect-src", hdrs_n.get("Content-Security-Policy", ""))
                 self.assertNotIn("data-live-route=", body_n)
+
+        # /topics allows same-origin header Capture/Search JSON without live polling route markers.
+        st_t, hdrs_t, body_t = self._get("/topics")
+        self.assertEqual(st_t, 200)
+        self.assertEqual(hdrs_t.get("Content-Security-Policy"), expected_interactive_csp)
+        self.assertNotIn("data-live-route=", body_t)
 
     def test_paused_waiting_queue_is_not_active_work(self):
         app.capture(self.database, "https://example.com/paused-item", "Note")

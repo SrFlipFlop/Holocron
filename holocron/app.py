@@ -23,7 +23,7 @@ from .supervisor import Supervisor
 from .db import connect, initialize
 from .schema import CORE_SCHEMA as SCHEMA
 from .capture import (
-    capture_post, capture, capture_batch, follow_primary_source,
+    capture_post, capture, capture_with_outcome, capture_batch, follow_primary_source,
     recover_direct_link, select_social_source, supply_source_text,
     undo_intermediary_resolution,
 )
@@ -340,7 +340,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
             shell = workspace.shell_context(connection, "/engine", credentials=self.server.credentials, agy_config=self.server.agy_config)
             body = runtime.render(connection, self.server.credentials, getattr(self.server, "supervisor", None),
                                   summary=workspace.engine_summary(shell), agy_config=self.server.agy_config, **options)
-        self.respond(status, page("Engine", body, active="/settings", shell=shell), csp=_INTERACTIVE_CSP)
+        self.respond(status, page("Engine", body, active="/settings", shell=shell, allow_connect=True), csp=_INTERACTIVE_CSP)
 
     def do_GET(self):
         if self._handle_mcp_if_matched():
@@ -364,6 +364,15 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 )
             self.respond(
                 200, json.dumps(status_payload),
+                content_type="application/json; charset=utf-8", csp="default-src 'none'",
+            )
+            return
+        if route == "/search.json":
+            raw_q = parse_qs(parsed_url.query).get("q", [""])[0]
+            with connect(self.server.database) as connection:
+                payload = workspace.shell_search_json(connection, raw_q, limit=8)
+            self.respond(
+                200, json.dumps(payload),
                 content_type="application/json; charset=utf-8", csp="default-src 'none'",
             )
             return
@@ -456,6 +465,8 @@ class CaptureHandler(BaseHTTPRequestHandler):
             live_item_id = None
             if route == "/":
                 live_route = "home"
+            elif route == "/map":
+                live_route = "map"
             elif route == "/inbox":
                 live_route = "inbox"
             elif route in ("/library", "/search"):
@@ -472,6 +483,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
                         status_data=workspace.engine_status(shell),
                     )
             active = ('/' if route == '/' else
+                      '/map' if route == '/map' else
                       '/review' if route.startswith(('/proposals/', '/review')) else
                       '/library' if route.startswith(('/pages/', '/library', '/search', '/consult', '/learn')) else
                       '/inbox' if route.startswith(('/inbox', '/items/', '/analyses/')) else
@@ -487,12 +499,13 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     body,
                     active=active,
                     shell=shell,
-                    include_reader=route in ("/", "/library", "/search"),
+                    include_reader=False,
                     live_route=live_route,
                     live_item_id=live_item_id,
                     live_version=live_version,
+                    allow_connect=True,
                 ),
-                allow_connect=bool(live_route),
+                allow_connect=True,
             )
             return
         with connect(self.server.database) as connection:
@@ -529,7 +542,10 @@ class CaptureHandler(BaseHTTPRequestHandler):
             if review_body is None:
                 review_body = review.render(connection, self.path)
         if review_body is not None:
-            self.respond(200, page("Sources", review_body, active="/sources", shell=shell))
+            route = urlsplit(self.path).path
+            sec_active = "/review" if route.startswith("/review") else "/sources"
+            sec_title = "Review proposals" if sec_active == "/review" else "Sources"
+            self.respond(200, page(sec_title, review_body, active=sec_active, shell=shell))
             return
         self.respond(404, page("Not found", "<p>Page not found.</p>", shell=shell))
 
@@ -1015,6 +1031,29 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 lines = [line.strip() for line in fields["url"][0].splitlines() if line.strip()]
             if not lines:
                 raise ValueError("Enter a public HTTP or HTTPS URL (up to 2048 characters).")
+            if self.path == "/capture" and wants_json and self.headers.get("X-Holocron-Live") == "1" and len(lines) == 1:
+                canonical_url(lines[0])
+                item_id, created = capture_with_outcome(self.server.database, lines[0], note)
+                with connect(self.server.database) as connection:
+                    row = connection.execute(
+                        "SELECT COALESCE("
+                        "(SELECT title FROM source_versions WHERE item_id=i.id ORDER BY id DESC LIMIT 1),"
+                        "(SELECT title FROM discoveries WHERE item_id=i.id ORDER BY id DESC LIMIT 1),"
+                        "i.original_url) FROM source_items i WHERE i.id=?",
+                        (item_id,),
+                    ).fetchone()
+                self.respond(
+                    200,
+                    json.dumps({
+                        "outcome": "saved" if created else "duplicate",
+                        "item_id": item_id,
+                        "title": row[0] if row else lines[0],
+                        "url": f"/items/{item_id}",
+                    }),
+                    content_type="application/json; charset=utf-8",
+                    csp="default-src 'none'",
+                )
+                return
             if review_capture:
                 with connect(self.server.database) as connection:
                     body = capture_ui.render_review(connection, fields["url"][0], note)
@@ -1138,6 +1177,14 @@ class CaptureHandler(BaseHTTPRequestHandler):
             if self.path in ("/topics/change", "/topics/compile", "/topics/review"):
                 self.respond(400, page("Topic change", f'<p role="alert">{html.escape(str(error))}</p>'
                                        '<a href="/topics">Back to topics</a>'))
+                return
+            if self.path == "/capture" and wants_json and self.headers.get("X-Holocron-Live") == "1":
+                self.respond(
+                    400,
+                    json.dumps({"error": str(error)}),
+                    content_type="application/json; charset=utf-8",
+                    csp="default-src 'none'",
+                )
                 return
             if self.path in ("/capture", "/capture/text", "/capture/post"):
                 with connect(self.server.database) as connection:

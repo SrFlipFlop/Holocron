@@ -436,9 +436,9 @@ class ExerciseTest(unittest.TestCase):
         path, _ = self.ask(self.goal())
         process_next(self.database, analyzer=lambda _: suggestion(self.passage()[0]))
         body = self.request(path)[1]
-        self.assertIn('class="side-nav"', body)
-        self.assertIn('class="mob-header mobile-only"', body)
-        self.assertIn('class="mob-tabbar mobile-only"', body)
+        self.assertIn('class="wp-nav"', body)
+        self.assertIn('class="wp-top"', body)
+        self.assertIn('class="wp-mob-nav"', body)
         self.assertIn('<div class="exercise-grid">', body)
         self.assertIn('.exercise-grid { display: grid; grid-template-columns: repeat(2', body)
         mobile = body[body.index('.exercise-list {'):]

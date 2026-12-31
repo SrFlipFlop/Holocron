@@ -357,9 +357,9 @@ class RecallPracticeTest(unittest.TestCase):
         prompt = self.request(SOURCE)[1]
         guidance = self.answer('source', 1, 1, 0)[1]
         for body in (prompt, guidance):
-            self.assertIn('class="mob-header mobile-only"', body)
-            self.assertIn('class="mob-tabbar mobile-only"', body)
-            self.assertIn('class="side-nav"', body)
+            self.assertIn('class="wp-top"', body)
+            self.assertIn('class="wp-mob-nav"', body)
+            self.assertIn('class="wp-nav"', body)
         self.assertIn('class="recall-actions"', prompt)
         self.assertIn('formnovalidate>Skip</button>', prompt)
         self.assertIn('class="recall-compare"', guidance)

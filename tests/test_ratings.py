@@ -124,8 +124,8 @@ class RatingsTest(unittest.TestCase):
         self.assertIn(".rating-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))", body)
         self.assertIn("@media (max-width:860px){.rating-grid{grid-template-columns:1fr}", body)
         self.assertEqual(body.count("<style>"), 1)  # rules live in the single workspace stylesheet
-        self.assertIn('class="sidebar desktop-only"', body)
-        self.assertIn('class="mob-tabbar mobile-only"', body)
+        self.assertIn('class="wp-nav"', body)
+        self.assertIn('class="wp-mob-nav"', body)
         # The focused ratings page renders the same panel.
         page, focused = self.panel(item, f"/items/{item}/ratings")
         self.assertIn("<title>Ratings · Holocron</title>", page)

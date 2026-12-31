@@ -76,7 +76,7 @@ class LearningProgressTest(unittest.TestCase):
             ('progress_cleared', 'understood'), ('progress_marked', 'explored')])
         body = self.request(source)[1]
         self.assertIn('Cleared understood', body)
-        self.assertIn('class="mob-tabbar mobile-only"', body)
+        self.assertIn('class="wp-mob-nav"', body)
         self.assertIn('class="learn-states"', body)
         self.assertIn('href="/items/1"', body)
         overview = self.request('/learn')[1]
@@ -187,9 +187,9 @@ class LearningProgressTest(unittest.TestCase):
     def test_desktop_and_mobile_layout_hooks(self):
         self.analyze('Alpha')
         body = self.request('/learn/sources/1')[1]
-        self.assertIn('class="mob-header mobile-only"', body)
-        self.assertIn('class="mob-tabbar mobile-only"', body)
-        self.assertIn('class="side-nav"', body)
+        self.assertIn('class="wp-top"', body)
+        self.assertIn('class="wp-mob-nav"', body)
+        self.assertIn('class="wp-nav"', body)
         self.assertEqual(body.count('<article class="learn-state'), 3)
         mobile = body[body.rindex('@media (max-width: 860px)'):]
         self.assertIn('.learn-states { grid-template-columns: minmax(0, 1fr)', mobile)

@@ -249,9 +249,9 @@ class OptionalRevisitTest(unittest.TestCase):
         for path in (SOURCE_PAGE, '/learn', '/'):
             with self.clock(at(10)):
                 body = self.request(path)[1]
-            self.assertIn('class="mob-header mobile-only"', body, path)
-            self.assertIn('class="mob-tabbar mobile-only"', body, path)
-            self.assertIn('class="side-nav"', body, path)
+            self.assertIn('class="wp-top"', body, path)
+            self.assertIn('class="wp-mob-nav"', body, path)
+            self.assertIn('class="wp-nav"', body, path)
             self.assertIn('class="revisit-actions"', body, path)
         self.assertIn('class="revisit-grid"', body)
         mobile = body[body.rindex('@media (max-width: 860px)'):]

@@ -73,7 +73,7 @@ class WorkspaceTest(unittest.TestCase):
         self.assertIn('Waiting for analysis', inbox)
         for path in ['/', '/library', '/sources', '/backlog']:
             self.assertIn(f'href="{path}"', inbox)
-        self.assertIn('action="/library"', inbox)
+        self.assertIn('id="wp-cap-form"', inbox)
 
     def test_home_uses_instant_drop_bar_and_inbox_capture_starts_expanded(self):
         home = self.render('/')

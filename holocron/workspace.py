@@ -21,9 +21,26 @@ def _esc(value):
     return html.escape(str(value), quote=True)
 
 
+_STYLESHEET_PARTS = (
+    "workspace.css",
+    "wiki_reader.css",
+    "wiki_engine.css",
+    "wiki_recovery.css",
+    "wiki_library.css",
+    "wiki_today.css",
+    "wiki_map.css",
+)
+
+
 @lru_cache(maxsize=1)
 def _stylesheet():
-    return Path(__file__).with_name("workspace.css").read_text(encoding="utf-8")
+    root = Path(__file__).parent
+    parts = []
+    for name in _STYLESHEET_PARTS:
+        path = root / name
+        if path.is_file():
+            parts.append(path.read_text(encoding="utf-8"))
+    return "\n\n".join(parts)
 
 
 @lru_cache(maxsize=1)
@@ -38,9 +55,20 @@ def reader_script():
 
 _ICONS = {
     'home': (
-        '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+        '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
         'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
         '<path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/></svg>'
+    ),
+    'map': (
+        '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+        'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+        '<circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="7" r="2.5"/><circle cx="12" cy="18" r="2.5"/>'
+        '<path d="M8.3 6.3l7.2.6M7.2 8.2l3.6 7.6M16.8 9.2l-3.6 6.6"/></svg>'
+    ),
+    'more': (
+        '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+        'stroke-width="2" stroke-linecap="round" aria-hidden="true">'
+        '<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>'
     ),
     'library': (
         '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
@@ -455,11 +483,12 @@ def _render_first_run_setup(credentials_present, model, *, provider="chatgpt"):
     )
 
 
-def page(title, body, active='', *, shell=None, include_script=True, include_reader=False, live_route='', live_item_id=None, live_version=''):
-    """Wrap server-rendered content in the responsive dark Holocron workspace shell."""
+def page(title, body, active='', *, shell=None, include_script=True, include_reader=False, live_route='', live_item_id=None, live_version='', allow_connect=None):
+    """Wrap server-rendered content in the R3-A Wiki Prism workspace shell."""
     active = active or {
         'Home': '/',
-        'Knowledge map': '/',
+        'Today': '/',
+        'Knowledge map': '/map',
         'Source inbox': '/inbox',
         'Knowledge library': '/library',
         'Sources': '/sources',
@@ -467,12 +496,11 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
         'Processing & usage': '/backlog',
         'Review proposals': '/review',
         'Settings': '/settings',
+        'Engine': '/engine',
         'Priorities': '/priorities',
         'Reading selection': '/reading',
     }.get(title, '')
     ctx = {**_empty_shell(), **(shell or {})}
-    status_filter = ctx['status_filter']
-    topic_filter = ctx['topic_filter']
     search_query = ctx['search_query']
     css = _stylesheet()
 
@@ -480,131 +508,120 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
     status_info = engine_status(ctx)
     is_live = status_info['is_live']
     dot_cls = status_info['dot_cls']
-    engine_label = status_info['sidebar_label']
     mob_status = status_info['mob_label']
-    home_active = active == '/' and not status_filter and not topic_filter
+    today_active = active == '/'
     lib_active = active == '/library'
+    map_active = active == '/map'
+    eng_active = active in ('/settings', '/engine')
+    inbox_active = active == '/inbox'
+    backlog_active = active == '/backlog'
+    review_active = active == '/review'
     src_active = active == '/sources'
     prio_active = active == '/priorities'
-    read_active = active == '/reading'
-    eng_active = active == '/settings'
-    queue_active = active == '/backlog'
-    blocked_count = ctx['blocked_count']
-    blocked_badge = (
-        f'<span class="pill blocked side-count" data-live-count="blocked_count">{blocked_count}</span>'
-        if blocked_count else '<span class="muted side-count" data-live-count="blocked_count">0</span>'
+    more_active = inbox_active or backlog_active or review_active or src_active or prio_active
+    blocked_count = int(ctx['blocked_count'] or 0)
+    more_items = (
+        ('/inbox', 'Inbox', inbox_active, 'total_items', ctx['total_items']),
+        ('/backlog', 'Backlog', backlog_active, 'working_count', ctx['working_count']),
+        ('/review', 'Review', review_active, '', None),
+        ('/sources', 'Sources', src_active, 'sources_count', ctx['sources_count']),
+        ('/priorities', 'Priorities', prio_active, 'priorities_count', ctx['priorities_count']),
     )
-    topics_html = ''.join(
-        f'<a class="side-btn{" active" if topic_filter == tname else ""}" '
-        f'href="{_esc("/?" + urlencode({"topic": tname}))}"{_current_attr(topic_filter == tname)} '
-        f'title="{_esc(tname)}">'
-        f'<span class="side-topic-name">{_esc(tname)}</span>'
-        f'<span class="muted">{tcount}</span></a>'
-        for tname, tcount in ctx['topics']
-    ) or '<p class="muted side-empty">No topics yet</p>'
-
-    sidebar = (
-        '<aside class="sidebar desktop-only" aria-label="Workspace">'
-        '<div class="brand-row">'
-        f'<a class="brand-link" href="/">{_holocron_mark(is_live and bool(ctx["running_count"] or ctx["waiting_count"]), slot="desktop")}'
-        '<span class="brand-name side-label">Holocron</span></a>'
-        '<button class="collapse-btn" id="sidebar-toggle" type="button" '
-        'aria-expanded="true" aria-label="Minimize sidebar" title="Minimize sidebar ([)">«</button>'
-        '</div>'
-        '<nav class="side-nav" aria-label="Primary">'
-        f'<a class="side-btn{" active" if home_active else ""}" href="/"{_current_attr(home_active)} title="Home">'
-        f'<span class="side-btn-left">{_ICONS["home"]}<span class="side-label">Home</span></span>'
-        f'<span class="muted side-count" data-live-count="total_items">{ctx["total_items"]}</span></a>'
-        f'<a class="side-btn{" active" if lib_active else ""}" href="/library"{_current_attr(lib_active)} title="Library">'
-        f'<span class="side-btn-left">{_ICONS["library"]}<span class="side-label">Library</span></span>'
-        f'<span class="muted side-count" data-live-count="ready_count">{ctx["ready_count"]}</span></a>'
-        f'<a class="side-btn{" active" if src_active else ""}" href="/sources"{_current_attr(src_active)} title="Sources">'
-        f'<span class="side-btn-left">{_ICONS["sources"]}<span class="side-label">Sources</span></span>'
-        f'<span class="muted side-count" data-live-count="sources_count">{ctx["sources_count"]}</span></a>'
-        f'<a class="side-btn{" active" if prio_active else ""}" href="/priorities"{_current_attr(prio_active)} title="Priorities">'
-        f'<span class="side-btn-left">{_ICONS["priorities"]}<span class="side-label">Priorities</span></span>'
-        f'<span class="muted side-count" data-live-count="priorities_count">{ctx["priorities_count"]}</span></a>'
-        f'<a class="side-btn{" active" if read_active else ""}" href="/reading"{_current_attr(read_active)} title="Read now">'
-        f'<span class="side-btn-left">{_ICONS["reading"]}<span class="side-label">Read now</span></span></a>'
-        '<div class="side-group">Status</div>'
-        f'<a class="side-btn{" active" if status_filter == "blocked" else ""}" '
-        f'href="/?status=blocked"{_current_attr(status_filter == "blocked")} title="Needs 5s fix ({blocked_count})">'
-        '<span class="side-btn-left"><span class="dot blocked" aria-hidden="true"></span>'
-        f'<span class="side-label">Needs 5s fix</span></span>{blocked_badge}</a>'
-        f'<a class="side-btn{" active" if status_filter == "ready" else ""}" '
-        f'href="/?status=ready"{_current_attr(status_filter == "ready")} title="Ready ({ctx["ready_count"]})">'
-        '<span class="side-btn-left"><span class="dot ready" aria-hidden="true"></span>'
-        f'<span class="side-label">Ready</span></span><span class="muted side-count" data-live-count="ready_count">{ctx["ready_count"]}</span></a>'
-        f'<a class="side-btn{" active" if status_filter == "working" else ""}" '
-        f'href="/?status=working"{_current_attr(status_filter == "working")} title="Working ({ctx["working_count"]})">'
-        '<span class="side-btn-left"><span class="dot working" aria-hidden="true"></span>'
-        f'<span class="side-label">Working</span></span><span class="muted side-count" data-live-count="working_count">{ctx["working_count"]}</span></a>'
-        f'<a class="side-btn{" active" if queue_active else ""}" '
-        f'href="/backlog"{_current_attr(queue_active)} title="Queue and retries">'
-        '<span class="side-btn-left"><span aria-hidden="true">☷</span>'
-        '<span class="side-label">Queue &amp; retries</span></span></a>'
-        '<div class="side-group">Topics</div>'
-        f'<div class="side-topics">{topics_html}</div>'
-        '</nav>'
-        f'<a class="engine-card{" active" if eng_active else ""}" id="sidebar-engine-trigger" '
-        f'href="/engine"{_current_attr(eng_active)} data-engine-link '
-        f'title="Engine &amp; Settings ({_esc(status_info["admissions_text"])})">'
-        f'<span class="engine-rail-icon">{_ICONS["engine"]}<span class="dot {dot_cls}" aria-hidden="true"></span></span>'
-        f'<span class="engine-text"><span class="engine-title"><span class="dot {dot_cls}" aria-hidden="true"></span>'
-        f'<span data-engine-value="sidebar_label">{_esc(engine_label)}</span></span>'
-        f'<span class="muted engine-sub"><span data-engine-value="usage_line">{_esc(status_info["usage_line"])}</span> · Queue &amp; settings →</span></span></a>'
-        '</aside>'
+    more_links_html = ''.join(
+        f'<a class="wp-more-link{" is-active" if is_act else ""}" href="{href}" role="menuitem"{_current_attr(is_act)}>'
+        f'<span>{label}</span>'
+        + (f'<span class="wp-nav-count" data-live-count="{cnt_key}">{cnt}</span>' if cnt_key else '')
+        + '</a>'
+        for href, label, is_act, cnt_key, cnt in more_items
+    )
+    mob_more_links_html = ''.join(
+        f'<a class="wp-mob-more-link{" is-active" if is_act else ""}" href="{href}"{_current_attr(is_act)}>'
+        f'<span>{label}</span>'
+        + (f'<span class="wp-nav-count" data-live-count="{cnt_key}">{cnt}</span>' if cnt_key else '')
+        + '</a>'
+        for href, label, is_act, cnt_key, cnt in more_items
     )
 
-    mob_header = (
-        '<header class="mob-header mobile-only">'
-        f'<div class="mob-header-left">{_holocron_mark(is_live and bool(ctx["running_count"]), slot="mobile")}'
-        f'<strong class="mob-header-title">{_esc(title)}</strong></div>'
-        f'<a class="btn sm mob-status-pill" id="mob-engine-pill" href="/engine" '
-        'data-engine-link>'
-        f'<span class="dot {dot_cls}" aria-hidden="true"></span><span><span data-engine-value="mob_label">{_esc(mob_status)}</span> · <span data-engine-value="admissions_text">{_esc(status_info["admissions_text"])}</span></span></a>'
-        '</header>'
-    )
-
-    drop_header = (
-        '<header class="drop-header desktop-only">'
-        '<div class="drop-bar">'
-        '<span class="drop-plus" aria-hidden="true">+</span>'
-        '<form method="post" action="/capture">'
+    capture_bar = (
+        '<div class="wp-cap-wrap" id="wp-cap-wrap">'
+        '<form class="wp-cap-bar" id="wp-cap-form" method="post" action="/capture">'
         '<input type="hidden" name="intent" value="review">'
-        '<label class="visually-hidden" for="drop-url">Drop a URL, batch or source text</label>'
-        '<textarea id="drop-url" class="drop-input" name="url" rows="1" required '
-        'placeholder="Paste a URL, batch or source text and hit Enter…"></textarea>'
-        '<button class="btn primary sm" type="submit">Send</button>'
-        '</form></div>'
-        '<div class="search-box">'
-        '<form method="get" action="/library" role="search">'
-        '<label class="visually-hidden" for="global-search">Search knowledge</label>'
-        f'<input id="global-search" type="search" name="q" value="{_esc(search_query)}" placeholder="Filter or search…">'
-        '</form></div>'
+        '<span class="wp-cap-glyph" aria-hidden="true">+</span>'
+        '<label class="visually-hidden" for="drop-url">Paste a URL to capture or type to search</label>'
+        f'<input id="drop-url" class="wp-cap-input" name="url" type="text" autocomplete="off" '
+        f'value="{_esc(search_query)}" placeholder="Paste URL to capture, or search library…">'
+        '<div class="wp-cap-actions">'
+        '<button class="wp-cap-btn-primary" id="wp-cap-submit" type="submit">Capture</button>'
+        '<button class="wp-cap-btn-adv" id="wp-cap-advanced" type="button" '
+        'aria-controls="capture-sheet" aria-expanded="false">Advanced</button>'
+        '</div></form>'
+        '<div class="wp-cap-overlay"><div class="wp-cap-popover" id="wp-cap-popover" hidden role="region" '
+        'aria-label="Capture and search results"></div></div>'
+        '</div>'
+    )
+
+    top_header = (
+        '<header class="wp-top" role="banner">'
+        '<div class="wp-top-row">'
+        '<div class="wp-brand-group">'
+        f'<a class="wp-brand" href="/">{_holocron_mark(is_live and bool(ctx["running_count"] or ctx["waiting_count"]), slot="desktop")}'
+        '<span class="wp-brand-name">Holocron</span></a>'
+        '<nav class="wp-nav" aria-label="Primary">'
+        f'<a class="wp-nav-link{" is-active" if today_active else ""}" href="/"{_current_attr(today_active)}>Today'
+        f'<span class="wp-nav-count{" is-alert" if blocked_count else ""}" data-live-count="blocked_count" title="Needs 5s fix">{blocked_count}</span></a>'
+        f'<a class="wp-nav-link{" is-active" if lib_active else ""}" href="/library"{_current_attr(lib_active)}>Library'
+        f'<span class="wp-nav-count" data-live-count="ready_count" title="Ready">{ctx["ready_count"]}</span></a>'
+        f'<a class="wp-nav-link{" is-active" if map_active else ""}" href="/map"{_current_attr(map_active)}>Map</a>'
+        f'<a class="wp-nav-link{" is-active" if eng_active else ""}" href="/engine"{_current_attr(eng_active)}>Engine</a>'
+        '<div class="wp-more" id="wp-more">'
+        f'<button type="button" class="wp-nav-link wp-more-btn{" is-active" if more_active else ""}" '
+        'id="wp-more-toggle" aria-haspopup="menu" aria-expanded="false" aria-controls="wp-more-menu">More ▾</button>'
+        f'<div class="wp-more-menu" id="wp-more-menu" role="menu" hidden>{more_links_html}</div>'
+        '</div>'
+        '</nav>'
+        '</div>'
+        f'{capture_bar}'
+        '<div class="wp-top-right">'
+        f'<a class="wp-engine-chip{" is-active" if eng_active else ""}" id="sidebar-engine-trigger" '
+        f'href="/engine"{_current_attr(eng_active)} data-engine-link '
+        f'aria-label="{_esc(status_info["sidebar_label"])} ({_esc(status_info["admissions_text"])})" '
+        f'title="{_esc(status_info["sidebar_label"])} · Engine &amp; Settings ({_esc(status_info["admissions_text"])})">'
+        f'<span class="dot {dot_cls}" aria-hidden="true"></span>'
+        f'<span class="wp-chip-label" data-engine-value="status_label">{_esc(status_info["status_label"])}</span>'
+        f'<span class="wp-chip-sep" aria-hidden="true">·</span>'
+        f'<span class="wp-chip-count" data-engine-value="usage_line">{_esc(status_info["usage_line"])}</span>'
+        '</a>'
+        f'<a class="wp-mob-engine-chip" id="mob-engine-pill" href="/engine" data-engine-link>'
+        f'<span class="dot {dot_cls}" aria-hidden="true"></span>'
+        f'<span data-engine-value="mob_label">{_esc(mob_status)}</span>'
+        f'<span class="visually-hidden" data-engine-value="admissions_text">{_esc(status_info["admissions_text"])}</span>'
+        '</a>'
+        '</div>'
+        '</div>'
         '</header>'
     )
 
     mob_nav = (
-        '<a class="mob-fab mobile-only" id="mob-capture-fab" href="/inbox#url" role="button" '
-        'aria-label="Capture URL, batch or source text" aria-controls="capture-sheet" aria-expanded="false">+</a>'
-        '<nav class="mob-tabbar mobile-only" aria-label="Mobile navigation">'
-        f'<a class="{"active" if active == "/" else ""}" href="/"{_current_attr(active == "/")}>'
-        f'{_ICONS["home"]}<span>Home</span>'
+        '<nav class="wp-mob-nav" aria-label="Mobile navigation">'
+        f'<a class="wp-mob-link{" is-active" if today_active else ""}" href="/"{_current_attr(today_active)}>'
+        f'{_ICONS["home"]}<span>Today</span>'
         f'<span class="mb-badge" data-live-blocked-badge aria-hidden="true"{"" if blocked_count else " hidden"}></span></a>'
-        f'<a class="{"active" if lib_active else ""}" href="/library"{_current_attr(lib_active)}>'
+        f'<a class="wp-mob-link{" is-active" if lib_active else ""}" href="/library"{_current_attr(lib_active)}>'
         f'{_ICONS["library"]}<span>Library</span></a>'
-        f'<a class="{"active" if src_active else ""}" href="/sources"{_current_attr(src_active)}>'
-        f'{_ICONS["sources"]}<span>Sources</span></a>'
-        f'<a class="{"active" if prio_active else ""}" href="/priorities"{_current_attr(prio_active)}>'
-        f'{_ICONS["priorities"]}<span>Priorities</span></a>'
-        f'<a class="{"active" if read_active else ""}" href="/reading"{_current_attr(read_active)} '
-        'aria-label="Read now">'
-        f'{_ICONS["reading"]}<span>Read</span></a>'
-        f'<a class="{"active" if eng_active else ""}" id="mob-engine-tab" href="/engine"{_current_attr(eng_active)} '
+        f'<a class="wp-mob-link{" is-active" if map_active else ""}" href="/map"{_current_attr(map_active)}>'
+        f'{_ICONS["map"]}<span>Map</span></a>'
+        f'<a class="wp-mob-link{" is-active" if eng_active else ""}" id="mob-engine-tab" href="/engine"{_current_attr(eng_active)} '
         'data-engine-link>'
         f'{_ICONS["engine"]}<span>Engine</span></a>'
+        f'<button type="button" class="wp-mob-link wp-mob-more-btn{" is-active" if more_active else ""}" '
+        'id="wp-mob-more-toggle" aria-expanded="false" aria-controls="wp-mob-more-sheet">'
+        f'{_ICONS["more"]}<span>More</span></button>'
         '</nav>'
+        '<div class="wp-mob-more-sheet" id="wp-mob-more-sheet" hidden role="dialog" aria-modal="false" aria-label="More destinations">'
+        f'<div class="wp-mob-more-head"><strong>More</strong>'
+        '<button type="button" class="btn ghost sm" id="wp-mob-more-close" aria-label="Close menu">✕</button></div>'
+        f'<div class="wp-mob-more-grid">{mob_more_links_html}</div>'
+        '</div>'
     )
 
     capture_sheet = (
@@ -612,48 +629,33 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
         'role="dialog" aria-modal="true" aria-labelledby="capture-sheet-title">'
         '<div class="modal-card">'
         '<div class="modal-head"><div>'
-        '<h3 id="capture-sheet-title">Send to Holocron</h3>'
-        '<div class="muted">Send one URL immediately or review a batch or source text</div></div>'
+        '<h3 id="capture-sheet-title">Advanced capture</h3>'
+        '<div class="muted">Paste a URL batch, social post with commentary, or standalone source text</div></div>'
         '<button type="button" class="btn ghost sm" data-close-capture aria-label="Close capture sheet">✕</button>'
         '</div>'
         '<form method="post" action="/capture">'
         '<input type="hidden" name="intent" value="review">'
         '<label class="visually-hidden" for="mobile-capture-url">Public URL, batch or source text</label>'
-        '<textarea class="field-input sheet-textarea" id="mobile-capture-url" name="url" rows="4" required '
+        '<textarea class="field-input sheet-textarea" id="mobile-capture-url" name="url" rows="5" required '
         'placeholder="https://arxiv.org/html/…&#10;https://lnkd.in/p/…"></textarea>'
         '<label class="visually-hidden" for="mobile-capture-note">Private note</label>'
         '<input class="field-input" id="mobile-capture-note" name="note" type="text" '
         'placeholder="Optional private note (never sent to AI)…">'
         '<div class="modal-actions">'
+        '<a class="btn ghost sm" href="/inbox#url">Open Inbox capture</a>'
         '<button type="button" class="btn ghost" data-close-capture>Cancel</button>'
-        '<button type="submit" class="btn primary">Send</button>'
+        '<button type="submit" class="btn primary">Continue</button>'
         '</div></form></div></div>'
     )
 
-    use_reader = include_script and include_reader and (live_route == 'home' or ' data-open-reader="' in body)
-    reader_overlay = (
-        '<div class="overlay right reader-overlay" id="reader-overlay" hidden '
-        'role="dialog" aria-modal="true" aria-labelledby="reader-title">'
-        '<aside class="sheet-panel reader-sheet" id="reader-sheet">'
-        '<div class="sheet-resizer" id="sheet-resizer" role="separator" aria-orientation="vertical" '
-        'tabindex="0" aria-label="Resize reader panel" '
-        'title="Drag to resize reader (double-click to reset)"></div>'
-        '<div class="reader-topbar">'
-        '<button type="button" class="btn ghost sm" data-close-reader>← Back</button>'
-        '<div class="reader-topbar-right">'
-        '<span class="muted reader-resize-hint">Drag left edge to resize</span>'
-        '<a class="btn ghost sm" id="reader-full-link" href="/">Full page ↗</a>'
-        '<button type="button" class="btn sm" data-close-reader aria-label="Close reader">✕</button>'
-        '</div></div>'
-        '<div id="reader-body"></div>'
-        '</aside></div>'
-        if use_reader
-        else ''
-    )
+    use_reader = False
     script_tag = '<script src="/assets/workspace-shell.js" defer></script>' if include_script else ''
     if use_reader:
         script_tag += '<script src="/assets/workspace-reader.js" defer></script>'
     live_attrs = ''
+    effective_connect = bool(live_route) if allow_connect is None else bool(allow_connect)
+    if effective_connect:
+        live_attrs += ' data-allow-connect="1"'
     if live_route:
         live_attrs += f' data-live-route="{_esc(live_route)}"'
         if live_version:
@@ -673,10 +675,10 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
         '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">'
         f'<title>{_esc(title)} · Holocron</title><style>{css}</style></head><body>'
         '<a class="skip-link" href="#content">Skip to content</a>'
-        f'<div class="app-layout" id="app-layout"{live_attrs}>{sidebar}'
-        f'<div class="main-area">{mob_header}{drop_header}{stale_banner}'
-        f'<main id="content" class="content-pad">{body}</main></div></div>'
-        f'{mob_nav}{capture_sheet}{reader_overlay}{script_tag}</body></html>'
+        f'<div class="wp-shell" id="app-layout"{live_attrs}>{top_header}'
+        f'<div class="wp-main-wrap">{stale_banner}'
+        f'<main id="content" class="wp-main">{body}</main></div></div>'
+        f'{mob_nav}{capture_sheet}{script_tag}</body></html>'
     )
 
 
@@ -802,7 +804,7 @@ def _bento_grid(items, *, learn=False):
             '</div>'
             f'{meta_html}'
             '</div>'
-            f'<h3 class="bento-title"><a class="bento-title-link" href="/items/{item_id}" data-open-reader="{item_id}">{_esc(item["title"])}</a></h3>'
+            f'<h3 class="bento-title"><a class="bento-title-link" href="/items/{item_id}">{_esc(item["title"])}</a></h3>'
             f'<p class="bento-body">{_esc(body_text)}</p>'
             + (f'<p class="bento-learn">{learning.link(learning.Subject("source", item_id, None), "Track learning")}</p>'
                if learn else '') +
@@ -1038,9 +1040,53 @@ def _topic(connection, name, proposals, pages, items):
     return name, body
 
 
+def shell_search_json(connection, query, *, limit=8):
+    """Return bounded source search hits for the Wiki Prism header dropdown (no private notes)."""
+    cleaned = (query or '').strip()
+    if not cleaned or len(cleaned) > retrieval.MAX_QUERY:
+        return {'query': cleaned[:retrieval.MAX_QUERY], 'items': []}
+    hits = retrieval.search(connection, cleaned, scope='sources', limit=min(max(int(limit), 1), 8), offset=0)
+    ids = [h['item_id'] for h in hits['sources']][:limit]
+    if not ids:
+        return {'query': cleaned, 'items': []}
+    rows = source_items(
+        connection,
+        item_ids=ids,
+        include_card_metadata=True,
+        exclude_converged_duplicates=True,
+    )
+    by_id = {row['id']: row for row in rows}
+    items = []
+    for item_id in ids:
+        row = by_id.get(item_id)
+        if not row:
+            continue
+        status_key, status_label = _card_status(row)
+        items.append({
+            'id': item_id,
+            'title': row['title'],
+            'topic': row.get('topic') or '',
+            'status': status_key,
+            'status_label': status_label,
+            'url': f'/items/{item_id}',
+        })
+    return {'query': cleaned, 'items': items}
+
+
 def render(connection, path, *, credentials=None, shell=None, agy_config=None):
     """Return (title, body) for workspace routes; other readers return None."""
     location = urlsplit(path)
+    if location.path == '/map':
+        map_proposals = _proposals(connection)
+        map_pages = _pages(connection)
+        return (
+            'Knowledge map',
+            '<p class="eyebrow">KNOWLEDGE MAP</p><h1>Knowledge map</h1>'
+            '<p class="lead">Topics and retained sources connected by membership.</p>'
+            '<p><a class="btn sm" href="/library">Open Library</a> '
+            '<a class="btn ghost sm" href="/topics">All topics</a></p>'
+            + _topic_cards(map_proposals, map_pages, overview=True),
+        )
     if location.path not in ('/', '/inbox', '/topics', '/library', '/search'):
         return None
     fields = parse_qs(location.query)
