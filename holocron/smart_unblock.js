@@ -4,7 +4,26 @@
   var DEBOUNCE_MS = 300;
   var KEEPALIVE_MAX_BYTES = 60000;
   var SINGLE_URL_RE = /^https?:\/\/\S+$/i;
+  var EMBEDDED_URL_RE = /https?:\/\/[^\s<>"')\]]+/gi;
   var META_FIELDS = ["title", "attribution", "coverage", "note"];
+  var VALID_SCOPES = { article: true, post: true, both: true };
+
+  function findLinks(raw) {
+    if (typeof raw !== "string") {
+      return [];
+    }
+    var matches = raw.match(EMBEDDED_URL_RE) || [];
+    var seen = {};
+    var out = [];
+    for (var i = 0; i < matches.length; i += 1) {
+      var cleaned = matches[i].replace(/[.,;:!?]+$/, "");
+      if (cleaned && !seen[cleaned]) {
+        seen[cleaned] = true;
+        out.push(cleaned);
+      }
+    }
+    return out;
+  }
 
   function parseSmartInput(raw) {
     if (typeof raw !== "string") {
@@ -42,7 +61,7 @@
     return u || t;
   }
 
-  function detectLabel(parsed) {
+  function detectLabel(parsed, rawInput, hasScopePicker) {
     if (parsed.kind === "url") {
       return "Detected: Direct article URL \u00b7 links and queues acquisition";
     }
@@ -50,6 +69,14 @@
       return "Detected: Article URL + pasted text (" + parsed.source_text.length + " chars)";
     }
     if (parsed.kind === "text") {
+      if (hasScopePicker) {
+        var links = findLinks(rawInput || "");
+        if (links.length > 0) {
+          return "Detected: Post text (" + parsed.source_text.length + " chars) with " +
+            links.length + (links.length === 1 ? " link" : " links") +
+            " \u00b7 pick Article only, Post only, or Both items";
+        }
+      }
       return "Detected: Pasted text (" + parsed.source_text.length + " chars) \u00b7 kept on this source";
     }
     return "Paste a direct URL, URL + text, or copied post text \u2014 auto-detected & autosaved";
@@ -84,6 +111,11 @@
     }
 
     var storageKey = itemId ? ("holocron:recovery-draft:" + itemId) : "";
+    var scopeStorageKey = itemId ? ("holocron:recovery-scope:" + itemId) : "";
+    var scopeRadios = typeof form.querySelectorAll === "function"
+      ? form.querySelectorAll('input[name="recovery_scope"]')
+      : [];
+    var hasScopePicker = scopeRadios.length > 0;
     var serverRevision = parseInt(form.getAttribute("data-draft-revision") || "0", 10);
     if (isNaN(serverRevision) || serverRevision < 0) {
       serverRevision = 0;
@@ -97,6 +129,7 @@
     var initialDirty = form.getAttribute("data-draft-dirty") === "1";
     var clientSeq = 0;
     var dirty = initialDirty;
+    var scopeDirty = false;
     var saving = false;
     var pendingFlush = false;
     var submitPending = false;
@@ -105,9 +138,91 @@
     var discardedThrough = 0;
     var latestEditSeq = initialDirty ? 1 : 0;
 
+    function getSelectedScope() {
+      for (var s = 0; s < scopeRadios.length; s += 1) {
+        if (scopeRadios[s].checked && VALID_SCOPES[scopeRadios[s].value]) {
+          return scopeRadios[s].value;
+        }
+      }
+      return "";
+    }
+
+    function setSelectedScope(value) {
+      var changed = false;
+      for (var s = 0; s < scopeRadios.length; s += 1) {
+        var shouldCheck = Boolean(value && scopeRadios[s].value === value);
+        if (scopeRadios[s].checked !== shouldCheck) {
+          scopeRadios[s].checked = shouldCheck;
+          changed = true;
+        }
+      }
+      return changed;
+    }
+
+    function writeScopeBackup() {
+      if (!scopeStorageKey || !hasScopePicker || typeof window.localStorage === "undefined") {
+        return;
+      }
+      try {
+        var selected = getSelectedScope();
+        if (selected) {
+          window.localStorage.setItem(scopeStorageKey, selected);
+        } else {
+          window.localStorage.removeItem(scopeStorageKey);
+        }
+      } catch (_err) {
+        // Ignore storage restrictions.
+      }
+    }
+
+    function clearScopeBackup() {
+      if (!scopeStorageKey || typeof window.localStorage === "undefined") {
+        return;
+      }
+      try {
+        window.localStorage.removeItem(scopeStorageKey);
+      } catch (_err) {
+        // Ignore storage restrictions.
+      }
+    }
+
+    function readScopeBackup() {
+      if (!scopeStorageKey || !hasScopePicker || typeof window.localStorage === "undefined") {
+        return "";
+      }
+      try {
+        var val = window.localStorage.getItem(scopeStorageKey) || "";
+        return VALID_SCOPES[val] ? val : "";
+      } catch (_err) {
+        return "";
+      }
+    }
+
+    function clearAllScopeBackups() {
+      if (typeof window.localStorage === "undefined") {
+        return;
+      }
+      try {
+        var keysToRemove = [];
+        for (var idx = 0; idx < window.localStorage.length; idx += 1) {
+          var key = window.localStorage.key(idx);
+          if (key && key.indexOf("holocron:recovery-scope:") === 0) {
+            keysToRemove.push(key);
+          }
+        }
+        for (var rm = 0; rm < keysToRemove.length; rm += 1) {
+          window.localStorage.removeItem(keysToRemove[rm]);
+        }
+      } catch (_err) {
+        // Ignore storage restrictions.
+      }
+    }
+
+    var initialScope = getSelectedScope();
+
     function syncDirtyAttr() {
       if (typeof form.setAttribute === "function") {
-        form.setAttribute("data-su-dirty", (dirty || saving) ? "1" : "0");
+        form.setAttribute("data-su-dirty", (dirty || saving || scopeDirty) ? "1" : "0");
       }
     }
     syncDirtyAttr();
@@ -120,7 +235,8 @@
         title: "",
         attribution: "",
         coverage: "excerpt",
-        note: ""
+        note: "",
+        recovery_scope: getSelectedScope()
       };
       for (var i = 0; i < META_FIELDS.length; i += 1) {
         var name = META_FIELDS[i];
@@ -136,7 +252,7 @@
       var parsed = parseSmartInput(smartInput.value);
       form.setAttribute("data-detected-mode", parsed.kind);
       if (detectEl) {
-        detectEl.textContent = detectLabel(parsed);
+        detectEl.textContent = detectLabel(parsed, smartInput.value, hasScopePicker);
       }
       if (smartInput.classList && typeof smartInput.classList.toggle === "function") {
         smartInput.classList.toggle("expanded", parsed.kind !== "empty");
@@ -291,7 +407,10 @@
         .then(function (response) {
           if (response.status === 401 || response.status === 403 || response.redirected) {
             clearLocalBackup();
+            clearScopeBackup();
+            clearAllScopeBackups();
             dirty = false;
+            scopeDirty = false;
             saving = false;
             submitPending = false;
             syncDirtyAttr();
@@ -332,6 +451,9 @@
             return;
           }
           clearLocalBackup();
+          scopeDirty = false;
+          initialScope = getSelectedScope();
+          syncDirtyAttr();
           setStatus("saved", "Draft saved");
           if (submitPending && !dirty) {
             submitPending = false;
@@ -386,6 +508,16 @@
     updateDetection();
     if (initialDirty) {
       writeLocalBackup();
+      writeScopeBackup();
+    }
+
+    if (hasScopePicker && !getSelectedScope()) {
+      var savedScopeOnly = readScopeBackup();
+      if (savedScopeOnly) {
+        setSelectedScope(savedScopeOnly);
+        scopeDirty = true;
+        syncDirtyAttr();
+      }
     }
 
     var backup = initialDirty ? null : readLocalBackup();
@@ -419,6 +551,12 @@
             restoredAny = true;
           }
         }
+        if (hasScopePicker && typeof backup.fields.recovery_scope === "string" && VALID_SCOPES[backup.fields.recovery_scope]) {
+          if (setSelectedScope(backup.fields.recovery_scope)) {
+            scopeDirty = getSelectedScope() !== initialScope;
+            syncDirtyAttr();
+          }
+        }
         updateDetection();
         if (restoredAny) {
           dirty = true;
@@ -430,7 +568,17 @@
         }
       } else {
         clearLocalBackup();
+        clearScopeBackup();
       }
+    }
+
+    for (var sr = 0; sr < scopeRadios.length; sr += 1) {
+      scopeRadios[sr].addEventListener("change", function () {
+        scopeDirty = getSelectedScope() !== initialScope;
+        syncDirtyAttr();
+        writeScopeBackup();
+        updateDetection();
+      });
     }
 
     smartInput.addEventListener("input", function () {
@@ -482,6 +630,9 @@
         if (dirty) saveDraft();
         return;
       }
+      scopeDirty = false;
+      initialScope = getSelectedScope();
+      syncDirtyAttr();
       clearLocalBackup();
     });
 
@@ -492,6 +643,7 @@
           // Ignore outstanding replies even if navigation is delayed.
           discardedThrough = requestSeq;
           dirty = false;
+          scopeDirty = false;
           saving = false;
           syncDirtyAttr();
           pendingFlush = false;
@@ -501,6 +653,7 @@
             debounceTimer = null;
           }
           clearLocalBackup();
+          clearScopeBackup();
         });
       }
     }
@@ -572,6 +725,84 @@
     });
   }
 
+  function initStandaloneScopePicker(fieldset) {
+    if (!fieldset || (typeof fieldset.getAttribute === "function" && fieldset.getAttribute("data-scope-bound") === "1")) {
+      return;
+    }
+    if (typeof fieldset.closest === "function" && fieldset.closest("[data-su-form]")) {
+      return;
+    }
+    if (typeof fieldset.setAttribute === "function") {
+      fieldset.setAttribute("data-scope-bound", "1");
+    }
+    var itemId = fieldset.getAttribute("data-item-id") || "";
+    if (!itemId || typeof fieldset.querySelectorAll !== "function") {
+      return;
+    }
+    var key = "holocron:recovery-scope:" + itemId;
+    var radios = fieldset.querySelectorAll('input[name="recovery_scope"]');
+    var hasChecked = false;
+    for (var i = 0; i < radios.length; i += 1) {
+      if (radios[i].checked) {
+        hasChecked = true;
+      }
+    }
+    if (!hasChecked && typeof window.localStorage !== "undefined") {
+      try {
+        var stored = window.localStorage.getItem(key) || "";
+        if (VALID_SCOPES[stored]) {
+          for (var r = 0; r < radios.length; r += 1) {
+            radios[r].checked = radios[r].value === stored;
+          }
+        }
+      } catch (_err) {
+        // Ignore storage restrictions.
+      }
+    }
+    for (var j = 0; j < radios.length; j += 1) {
+      radios[j].addEventListener("change", function (event) {
+        if (typeof window.localStorage === "undefined") {
+          return;
+        }
+        try {
+          var val = event && event.target ? event.target.value : "";
+          if (VALID_SCOPES[val]) {
+            window.localStorage.setItem(key, val);
+          }
+        } catch (_err) {
+          // Ignore storage restrictions.
+        }
+      });
+    }
+    var parentForm = typeof fieldset.closest === "function" ? fieldset.closest("form") : null;
+    if (parentForm) {
+      parentForm.addEventListener("submit", function (event) {
+        var submitter = event && event.submitter ? event.submitter : null;
+        var formAction = submitter && typeof submitter.getAttribute === "function"
+          ? (submitter.getAttribute("formaction") || "")
+          : "";
+        if (formAction.indexOf("/recover/draft") !== -1) {
+          return;
+        }
+        // Keep stored scope across validation errors; only discard/confirm clears it explicitly.
+      });
+    }
+    var discardForm = typeof document.getElementById === "function"
+      ? document.getElementById("guided-recovery-discard-form")
+      : null;
+    if (discardForm) {
+      discardForm.addEventListener("submit", function () {
+        if (typeof window.localStorage !== "undefined") {
+          try {
+            window.localStorage.removeItem(key);
+          } catch (_err) {
+            // Ignore storage restrictions.
+          }
+        }
+      });
+    }
+  }
+
   function initAll(root) {
     var scope = root && typeof root.querySelectorAll === "function" ? root : document;
     var forms = typeof scope.querySelectorAll === "function"
@@ -580,8 +811,14 @@
     var largerForms = typeof scope.querySelectorAll === "function"
       ? scope.querySelectorAll("[data-larger-download-form]")
       : [];
+    var scopePickers = typeof scope.querySelectorAll === "function"
+      ? scope.querySelectorAll("[data-su-scope-picker]")
+      : [];
     for (var lf = 0; lf < largerForms.length; lf += 1) {
       initLargerDownloadForm(largerForms[lf]);
+    }
+    for (var sp = 0; sp < scopePickers.length; sp += 1) {
+      initStandaloneScopePicker(scopePickers[sp]);
     }
     var added = 0;
     for (var i = 0; i < forms.length; i += 1) {
