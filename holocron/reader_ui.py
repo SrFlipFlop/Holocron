@@ -94,7 +94,7 @@ def _analysis(connection, aid, version_id, coverage=None):
     )
 
     claim_rows = connection.execute(
-        'SELECT c.text,p.id,p.text FROM claims c LEFT JOIN passages p ON p.version_id=? '
+        'SELECT c.text,c.supported,p.id,p.text FROM claims c LEFT JOIN passages p ON p.version_id=? '
         'AND p.ordinal=c.passage_ordinal WHERE c.analysis_id=? ORDER BY c.id',
         (version_id, aid),
     ).fetchall()
@@ -103,21 +103,35 @@ def _analysis(connection, aid, version_id, coverage=None):
         passage_order = {}
         evidence_entries = []
         claims_html = []
-        for claim_idx, (text, passage_id, passage) in enumerate(claim_rows, 1):
+        for claim_idx, (text, supported, passage_id, passage) in enumerate(claim_rows, 1):
             claim_dom_id = f'claim-{claim_idx}'
-            if passage_id is not None and passage is not None:
+            has_passage = passage_id is not None and bool((passage or '').strip())
+            is_supported = bool(supported) and has_passage
+            cite_html = ''
+            if has_passage:
                 if passage_id not in passage_order:
                     cite_num = len(evidence_entries) + 1
                     passage_order[passage_id] = (cite_num, claim_dom_id)
                     evidence_entries.append((cite_num, passage_id, passage, claim_dom_id))
                 cite_num, _ = passage_order[passage_id]
-                claims_html.append(
-                    f'<li class="wr-claim-item" id="{claim_dom_id}">'
-                    f'{esc(text)} '
+                cite_html = (
                     f'<a class="wr-cite" href="#passage-{passage_id}" data-cite-return="{claim_dom_id}" '
                     f'aria-label="Jump to citation {cite_num}">[{cite_num}]</a> '
                     f'<a class="wr-claim-source-link" href="/sources/{version_id}#passage-{passage_id}">'
-                    f'Source version #{version_id}, passage #{passage_id}</a></li>'
+                    f'Source version #{version_id}, passage #{passage_id}</a>'
+                )
+            if is_supported:
+                claims_html.append(
+                    f'<li class="wr-claim-item" id="{claim_dom_id}">'
+                    f'{esc(text)} {cite_html}</li>'
+                )
+            elif has_passage:
+                claims_html.append(
+                    f'<li class="wr-claim-item is-unsupported" id="{claim_dom_id}">'
+                    f'{esc(text)} '
+                    '<span class="wr-unsupported-badge" role="note">Unsupported</span> '
+                    '<strong class="warning">Unsupported: marked unsupported</strong> '
+                    f'{cite_html}</li>'
                 )
             else:
                 claims_html.append(

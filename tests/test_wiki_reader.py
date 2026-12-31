@@ -303,6 +303,41 @@ class WikiReaderTest(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertIn(secret, reloaded)
 
+    def test_unsupported_claim_alignment_with_ratings(self):
+        item_id, vid, aid, _pid = self._seed_rich_item(slug="claim-edge", title="Claim Edge Cases", with_claims=False)
+        with db.connect(self.database) as conn:
+            ws_pid = conn.execute(
+                "INSERT INTO passages(version_id, ordinal, text) VALUES (?,?,?)",
+                (vid, 3, "   \t\n  "),
+            ).lastrowid
+            # 1) supported=1 with real passage -> normal claim
+            conn.execute(
+                "INSERT INTO claims(analysis_id, text, passage_ordinal, supported) VALUES (?,?,?,?)",
+                (aid, "Supported claim text.", 1, 1),
+            )
+            # 2) supported=0 with real non-empty passage -> badged Unsupported, passage still jumpable
+            conn.execute(
+                "INSERT INTO claims(analysis_id, text, passage_ordinal, supported) VALUES (?,?,?,?)",
+                (aid, "Flagged unsupported with passage.", 2, 0),
+            )
+            # 3) supported=1 with whitespace-only passage -> badged Unsupported: passage missing, no passage card
+            conn.execute(
+                "INSERT INTO claims(analysis_id, text, passage_ordinal, supported) VALUES (?,?,?,?)",
+                (aid, "Whitespace passage claim.", 3, 1),
+            )
+        st, body, _ = self.request(f"/items/{item_id}")
+        self.assertEqual(st, 200)
+        c1 = body.split('id="claim-1"', 1)[1].split("</li>", 1)[0]
+        c2 = body.split('id="claim-2"', 1)[1].split("</li>", 1)[0]
+        c3 = body.split('id="claim-3"', 1)[1].split("</li>", 1)[0]
+        self.assertNotIn("wr-unsupported-badge", c1)
+        self.assertIn("wr-unsupported-badge", c2)
+        self.assertIn("Unsupported: marked unsupported", c2)
+        self.assertIn('data-cite-return="claim-2"', c2)
+        self.assertIn("wr-unsupported-badge", c3)
+        self.assertIn("Unsupported: passage missing", c3)
+        self.assertNotIn(f'id="passage-{ws_pid}"', body)
+
     def test_full_coverage_shows_calm_note_and_live_regions_preserved(self):
         item_id, _vid, _aid, _pid = self._seed_rich_item(coverage="full")
         st, body, _ = self.request(f"/items/{item_id}")
