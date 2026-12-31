@@ -807,6 +807,11 @@
     align-items: stretch;
   }
 
+  .wr-gauge-actions .su-approve-copy,
+  .su-approve-copy {
+    flex: 1 1 auto;
+  }
+
   .su-larger-download-form,
   .su-larger-download-form button,
   .su-approve-form,

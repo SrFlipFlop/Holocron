@@ -198,6 +198,28 @@
       }
     }
 
+    function clearAllScopeBackups() {
+      if (typeof window.localStorage === "undefined") {
+        return;
+      }
+      try {
+        var keysToRemove = [];
+        for (var idx = 0; idx < window.localStorage.length; idx += 1) {
+          var key = window.localStorage.key(idx);
+          if (key && key.indexOf("holocron:recovery-scope:") === 0) {
+            keysToRemove.push(key);
+          }
+        }
+        for (var rm = 0; rm < keysToRemove.length; rm += 1) {
+          window.localStorage.removeItem(keysToRemove[rm]);
+        }
+      } catch (_err) {
+        // Ignore storage restrictions.
+      }
+    }
+
+    var initialScope = getSelectedScope();
+
     function syncDirtyAttr() {
       if (typeof form.setAttribute === "function") {
         form.setAttribute("data-su-dirty", (dirty || saving || scopeDirty) ? "1" : "0");
@@ -386,6 +408,7 @@
           if (response.status === 401 || response.status === 403 || response.redirected) {
             clearLocalBackup();
             clearScopeBackup();
+            clearAllScopeBackups();
             dirty = false;
             scopeDirty = false;
             saving = false;
@@ -428,6 +451,9 @@
             return;
           }
           clearLocalBackup();
+          scopeDirty = false;
+          initialScope = getSelectedScope();
+          syncDirtyAttr();
           setStatus("saved", "Draft saved");
           if (submitPending && !dirty) {
             submitPending = false;
@@ -527,7 +553,7 @@
         }
         if (hasScopePicker && typeof backup.fields.recovery_scope === "string" && VALID_SCOPES[backup.fields.recovery_scope]) {
           if (setSelectedScope(backup.fields.recovery_scope)) {
-            scopeDirty = true;
+            scopeDirty = getSelectedScope() !== initialScope;
             syncDirtyAttr();
           }
         }
@@ -548,7 +574,7 @@
 
     for (var sr = 0; sr < scopeRadios.length; sr += 1) {
       scopeRadios[sr].addEventListener("change", function () {
-        scopeDirty = Boolean(getSelectedScope());
+        scopeDirty = getSelectedScope() !== initialScope;
         syncDirtyAttr();
         writeScopeBackup();
         updateDetection();
@@ -605,9 +631,9 @@
         return;
       }
       scopeDirty = false;
+      initialScope = getSelectedScope();
       syncDirtyAttr();
       clearLocalBackup();
-      clearScopeBackup();
     });
 
     if (itemId && typeof document.querySelector === "function") {
@@ -750,14 +776,15 @@
     }
     var parentForm = typeof fieldset.closest === "function" ? fieldset.closest("form") : null;
     if (parentForm) {
-      parentForm.addEventListener("submit", function () {
-        if (typeof window.localStorage !== "undefined") {
-          try {
-            window.localStorage.removeItem(key);
-          } catch (_err) {
-            // Ignore storage restrictions.
-          }
+      parentForm.addEventListener("submit", function (event) {
+        var submitter = event && event.submitter ? event.submitter : null;
+        var formAction = submitter && typeof submitter.getAttribute === "function"
+          ? (submitter.getAttribute("formaction") || "")
+          : "";
+        if (formAction.indexOf("/recover/draft") !== -1) {
+          return;
         }
+        // Keep stored scope across validation errors; only discard/confirm clears it explicitly.
       });
     }
     var discardForm = typeof document.getElementById === "function"

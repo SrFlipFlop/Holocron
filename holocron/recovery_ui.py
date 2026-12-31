@@ -127,7 +127,7 @@ def _plain_url_row_html(original_url, *, open_label, has_external_link):
 def _social_scope_picker_html(item_id, selected_scope="", *, required=False):
     """Render the inline 3-way scope picker for social post recovery (#89)."""
     choices = (
-        ("article", "Article only", "Analyze only the linked article."),
+        ("article", "Article only", "Analyze only the linked article; keep commentary as context."),
         ("post", "Post only", "Analyze pasted post text; don't fetch links."),
         ("both", "Both items", "Keep two linked items with separate evidence."),
     )
@@ -143,7 +143,7 @@ def _social_scope_picker_html(item_id, selected_scope="", *, required=False):
     )
     return (
         f'<fieldset class="wr-scope-fieldset" data-su-scope-picker data-item-id="{item_id}">'
-        '<legend>What should Holocron save?</legend>'
+        '<legend>What should Holocron save? (Required when post includes links)</legend>'
         f'<div class="wr-scope-options">{pills}</div>'
         '</fieldset>'
     )
@@ -184,6 +184,9 @@ def _larger_download_html(item_id, larger_download):
     limit_bytes = int(larger_download["limit_bytes"])
     hard_max = int(larger_download.get("hard_max_bytes") or acquisition_policy.HARD_MAX_DOWNLOAD_BYTES)
     declared_bytes = larger_download.get("declared_bytes")
+    default_limit = int(acquisition_policy.GENERIC_MAX_BYTES)
+    at_hard_bound = bool(larger_download.get("already_at_hard_bound"))
+    is_eligible = bool(larger_download.get("eligible"))
     proposed = int(larger_download.get("proposed_max_bytes") or hard_max)
     width_cls = _gauge_width_class(declared_bytes, hard_max)
     is_over_hard = declared_bytes is not None and declared_bytes > hard_max
@@ -191,17 +194,29 @@ def _larger_download_html(item_id, larger_download):
     if declared_bytes is not None:
         size_badge = f"{declared_bytes:,} B ({_format_bytes_human(declared_bytes)})"
         length_note = f"Server declared {declared_bytes:,} bytes."
-        gauge_label = (
-            f"HTML download size gauge: {declared_bytes:,} bytes observed against "
-            f"512 KB default ({limit_bytes:,} bytes) and 4 MB override ({hard_max:,} bytes)."
-        )
+        if at_hard_bound:
+            gauge_label = (
+                f"HTML download size gauge: {declared_bytes:,} bytes observed; "
+                f"exceeded 4 MB hard download limit ({hard_max:,} bytes). No larger automatic override is available."
+            )
+        else:
+            gauge_label = (
+                f"HTML download size gauge: {declared_bytes:,} bytes observed against "
+                f"512 KB default ({default_limit:,} bytes) and 4 MB override ({hard_max:,} bytes)."
+            )
     else:
-        size_badge = "Size unknown (> 512 KB)"
+        size_badge = "Size unknown (> 4 MB)" if at_hard_bound else "Size unknown (> 512 KB)"
         length_note = "Response length was unknown or exceeded the limit while streaming."
-        gauge_label = (
-            f"HTML download size gauge: response size unknown, exceeded 512 KB default "
-            f"({limit_bytes:,} bytes); 4 MB override ({hard_max:,} bytes) available."
-        )
+        if at_hard_bound:
+            gauge_label = (
+                f"HTML download size gauge: response size unknown, exceeded 4 MB hard download limit "
+                f"({hard_max:,} bytes); no larger automatic override is available."
+            )
+        else:
+            gauge_label = (
+                f"HTML download size gauge: response size unknown, exceeded 512 KB default "
+                f"({default_limit:,} bytes); 4 MB override ({hard_max:,} bytes) available."
+            )
 
     ceiling_note = (
         '<div class="wr-ceiling-note" data-wr-extraction-ceiling>'
@@ -211,6 +226,11 @@ def _larger_download_html(item_id, larger_download):
         '</div>'
     )
 
+    end_tick_label = (
+        f"4 MB hard limit ({hard_max:,} B)"
+        if at_hard_bound
+        else f"4 MB override ({hard_max:,} B)"
+    )
     gauge_html = (
         f'<div class="wr-gauge-wrap" role="img" aria-label="{_esc(gauge_label)}" data-wr-size-gauge>'
         '<div class="wr-gauge-track">'
@@ -219,13 +239,13 @@ def _larger_download_html(item_id, larger_download):
         '</div>'
         '<div class="wr-gauge-ticks">'
         '<span>0</span>'
-        f'<span class="wr-gauge-tick-default">512 KB default ({limit_bytes:,} B)</span>'
-        f'<span>4 MB override ({hard_max:,} B)</span>'
+        f'<span class="wr-gauge-tick-default">512 KB default ({default_limit:,} B)</span>'
+        f'<span>{_esc(end_tick_label)}</span>'
         '</div>'
         '</div>'
     )
 
-    if larger_download.get("eligible"):
+    if is_eligible:
         warn_too_big = (
             f" Note: {declared_bytes:,} bytes also exceeds the {proposed:,}-byte (4 MiB) hard limit."
             if is_over_hard
@@ -435,7 +455,23 @@ def render_smart_unblock_card(
         badge_html = '<span class="pill blocked wr-badge is-blocked"><span class="dot blocked" aria-hidden="true"></span>5s unblock</span>'
 
     social_steps_html = _social_steps_html(card=True) if is_social else ""
+    dest_val = (form_values or {}).get("destination", "") if is_social else ""
     scope_picker_html = _social_scope_picker_html(item_id, scope_val) if is_social else ""
+    dest_picker_html = ""
+    if is_social:
+        from . import capture as _capture
+        found_links = _capture.detected_links(smart_value)
+        if len(found_links) > 1:
+            opts = "".join(
+                f'<option value="{_esc(u)}"{" selected" if dest_val == u else ""}>{_esc(u)}</option>'
+                for u in found_links
+            )
+            dest_picker_html = (
+                f'<div class="wr-dest-picker" data-wr-dest-picker>'
+                f'<label for="su-dest-{item_id}">Choose linked article URL</label>'
+                f'<select id="su-dest-{item_id}" name="destination" class="field-input">'
+                f'<option value="">Select one link…</option>{opts}</select></div>'
+            )
 
     header = (
         f'<section class="inline-unblock" id="{section_id}" data-su-card="{item_id}" aria-label="5-second smart unblock">'
@@ -472,6 +508,7 @@ def render_smart_unblock_card(
         f'<input type="hidden" name="draft_revision" value="{draft_revision}">'
         f'<input type="hidden" name="confirm_token" value="{_esc(confirm_token)}">'
         f'{scope_picker_html}'
+        f'{dest_picker_html}'
         '<div class="inline-unblock-row">'
         f'<textarea id="su-input-{item_id}" class="inline-unblock-input{expanded_cls}" '
         'name="smart_input" data-su-input rows="2" maxlength="42050" '
@@ -1097,8 +1134,42 @@ def render_review(connection, item_id, *, error=None, recovery_scope=""):
             f'<blockquote>{_esc(social_ctx["commentary"])}</blockquote></div>'
         )
 
-    if plan["has_text"]:
-        vplan = plan["version_plan"]
+    scope_value = recovery_scope if recovery_scope in ("", "article", "post", "both") else ""
+    if plan["has_text"] and scope_value == "article":
+        material_html = (
+            '<section class="hr-recover-box" aria-label="Discovery context review" data-wr-article-context-review>'
+            '<h2>Article only · Discovery context preserved separately</h2>'
+            '<p>No pasted post commentary will be attributed as article evidence. '
+            'The linked article URL will be fetched and analyzed on its own, while the pasted commentary below '
+            'is preserved separately as discovery context.</p>'
+            f'<blockquote>{_esc(plan["normalized_text"])}</blockquote>'
+            '</section>'
+        )
+    elif plan["has_text"]:
+        if scope_value == "both":
+            from . import source_versions as _source_versions
+            prepared_post = _source_versions.prepare_supplied_text(
+                draft["source_text"],
+                coverage=draft["coverage"],
+                title=draft["title"],
+                attribution=draft["attribution"],
+            )
+            post_plan = _source_versions.plan_supplied_text_retention(
+                connection,
+                item_id,
+                prepared_post,
+                reuse_policy="compatible_fetched",
+            )
+            vplan = {
+                "reused_version_id": post_plan.reused_version_id,
+                "reused_analysis": post_plan.reused_analysis,
+                "resolved_title": post_plan.resolved_title,
+                "resolved_publisher": post_plan.resolved_publisher,
+            }
+            section_heading = f"Standalone post text to retain on Source item #{item_id}"
+        else:
+            vplan = plan["version_plan"]
+            section_heading = "Supplied source text to retain"
         if vplan["reused_version_id"] is not None and vplan["reused_analysis"]:
             version_outcome = (
                 f'Matches existing retained Source version #{vplan["reused_version_id"]} with identical text and '
@@ -1117,7 +1188,7 @@ def render_review(connection, item_id, *, error=None, recovery_scope=""):
             )
         material_html = (
             '<section class="hr-recover-box" aria-label="Supplied source material review">'
-            '<h2>Supplied source text to retain</h2>'
+            f'<h2>{_esc(section_heading)}</h2>'
             '<dl class="hr-recover-dl">'
             f'<dt>Title</dt><dd>{_esc(vplan["resolved_title"])}</dd>'
             f'<dt>Attribution / publisher</dt><dd>{_esc(vplan["resolved_publisher"])}</dd>'
@@ -1179,6 +1250,7 @@ def render_review(connection, item_id, *, error=None, recovery_scope=""):
         f'<input type="hidden" name="{name}" value="{_esc(val)}">'
         for name, val in (
             ("confirm_token", draft["confirm_token"]),
+            ("draft_revision", str(draft["revision"])),
             ("target_url", draft["target_url"]),
             ("title", draft["title"]),
             ("attribution", draft["attribution"]),

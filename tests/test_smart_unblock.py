@@ -513,7 +513,7 @@ class SmartUnblockTest(unittest.TestCase):
         self.assertIn("SECRET-ORIGIN-URL-NOTE", notes)
 
         # 2. URL + pasted text mode links, retains owner-supplied text, skips refetch, excludes note.
-        origin_combo_id = self._seed_blocked_item("https://www.linkedin.com/posts/carol-222")
+        origin_combo_id = self._seed_blocked_item("https://blocked-publisher.example/posts/carol-222")
         saved_combo = recovery.save_draft(
             self.database,
             origin_combo_id,

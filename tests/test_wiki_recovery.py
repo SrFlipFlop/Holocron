@@ -158,6 +158,7 @@ class TestWikiRecovery(unittest.TestCase):
         self.assertIn(".wr-w-30", css)
         self.assertIn("@media (max-width: 820px)", css)
         self.assertIn("min-height: 44px", css)
+        self.assertIn("flex: 1 1 auto", css)
 
     def test_single_external_link_and_plain_url_on_cards_and_workbenches(self):
         oversized_id = self._seed_item(
@@ -253,7 +254,22 @@ class TestWikiRecovery(unittest.TestCase):
         _, _, hard_html = self._get(f"/items/{hard_id}/recover")
         self.assertIn("is-over-hard", hard_html)
         self.assertIn("hard download limit", hard_html.lower())
+        self.assertIn("512 KB default (512,000 B)", hard_html)
+        self.assertIn("4 MB hard limit (4,194,304 B)", hard_html)
+        self.assertNotIn("512 KB default (4,194,304 B)", hard_html)
         self.assertNotIn(f'action="/items/{hard_id}/recover/larger-download"', hard_html)
+
+        hard_unk_id = self._seed_item(
+            "https://publisher.example/too-huge-unknown",
+            error="Article fetch: Response exceeds the configured size limit of 4,194,304 bytes (length unknown).",
+            blocked_size_limit=4_194_304,
+            blocked_size_declared=None,
+            attempts=2,
+        )
+        _, _, hard_unk_html = self._get(f"/items/{hard_unk_id}/recover")
+        self.assertIn("Size unknown (&gt; 4 MB)", hard_unk_html)
+        self.assertIn("no larger automatic override is available", hard_unk_html.lower())
+        self.assertNotIn("override (4,194,304 bytes) available", hard_unk_html.lower())
 
     def test_social_two_step_flow_and_three_way_scope_picker(self):
         post_url = "https://www.linkedin.com/posts/bob_agents-999"
@@ -284,7 +300,42 @@ class TestWikiRecovery(unittest.TestCase):
         self.assertEqual(st, 400)
         self.assertIn("valid scope", json.loads(raw)["error"].lower())
 
-        # Scope = article: resolves origin to article URL, does NOT save post text as a version on origin
+        # Missing scope on social post containing URL + text is rejected (400)
+        st, _, raw = self._post(
+            f"/items/{id_article}/recover/smart",
+            {"smart_input": pasted},
+            accept="application/json",
+        )
+        self.assertEqual(st, 400)
+        self.assertIn("choose what holocron should save", json.loads(raw)["error"].lower())
+
+        # Missing scope on social post workbench review when pasted post contains URL + commentary is rejected (400)
+        st, _, err_wb = self._post(
+            f"/items/{id_article}/recover/review",
+            {
+                "source_text": pasted,
+                "coverage": "excerpt",
+                "draft_revision": "0",
+            },
+        )
+        self.assertEqual(st, 400)
+        self.assertIn("choose what holocron should save", err_wb.lower())
+
+        # Ambiguous multiple URLs in Article only rejected unless destination is explicit
+        multi_pasted = (
+            "Two interesting links:\n"
+            "https://research.example/first-link\n"
+            "https://research.example/second-link"
+        )
+        st, _, raw = self._post(
+            f"/items/{id_article}/recover/smart",
+            {"smart_input": multi_pasted, "recovery_scope": "article"},
+            accept="application/json",
+        )
+        self.assertEqual(st, 400)
+        self.assertIn("multiple links", json.loads(raw)["error"].lower())
+
+        # Scope = article with explicit commentary preserves discovery context in pasted_posts
         st, hdrs, _ = self._post(
             f"/items/{id_article}/recover/smart",
             {"smart_input": pasted, "recovery_scope": "article"},
@@ -306,6 +357,23 @@ class TestWikiRecovery(unittest.TestCase):
                 conn.execute("SELECT canonical_url FROM source_items WHERE id = ?", (article_target_id,)).fetchone()[0],
                 "https://research.example/sandbox-paper",
             )
+            ctx_row = conn.execute(
+                "SELECT post_id, article_id, commentary FROM pasted_posts WHERE article_id = ?",
+                (article_target_id,),
+            ).fetchone()
+            self.assertIsNotNone(ctx_row)
+            self.assertIsNone(ctx_row[0])
+            self.assertEqual(ctx_row[1], article_target_id)
+            self.assertIn("Thoughtful summary explaining capability-scoped sandboxes", ctx_row[2])
+
+        # Manual draft save with recovery_scope succeeds (200 JSON / 303 HTML)
+        st, _, raw = self._post(
+            f"/items/{id_post}/recover/draft",
+            {"source_text": "Draft text saved while post scope is selected.", "recovery_scope": "post"},
+            accept="application/json",
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(json.loads(raw)["saved"])
 
         # Scope = post: keeps pasted post words on origin item, does NOT create linked article item
         pasted_post_only = (
@@ -329,7 +397,7 @@ class TestWikiRecovery(unittest.TestCase):
             ).fetchone()
             self.assertEqual(ver, ("owner-supplied", "full"))
 
-        # Scope = both: keeps two distinct items linked in pasted_posts
+        # Scope = both: keeps two distinct items linked in pasted_posts & tokenless replay is idempotent
         pasted_both = (
             "Detailed commentary on defense-in-depth sandboxes for local agents:\n"
             "https://research.example/two-item-paper"
@@ -341,12 +409,19 @@ class TestWikiRecovery(unittest.TestCase):
         self.assertEqual(st, 303)
         both_article_id = int(hdrs["Location"].rsplit("/", 1)[1])
         self.assertNotEqual(both_article_id, id_both)
+        # Tokenless replay returns same article id and does NOT duplicate pasted_posts
+        st_replay, hdrs_replay, _ = self._post(
+            f"/items/{id_both}/recover/smart",
+            {"smart_input": pasted_both, "recovery_scope": "both", "coverage": "excerpt"},
+        )
+        self.assertEqual(st_replay, 303)
+        self.assertEqual(int(hdrs_replay["Location"].rsplit("/", 1)[1]), both_article_id)
         with connect(self.database) as conn:
-            pair = conn.execute(
+            pairs = conn.execute(
                 "SELECT post_id, article_id, coverage FROM pasted_posts WHERE post_id = ?",
                 (id_both,),
-            ).fetchone()
-            self.assertEqual(pair, (id_both, both_article_id, "excerpt"))
+            ).fetchall()
+            self.assertEqual(pairs, [(id_both, both_article_id, "excerpt")])
             self.assertEqual(
                 conn.execute("SELECT status FROM source_items WHERE id = ?", (both_article_id,)).fetchone()[0],
                 "captured",
@@ -374,21 +449,57 @@ class TestWikiRecovery(unittest.TestCase):
         self.assertEqual(st, 303)
         self.assertEqual(hdrs["Location"], f"/items/{origin_id}/recover/review?scope=both")
 
-        # Viewing review must NOT create items yet
+        # Viewing review must NOT create items yet; heading references post item (#origin_id)
         st, _, review_html = self._get(hdrs["Location"])
         self.assertEqual(st, 200)
         self.assertIn("data-wr-both-review", review_html)
         self.assertIn('name="recovery_scope" value="both"', review_html)
+        self.assertIn(f"Standalone post text to retain on Source item #{origin_id}", review_html)
         with connect(self.database) as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM source_items").fetchone()[0], before_count)
 
-        # Extract confirm_token and confirm
+        # Extract confirm_token & draft_revision
         token_match = re.search(r'name="confirm_token" value="([^"]+)"', review_html)
+        rev_match = re.search(r'name="draft_revision" value="(\d+)"', review_html)
         self.assertIsNotNone(token_match)
+        self.assertIsNotNone(rev_match)
+
+        # Failed confirm (bad coverage) preserves scope="both"
+        st_bad, _, bad_html = self._post(
+            f"/items/{origin_id}/recover/confirm",
+            {
+                "confirm_token": token_match.group(1),
+                "draft_revision": rev_match.group(1),
+                "recovery_scope": "both",
+                "target_url": "https://research.example/review-both",
+                "source_text": "Owner commentary about the research paper with enough text to retain separately.",
+                "coverage": "bogus",
+            },
+        )
+        self.assertEqual(st_bad, 400)
+        self.assertIn("data-wr-both-review", bad_html)
+        self.assertIn('name="recovery_scope" value="both"', bad_html)
+
+        # Stale revision rejected (409) and preserves scope="both"
+        st_stale, _, stale_html = self._post(
+            f"/items/{origin_id}/recover/confirm",
+            {
+                "confirm_token": token_match.group(1),
+                "draft_revision": "0",
+                "recovery_scope": "both",
+                "target_url": "https://research.example/review-both",
+                "source_text": "Owner commentary about the research paper with enough text to retain separately.",
+                "coverage": "excerpt",
+            },
+        )
+        self.assertEqual(st_stale, 409)
+        self.assertIn("data-wr-both-review", stale_html)
+
         st, hdrs, _ = self._post(
             f"/items/{origin_id}/recover/confirm",
             {
                 "confirm_token": token_match.group(1),
+                "draft_revision": rev_match.group(1),
                 "recovery_scope": "both",
                 "target_url": "https://research.example/review-both",
                 "source_text": "Owner commentary about the research paper with enough text to retain separately.",
@@ -486,6 +597,8 @@ function runInstance(storageMap) {
     fields, radios, detectEl, discardForm,
   });
   const localStorageMock = {
+    get length() { return storageMap.size; },
+    key(i) { return Array.from(storageMap.keys())[i] || null; },
     getItem(k) { return storageMap.has(k) ? storageMap.get(k) : null; },
     setItem(k, v) { storageMap.set(k, String(v)); },
     removeItem(k) { storageMap.delete(k); },
@@ -496,7 +609,7 @@ function runInstance(storageMap) {
     querySelector(sel) { return sel === '[data-su-discard="42"]' ? discardForm : null; },
   });
   const win = Object.assign(makeEmitter(), { setTimeout, clearTimeout, localStorage: localStorageMock });
-  const fakeFetch = () => Promise.resolve({ ok: true, status: 200, text: async () => JSON.stringify({ saved: true, revision: 1, confirm_token: "abc" }) });
+  const fakeFetch = () => optsFetch();
   vm.runInNewContext(scriptSource, {
     window: win, document: doc, fetch: fakeFetch,
     URLSearchParams, Date, Math, JSON, Error, console, setTimeout, clearTimeout,
@@ -504,27 +617,61 @@ function runInstance(storageMap) {
   return form;
 }
 
-const storage = new Map();
-const f1 = runInstance(storage);
-f1.radios[2].checked = true;
-f1.radios[2].emit("change");
-assert.strictEqual(f1.getAttribute("data-su-dirty"), "1");
-assert.strictEqual(storage.get("holocron:recovery-scope:42"), "both");
+let fetchStatus = 200;
+function optsFetch() {
+  if (fetchStatus === 401) {
+    return Promise.resolve({ ok: false, status: 401, redirected: false, text: async () => "" });
+  }
+  return Promise.resolve({ ok: true, status: 200, text: async () => JSON.stringify({ saved: true, revision: 1, confirm_token: "abc" }) });
+}
 
-f1.fields.smart_input.value = "Great post about https://example.com/article";
-f1.fields.smart_input.emit("input");
-assert.match(f1.detectEl.textContent, /1 link/i);
-assert.match(f1.detectEl.textContent, /Article only/i);
+(async () => {
+  const storage = new Map();
+  const f1 = runInstance(storage);
+  f1.radios[2].checked = true;
+  f1.radios[2].emit("change");
+  assert.strictEqual(f1.getAttribute("data-su-dirty"), "1");
+  assert.strictEqual(storage.get("holocron:recovery-scope:42"), "both");
 
-// Reload restores both scope selection and dirty flag
-const f2 = runInstance(storage);
-assert.strictEqual(f2.radios[2].checked, true);
-assert.strictEqual(f2.getAttribute("data-su-dirty"), "1");
+  // Unselecting back to initial scope clears dirty
+  f1.radios[2].checked = false;
+  f1.radios[2].emit("change");
+  assert.strictEqual(f1.getAttribute("data-su-dirty"), "0");
 
-// Discard clears scope backup
-f2.discardForm.emit("submit");
-assert.strictEqual(storage.has("holocron:recovery-scope:42"), false);
-assert.strictEqual(f2.getAttribute("data-su-dirty"), "0");
+  f1.radios[2].checked = true;
+  f1.radios[2].emit("change");
+  f1.fields.smart_input.value = "Great post about https://example.com/article";
+  f1.fields.smart_input.emit("input");
+  assert.match(f1.detectEl.textContent, /1 link/i);
+  assert.match(f1.detectEl.textContent, /Article only/i);
+
+  // Successful autosave clears dirty so #84 live refresh can reconcile
+  f1.fields.smart_input.emit("blur");
+  await new Promise(r => setTimeout(r, 40));
+  assert.strictEqual(f1.getAttribute("data-su-dirty"), "0");
+
+  // Reload restores scope selection cleanly
+  const f2 = runInstance(storage);
+  assert.strictEqual(f2.radios[2].checked, true);
+
+  // Discard clears scope backup
+  f2.discardForm.emit("submit");
+  assert.strictEqual(storage.has("holocron:recovery-scope:42"), false);
+  assert.strictEqual(f2.getAttribute("data-su-dirty"), "0");
+
+  // 401 session loss removes all holocron:recovery-scope:* keys
+  storage.set("holocron:recovery-scope:99", "post");
+  const f3 = runInstance(storage);
+  f3.radios[1].checked = true;
+  f3.radios[1].emit("change");
+  fetchStatus = 401;
+  f3.fields.smart_input.value = "Sensitive draft";
+  f3.fields.smart_input.emit("input");
+  f3.fields.smart_input.emit("blur");
+  await new Promise(r => setTimeout(r, 40));
+  assert.strictEqual(storage.has("holocron:recovery-scope:42"), false);
+  assert.strictEqual(storage.has("holocron:recovery-scope:99"), false);
+})().catch(err => { console.error(err); process.exit(1); });
 """
         proc = subprocess.run(
             [node, "-e", harness],
