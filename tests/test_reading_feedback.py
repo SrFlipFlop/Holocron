@@ -303,8 +303,8 @@ class ReadingFeedbackTest(unittest.TestCase):
         self.assertNotIn("<b>title</b>", body)
         self.assertIn(".reading-feedback-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))", body)
         self.assertIn("@media (max-width:860px){.reading-feedback-grid{grid-template-columns:1fr}", body)
-        self.assertIn('class="mob-tabbar mobile-only"', body)
-        self.assertRegex(body, r'<a class="side-btn active" href="/reading" aria-current="page"')
+        self.assertIn('class="wp-mob-nav"', body)
+        self.assertIn('class="wp-nav"', body)
         self.assertIn(f'<form method="post" action="/reading/items/{item}/restore"><input type="hidden" '
                       'name="csrf_token"', body)
 

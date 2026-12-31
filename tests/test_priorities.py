@@ -48,20 +48,18 @@ class PrioritiesTest(unittest.TestCase):
         for kind in ("Interest", "Project", "Goal", "Ongoing question"):
             self.assertIn(f"<strong>{kind}</strong>", body)
         self.assertNotIn('id="archived"', body)
-        # Desktop sidebar and mobile tab bar both link to the private priorities screen.
-        self.assertIn('class="sidebar desktop-only"', body)
-        self.assertRegex(body, r'<a class="side-btn active" href="/priorities" aria-current="page"')
-        self.assertIn('class="mob-tabbar mobile-only"', body)
-        self.assertRegex(body, r'<nav class="mob-tabbar[^"]*"[^>]*>.*<a class="active" href="/priorities" '
-                               r'aria-current="page">.*<span>Priorities</span>')
-        self.assertIn("grid-template-columns: repeat(6, minmax(0, 1fr))", body)
+        # Priorities lives in the Wiki Prism More menu on desktop and mobile.
+        self.assertIn('class="wp-nav"', body)
+        self.assertRegex(body, r'<a class="wp-more-link is-active" href="/priorities" role="menuitem" aria-current="page"')
+        self.assertIn('class="wp-mob-nav"', body)
+        self.assertRegex(body, r'<a class="wp-mob-more-link is-active" href="/priorities" aria-current="page"')
         self.assertIn("@media (max-width:860px){.prio-card", body)
         self.assertIn('<form class="prio-form" method="post" action="/priorities">'
                       '<input type="hidden" name="csrf_token"', body)
         # Other screens show the link without marking it current.
         _, home, _ = self.request("/")
-        self.assertIn('href="/priorities" title="Priorities"', home)
-        self.assertNotIn('href="/priorities" aria-current="page"', home)
+        self.assertIn('href="/priorities" role="menuitem"', home)
+        self.assertNotIn('href="/priorities" role="menuitem" aria-current="page"', home)
 
     def test_create_edit_archive_restore_persist_across_restart(self):
         interest = self.add("interest", "Memory safety", "Rust and hardened allocators")
@@ -104,7 +102,7 @@ class PrioritiesTest(unittest.TestCase):
         self.assertIn("Inactive: not used for suggestions", archive_part)
         self.assertIn(f'action="/priorities/{project}/restore"', archive_part)
         self.assertIn("Archived (1)", archive_part)
-        self.assertIn('<span class="muted side-count" data-live-count="priorities_count">3</span>', body)
+        self.assertIn('<span class="wp-nav-count" data-live-count="priorities_count">3</span>', body)
         self.assertIn("Rust and hardened allocators", active_part)
         for pid in (interest, goal, question):
             self.assertIn(f'action="/priorities/{pid}/archive"', active_part)
