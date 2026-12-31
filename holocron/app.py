@@ -22,7 +22,11 @@ from .agy_provider import AgyConfig, DEFAULT_AGY_HOME
 from .supervisor import Supervisor
 from .db import connect, initialize
 from .schema import CORE_SCHEMA as SCHEMA
-from .capture import capture_post, capture, capture_batch, recover_direct_link, select_social_source, supply_source_text
+from .capture import (
+    capture_post, capture, capture_batch, follow_primary_source,
+    recover_direct_link, select_social_source, supply_source_text,
+    undo_intermediary_resolution,
+)
 from .urls import canonical_url
 
 
@@ -542,6 +546,8 @@ class CaptureHandler(BaseHTTPRequestHandler):
         recover_text_post = re.fullmatch(r"/items/(\d+)/recover/text", self.path)
         recovery_route = recovery_http.match_post_route(self.path)
         select_source_post = re.fullmatch(r"/items/(\d+)/select-source", self.path)
+        follow_primary_post = re.fullmatch(r"/items/(\d+)/follow-primary-source", self.path)
+        undo_intermediary_post = re.fullmatch(r"/items/(\d+)/undo-intermediary", self.path)
         capture_text_post = self.path == "/capture/text"
         priority_route = priorities.match_post(self.path)
         exercise_route = exercises.match_post(self.path)
@@ -567,6 +573,8 @@ class CaptureHandler(BaseHTTPRequestHandler):
             and not recover_text_post
             and recovery_route is None
             and not select_source_post
+            and not follow_primary_post
+            and not undo_intermediary_post
             and not capture_text_post
             and priority_route is None
             and exercise_route is None
@@ -875,6 +883,25 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     note=fields.get("note", [""])[0],
                 )
                 self.respond(303, "", {"Location": f"/items/{target_id}"})
+                return
+            if follow_primary_post:
+                if set(fields) - {"note"} or any(len(values) != 1 for values in fields.values()):
+                    raise ValueError("Submit at most one optional note.")
+                target_id = follow_primary_source(
+                    self.server.database,
+                    int(follow_primary_post[1]),
+                    note=fields.get("note", [""])[0],
+                )
+                self.respond(303, "", {"Location": f"/items/{target_id}"})
+                return
+            if undo_intermediary_post:
+                if fields:
+                    raise ValueError("Undo accepts no fields.")
+                restored_id = undo_intermediary_resolution(
+                    self.server.database,
+                    int(undo_intermediary_post[1]),
+                )
+                self.respond(303, "", {"Location": f"/items/{restored_id}"})
                 return
             if recover_link_post:
                 if set(fields) - {"url", "note"} or len(fields.get("url", [])) != 1 or len(fields.get("note", [""])) != 1:

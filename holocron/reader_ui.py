@@ -101,9 +101,11 @@ def _reader(
     if not isinstance(title, str):
         title = title[0] if title else item[0]
     resolved_target = source_links.resolved_target(connection, item_id) if analysis_id is None else None
+    active_rel = source_links.active_origin_relation(connection, item_id) if analysis_id is None else None
     linked_origins = source_links.linked_origins(connection, item_id) if analysis_id is None else []
     social_context = social.get_context(connection, item_id) if analysis_id is None else None
     origin_social = social.linked_contexts(connection, [o[0] for o in linked_origins]) if linked_origins else {}
+    origin_rels = source_links.origin_relations(connection, [o[0] for o in linked_origins]) if linked_origins else {}
     live_item = analysis_id is None
     body = '<div data-live-region="item-header">' if live_item else ''
     body += f'<div class="hr-kicker">Source reader · {"Historical analysis" if analysis_id else "Retained source item"}</div><h1>{esc(title)}</h1>'
@@ -129,9 +131,16 @@ def _reader(
         tstate = {'captured': 'Saved', 'preparing': 'Acquiring', 'waiting_for_inference': 'Waiting for inference',
                   'analyzing': 'Analyzing', 'proposed': 'Analyzed', 'needs_owner_action': 'Blocked',
                   'retry_at': 'Blocked · waiting to retry'}.get(tstatus, tstatus.replace('_', ' ').capitalize())
+        undo_form = ''
+        if active_rel and active_rel[1] == 'intermediary_source_resolution':
+            undo_form = (
+                f'<form method="post" action="/items/{item_id}/undo-intermediary">'
+                '<button type="submit">Analyze this intermediary page separately</button></form>'
+            )
         body += (f'<div class="hr-notice"><h2>Resolved to direct source</h2>'
                  f'<p>This capture is linked to <a href="/items/{tid}">{esc(ttitle)}</a> ({esc(tstate)}). '
-                 'Your original encounter and personal notes remain retained here and on the linked source item.</p></div>')
+                 'Your original encounter and personal notes remain retained here and on the linked source item.</p>'
+                 f'{undo_form}</div>')
     if live_item:
         body += '</div><div data-live-region="item-content">'
     latest_coverage = None
@@ -153,23 +162,50 @@ def _reader(
             body += f'<p id="retained-passage-{pid}">{esc(text)} <a href="/sources/{version[0]}#passage-{pid}">Exact passage</a></p>'
         body += '</details>'
     if social_context and social_context['commentary'] and latest_provenance != 'fetched-social-post':
-        who = (
-            f"{social_context['author']} on {social_context['platform']}"
-            if social_context['author']
-            else f"{social_context['platform']} post"
-        )
-        cov_note = (
-            ' Retained post text is truncated at 40,000 characters.'
-            if social_context.get('commentary_coverage') == 'truncated'
-            else ''
-        )
-        body += (
-            f'<section class="hr-history"><h2>Discovery post commentary · attributed to {esc(who)}</h2>'
-            f'<p class="hr-byline">Attributed to the social post; separate from underlying source claims.{cov_note}</p>'
-            f'<blockquote>{esc(social_context["commentary"])}</blockquote></section>'
-        )
+        is_intermediary_ctx = social_context.get('context_kind') == 'intermediary'
+        if not is_intermediary_ctx or latest_provenance is None:
+            cov_note = (
+                ' Retained text is truncated at 40,000 characters.'
+                if social_context.get('commentary_coverage') == 'truncated'
+                else ''
+            )
+            if is_intermediary_ctx:
+                site = social_context.get('platform') or 'intermediary page'
+                body += (
+                    f'<section class="hr-history"><h2>Discovery context · intermediary summary from {esc(site)}</h2>'
+                    f'<p class="hr-byline">Attributed to the intermediary page; separate from underlying source claims.{cov_note}</p>'
+                    f'<blockquote>{esc(social_context["commentary"])}</blockquote></section>'
+                )
+            else:
+                who = (
+                    f"{social_context['author']} on {social_context['platform']}"
+                    if social_context['author']
+                    else f"{social_context['platform']} post"
+                )
+                body += (
+                    f'<section class="hr-history"><h2>Discovery post commentary · attributed to {esc(who)}</h2>'
+                    f'<p class="hr-byline">Attributed to the social post; separate from underlying source claims.{cov_note}</p>'
+                    f'<blockquote>{esc(social_context["commentary"])}</blockquote></section>'
+                )
     if aid:
         body += _analysis(connection, aid, version[0], coverage=latest_coverage)
+        if analysis_id is None and not resolved_target:
+            ps_row = connection.execute('SELECT primary_source_json FROM analyses WHERE id=?', (aid,)).fetchone()
+            if ps_row and ps_row[0]:
+                try:
+                    ps_info = json.loads(ps_row[0])
+                except ValueError:
+                    ps_info = None
+                if isinstance(ps_info, dict) and ps_info.get('url'):
+                    conf_label = str(ps_info.get('confidence') or 'medium').capitalize()
+                    body += (
+                        '<section id="primary-source-suggestion" class="hr-notice" aria-label="Original source detected">'
+                        '<h2>Original source detected</h2>'
+                        f'<p>This page appears to summarize <a href="{esc(ps_info["url"])}">{esc(ps_info["url"])}</a> '
+                        f'(confidence: {esc(conf_label)}). {esc(ps_info.get("reason") or "")}</p>'
+                        f'<form method="post" action="/items/{item_id}/follow-primary-source">'
+                        '<button type="submit">Follow original source &amp; converge</button></form></section>'
+                    )
     elif not resolved_target and not (social_context and social_context['resolution_state'] == 'needs_selection'):
         body += '<div class="hr-notice"><h2>Waiting for analysis</h2><p>No summary or takeaways have been generated for this retained item.</p></div>'
     if live_item:
@@ -189,18 +225,30 @@ def _reader(
                 f'<label><input type="radio" name="url" value="{esc(curl)}"{" required" if idx == 1 else ""}> '
                 f'<strong>{esc(clabel)}</strong><br><small>{esc(curl)}</small></label>'
             )
+        is_intermediary = social_context.get('context_kind') == 'intermediary'
         standalone_form = ''
         if len((social_context.get('commentary') or '').strip()) >= 80:
+            standalone_label = (
+                'Keep &amp; analyze this page as standalone'
+                if is_intermediary
+                else 'Analyze this standalone post instead'
+            )
             standalone_form = (
                 f'<form method="post" action="/items/{item_id}/select-source">'
                 '<input type="hidden" name="mode" value="standalone">'
-                '<button type="submit">Analyze this standalone post instead</button></form>'
+                f'<button type="submit">{standalone_label}</button></form>'
             )
+        intro_text = (
+            'Multiple plausible original source links were found on this intermediary page. '
+            'Choose one to acquire and analyze, or keep and analyze this page standalone.'
+            if is_intermediary
+            else 'Multiple plausible source links were found in this post. Choose one to acquire and analyze; '
+                 'Holocron does not automatically crawl every linked page.'
+        )
         body += (
             '<section id="select-source" class="hr-notice" aria-label="Choose underlying source">'
             '<h2>Choose underlying source</h2>'
-            '<p>Multiple plausible source links were found in this post. Choose one to acquire and analyze; '
-            'Holocron does not automatically crawl every linked page.</p>'
+            f'<p>{intro_text}</p>'
             f'<p><a href="/items/{item_id}/recover">Open guided recovery (link from comments or paste text) →</a></p>'
             f'<form method="post" action="/items/{item_id}/select-source">'
             f'{options_html}'
@@ -303,7 +351,23 @@ def _reader(
                 if assoc_note:
                     body += f'<p>Recovery note: {esc(assoc_note)}</p>'
                 ctx = origin_social.get(origin_id)
-                if ctx and ctx['commentary']:
+                origin_rel = origin_rels.get(origin_id)
+                if ctx and ctx.get('context_kind') == 'intermediary':
+                    site_label = ctx.get('platform') or origin_url
+                    title_label = ctx.get('title') or link_label
+                    body += (
+                        f'<p><strong>Intermediary discovery context</strong> · {esc(title_label)} '
+                        f'({esc(site_label)}) · observed {esc(ctx.get("observed_at") or assoc_at)}<br>'
+                        '<small>Attributed to the intermediary page — separate from underlying source claims.</small></p>'
+                    )
+                    if ctx.get('commentary'):
+                        body += f'<blockquote>{esc(ctx["commentary"])}</blockquote>'
+                    if origin_rel == 'intermediary_source_resolution':
+                        body += (
+                            f'<form method="post" action="/items/{origin_id}/undo-intermediary">'
+                            '<button type="submit">Analyze this intermediary page separately</button></form>'
+                        )
+                elif ctx and ctx['commentary']:
                     who = (
                         f"{ctx['author']} on {ctx['platform']}"
                         if ctx['author']
@@ -717,8 +781,30 @@ def reader_payload(connection, item_id):
         (item_id,),
     ):
         personal_notes.append({'text': note_text, 'origin_id': None, 'origin_label': None})
+    discovery_contexts = []
     if linked_origins:
         origin_ids = [row[0] for row in linked_origins]
+        origin_social = social.linked_contexts(connection, origin_ids)
+        origin_rels = source_links.origin_relations(connection, origin_ids)
+        for origin_id, origin_url, _assoc_note, assoc_at in linked_origins:
+            ctx = origin_social.get(origin_id)
+            if not ctx:
+                continue
+            discovery_contexts.append({
+                'origin_id': origin_id,
+                'origin_url': origin_url if acquisition_policy.is_download_url(origin_url) else '',
+                'context_kind': ctx.get('context_kind') or 'social',
+                'title': ctx.get('title') or '',
+                'platform': ctx.get('platform') or '',
+                'author': ctx.get('author') or '',
+                'observed_at': ctx.get('observed_at') or assoc_at,
+                'excerpt': ctx.get('commentary') or '',
+                'undo_url': (
+                    f'/items/{origin_id}/undo-intermediary'
+                    if origin_rels.get(origin_id) == 'intermediary_source_resolution'
+                    else None
+                ),
+            })
         for origin_id, onote, label in connection.execute(
             "SELECT c.item_id, c.note, COALESCE(NULLIF(i.original_url, ''), "
             "(SELECT title FROM source_versions WHERE item_id=c.item_id ORDER BY id DESC LIMIT 1)) "
@@ -730,6 +816,27 @@ def reader_payload(connection, item_id):
             personal_notes.append({
                 'text': onote, 'origin_id': origin_id, 'origin_label': label or f'Source item #{origin_id}',
             })
+    active_rel = source_links.active_origin_relation(connection, item_id)
+    undo_intermediary_url = (
+        f'/items/{item_id}/undo-intermediary'
+        if active_rel and active_rel[1] == 'intermediary_source_resolution'
+        else None
+    )
+    primary_source_suggestion = None
+    if aid is not None and resolved_target is None:
+        ps_row = connection.execute('SELECT primary_source_json FROM analyses WHERE id=?', (aid,)).fetchone()
+        if ps_row and ps_row[0]:
+            try:
+                parsed_ps = json.loads(ps_row[0])
+            except ValueError:
+                parsed_ps = None
+            if isinstance(parsed_ps, dict) and parsed_ps.get('url'):
+                primary_source_suggestion = {
+                    'url': parsed_ps['url'],
+                    'confidence': parsed_ps.get('confidence') or 'medium',
+                    'reason': parsed_ps.get('reason') or '',
+                    'follow_url': f'/items/{item_id}/follow-primary-source',
+                }
 
     return {
         'id': item_id,
@@ -761,6 +868,9 @@ def reader_payload(connection, item_id):
         'claims': claims,
         'passages': passages,
         'pasted_posts': social.pasted_contexts(connection, item_id, linked_origins),
+        'discovery_contexts': discovery_contexts,
+        'primary_source_suggestion': primary_source_suggestion,
+        'undo_intermediary_url': undo_intermediary_url,
         'personal_notes': personal_notes,
         'proposal_url': proposal_url,
         'larger_download': larger_download if status_key == 'blocked' else None,

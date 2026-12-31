@@ -1,6 +1,8 @@
-"""Fenced social selection and redirect convergence before source analysis."""
+"""Fenced social selection, intermediary discovery, and redirect convergence before source analysis."""
 
-from . import activity_usage as activity, social
+from urllib.parse import urlsplit
+
+from . import activity_usage as activity, social, source_links
 from .db import connect
 from .urls import canonical_url, same_work_url
 from .worker_persistence import owns_lease
@@ -32,6 +34,7 @@ def resolve_source(database, attempt, source, *, url, now, clock, acquisition_sc
                 commentary_coverage=source.get("commentary_coverage") or source.get("coverage"),
                 observed_at=now,
                 resolution_state="resolved_link",
+                context_kind="social",
             )
             target_id = social.link_social_resolution(
                 connection,
@@ -40,6 +43,7 @@ def resolve_source(database, attempt, source, *, url, now, clock, acquisition_sc
                 now=now,
                 provenance="social post resolution",
                 acquisition_scope=acquisition_scope,
+                max_hops=source_links.MAX_RESOLUTION_HOPS,
             )
             activity.finish_attempt(
                 connection, attempt_id, status="resolved",
@@ -52,33 +56,89 @@ def resolve_source(database, attempt, source, *, url, now, clock, acquisition_sc
                 },
             )
         return "resolved"
-    if resolution == "needs_selection":
-        reason = (
-            f"Multiple plausible source links ({len(source.get('candidates') or ())}) found in this post; "
-            "choose one on the item page before analysis."
-        )
+    if resolution == "intermediary_resolved":
+        host = (urlsplit(url).hostname or "").lower().rstrip(".")
         with connect(database) as connection:
             connection.execute("BEGIN IMMEDIATE")
             if not owns_lease(connection, attempt, clock()):
                 activity.finish_attempt(
                     connection, attempt_id, status="superseded",
-                    outcome="Worker lease expired during social post inspection; work discarded.",
+                    outcome="Worker lease expired during intermediary resolution; work discarded.",
                     ended_at=clock(), task_type="source_acquisition", stage="prepare",
                     provider=None, model=None, billing_mode="local_no_inference",
-                    observation={"usage_origin": "not_applicable", "usage_note": "Superseded during social inspection."},
+                    observation={"usage_origin": "not_applicable", "usage_note": "Superseded during intermediary resolution."},
                 )
                 return "superseded"
             social.save_context(
                 connection,
                 item_id,
-                platform=source.get("platform") or social.platform_name(url),
+                platform=source.get("publisher") or host,
                 author=source.get("author", ""),
                 title=source.get("title", ""),
-                commentary=source.get("commentary", ""),
-                commentary_coverage=source.get("commentary_coverage") or source.get("coverage"),
+                commentary=source.get("excerpt", ""),
+                commentary_coverage=source.get("excerpt_coverage"),
+                observed_at=now,
+                resolution_state="resolved_link",
+                context_kind="intermediary",
+                discovery_method=source.get("discovery_method", ""),
+            )
+            target_id = social.link_social_resolution(
+                connection,
+                item_id,
+                source["target_url"],
+                now=now,
+                relation="intermediary_source_resolution",
+                provenance="intermediary source resolution",
+                acquisition_scope=acquisition_scope,
+                max_hops=source_links.MAX_RESOLUTION_HOPS,
+            )
+            activity.finish_attempt(
+                connection, attempt_id, status="resolved",
+                outcome=f"Resolved intermediary summary page to original source item #{target_id}.",
+                ended_at=clock(), task_type="source_acquisition", stage="prepare",
+                provider=None, model=None, billing_mode="local_no_inference",
+                observation={
+                    "usage_origin": "not_applicable",
+                    "usage_note": "Local intermediary source resolution only; no inference call made.",
+                },
+            )
+        return "resolved"
+    if resolution == "needs_selection":
+        context_kind = source.get("context_kind") or "social"
+        is_intermediary = context_kind == "intermediary"
+        count = len(source.get("candidates") or ())
+        reason = (
+            f"Multiple plausible original source links ({count}) found on this intermediary page; "
+            "choose one or analyze this page standalone."
+            if is_intermediary
+            else f"Multiple plausible source links ({count}) found in this post; "
+                 "choose one on the item page before analysis."
+        )
+        host = (urlsplit(url).hostname or "").lower().rstrip(".")
+        with connect(database) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if not owns_lease(connection, attempt, clock()):
+                activity.finish_attempt(
+                    connection, attempt_id, status="superseded",
+                    outcome="Worker lease expired during source inspection; work discarded.",
+                    ended_at=clock(), task_type="source_acquisition", stage="prepare",
+                    provider=None, model=None, billing_mode="local_no_inference",
+                    observation={"usage_origin": "not_applicable", "usage_note": "Superseded during source inspection."},
+                )
+                return "superseded"
+            social.save_context(
+                connection,
+                item_id,
+                platform=(source.get("publisher") or host) if is_intermediary else (source.get("platform") or social.platform_name(url)),
+                author=source.get("author", ""),
+                title=source.get("title", ""),
+                commentary=source.get("excerpt") or source.get("commentary", ""),
+                commentary_coverage=source.get("excerpt_coverage") or source.get("commentary_coverage") or source.get("coverage"),
                 observed_at=now,
                 resolution_state="needs_selection",
                 candidates=source.get("candidates") or (),
+                context_kind=context_kind,
+                discovery_method=source.get("discovery_method", ""),
             )
             connection.execute(
                 "UPDATE jobs SET status = 'needs_owner_action', lease_until = NULL, claim_token = NULL, "
@@ -121,6 +181,7 @@ def resolve_source(database, attempt, source, *, url, now, clock, acquisition_sc
                     relation="redirect_resolution",
                     provenance="redirect resolution",
                     acquisition_scope=acquisition_scope,
+                    max_hops=source_links.MAX_RESOLUTION_HOPS,
                 )
                 activity.finish_attempt(
                     connection, attempt_id, status="resolved",

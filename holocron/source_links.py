@@ -2,8 +2,18 @@
 
 from .urls import canonical_url, work_identity_for_url
 
-LINK_RELATIONS = ("direct_source_recovery", "social_post_resolution", "redirect_resolution")
-RELATIONS_SQL = "('direct_source_recovery', 'social_post_resolution', 'redirect_resolution')"
+LINK_RELATIONS = (
+    "direct_source_recovery",
+    "social_post_resolution",
+    "redirect_resolution",
+    "intermediary_source_resolution",
+)
+RELATIONS_SQL = (
+    "('direct_source_recovery', 'social_post_resolution', "
+    "'redirect_resolution', 'intermediary_source_resolution')"
+)
+UNDONE_INTERMEDIARY_RELATION = "intermediary_resolution_undone"
+MAX_RESOLUTION_HOPS = 3
 _REL_SQL = RELATIONS_SQL
 
 
@@ -189,7 +199,55 @@ def check_article_target(connection, article_id, target_id, permalink=""):
         raise ValueError("This link leads back to the post. Choose a different article destination.")
 
 
-def record_resolution_link(connection, origin_item_id, target_item_id, *, relation, note, now):
+def max_ancestor_depth(connection, item_id):
+    """Return the maximum active hop distance from any root ancestor to item_id."""
+    row = connection.execute(
+        "WITH RECURSIVE latest_edges AS ("
+        "SELECT sa.origin_item_id, sa.target_item_id "
+        "FROM source_associations sa "
+        f"WHERE sa.relation IN {_REL_SQL} "
+        "AND sa.id=(SELECT MAX(latest.id) FROM source_associations latest "
+        f"WHERE latest.origin_item_id=sa.origin_item_id AND latest.relation IN {_REL_SQL})"
+        "), ancestors(id, depth) AS ("
+        "SELECT ?, 0 UNION "
+        "SELECT le.origin_item_id, a.depth + 1 FROM latest_edges le "
+        "JOIN ancestors a ON le.target_item_id = a.id "
+        "WHERE a.depth < 20"
+        ") SELECT COALESCE(MAX(depth), 0) FROM ancestors",
+        (item_id,),
+    ).fetchone()
+    return int(row[0] or 0) if row else 0
+
+
+def origin_relations(connection, origin_ids):
+    """Return the latest active resolution relation for each origin item ID."""
+    ids = [int(i) for i in origin_ids]
+    if not ids:
+        return {}
+    placeholders = ",".join("?" for _ in ids)
+    rows = connection.execute(
+        "SELECT sa.origin_item_id, sa.relation "
+        "FROM source_associations sa "
+        f"WHERE sa.origin_item_id IN ({placeholders}) AND sa.relation IN {_REL_SQL} "
+        "AND sa.id=(SELECT MAX(latest.id) FROM source_associations latest "
+        f"WHERE latest.origin_item_id=sa.origin_item_id AND latest.relation IN {_REL_SQL})",
+        ids,
+    ).fetchall()
+    return {row[0]: row[1] for row in rows}
+
+
+def active_origin_relation(connection, origin_item_id):
+    """Return (target_item_id, relation) for origin's latest active resolution edge, or None."""
+    row = connection.execute(
+        "SELECT target_item_id, relation FROM source_associations "
+        f"WHERE origin_item_id = ? AND relation IN {_REL_SQL} "
+        "ORDER BY id DESC LIMIT 1",
+        (origin_item_id,),
+    ).fetchone()
+    return (row[0], row[1]) if row else None
+
+
+def record_resolution_link(connection, origin_item_id, target_item_id, *, relation, note, now, max_hops=None):
     """Record or validate an origin->target resolution link, preventing silent relinking to a different target."""
     if relation not in LINK_RELATIONS:
         raise ValueError("Unsupported source association relation.")
@@ -204,9 +262,16 @@ def record_resolution_link(connection, origin_item_id, target_item_id, *, relati
         if terminal_item(connection, existing_link[0]) != target_item_id:
             raise ValueError("This capture is already linked to a different direct source item.")
     else:
+        if max_hops is not None and max_ancestor_depth(connection, origin_item_id) + 1 > max_hops:
+            raise ValueError(
+                f"Source resolution exceeded the maximum chain length of {max_hops} hops. "
+                "Open guided recovery or link the original source directly."
+            )
         connection.execute(
             "INSERT INTO source_associations (origin_item_id, target_item_id, relation, note, created_at) "
-            "VALUES (?, ?, ?, ?, ?)",
+            "VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(origin_item_id, target_item_id) DO UPDATE SET "
+            "relation = excluded.relation, note = excluded.note, created_at = excluded.created_at",
             (origin_item_id, target_item_id, relation, note, now),
         )
     return target_item_id

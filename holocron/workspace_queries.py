@@ -262,7 +262,11 @@ def live_state_version(connection, *, item_id=None, status_data=None):
     )
     feed(
         "associations",
-        connection.execute("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM source_associations").fetchone(),
+        connection.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0), "
+            f"COALESCE(SUM(CASE WHEN relation IN {source_links.RELATIONS_SQL} THEN 1 ELSE 0 END), 0) "
+            "FROM source_associations"
+        ).fetchone(),
     )
     feed(
         "topics",
@@ -399,7 +403,7 @@ def card_status(item):
 def plain_blocker(item):
     """Return one plain-English sentence describing why acquisition stopped."""
     if item.get('needs_selection'):
-        return 'This post links to multiple sources — pick the one you want Holocron to read.'
+        return 'Multiple plausible source links found — pick the one you want Holocron to read.'
     if item.get('has_recovery_draft'):
         return 'You have an unfinished recovery draft saved locally for this capture.'
     host = (item.get('host') or '').lower()

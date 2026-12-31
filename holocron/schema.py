@@ -279,7 +279,9 @@ CREATE TABLE IF NOT EXISTS social_post_contexts (
     commentary_coverage TEXT NOT NULL DEFAULT 'excerpt',
     observed_at TEXT NOT NULL,
     resolution_state TEXT NOT NULL,
-    candidates_json TEXT NOT NULL DEFAULT '[]'
+    candidates_json TEXT NOT NULL DEFAULT '[]',
+    context_kind TEXT NOT NULL DEFAULT 'social',
+    discovery_method TEXT NOT NULL DEFAULT ''
 );
 """
 
@@ -535,7 +537,12 @@ def initialize_social(connection):
     """Ensure social_post_contexts exists and conservatively migrate legacy rows."""
     connection.executescript(SOCIAL_SCHEMA)
     columns = {row[1] for row in connection.execute("PRAGMA table_info(social_post_contexts)")}
-    if "commentary_coverage" not in columns:
+    missing = {
+        "commentary_coverage": "TEXT NOT NULL DEFAULT 'excerpt'",
+        "context_kind": "TEXT NOT NULL DEFAULT 'social'",
+        "discovery_method": "TEXT NOT NULL DEFAULT ''",
+    }
+    if any(col not in columns for col in missing):
         started = not connection.in_transaction
         if started:
             connection.execute("BEGIN IMMEDIATE")
@@ -543,13 +550,13 @@ def initialize_social(connection):
             connection.execute("SAVEPOINT social_commentary_coverage_migration")
         try:
             columns = {row[1] for row in connection.execute("PRAGMA table_info(social_post_contexts)")}
-            if "commentary_coverage" not in columns:
-                connection.execute(
-                    "ALTER TABLE social_post_contexts ADD COLUMN commentary_coverage TEXT NOT NULL DEFAULT 'excerpt'"
-                )
-                connection.execute(
-                    "UPDATE social_post_contexts SET commentary_coverage = 'truncated' WHERE length(commentary) >= 40000"
-                )
+            for col, decl in missing.items():
+                if col not in columns:
+                    connection.execute(f"ALTER TABLE social_post_contexts ADD COLUMN {col} {decl}")
+                    if col == "commentary_coverage":
+                        connection.execute(
+                            "UPDATE social_post_contexts SET commentary_coverage = 'truncated' WHERE length(commentary) >= 40000"
+                        )
         except Exception:
             if started:
                 connection.rollback()
@@ -749,6 +756,8 @@ def initialize_connection(connection):
             connection.execute("ALTER TABLE source_versions ADD COLUMN provenance TEXT NOT NULL DEFAULT 'fetched'")
         if "provenance_note" not in version_columns:
             connection.execute("ALTER TABLE source_versions ADD COLUMN provenance_note TEXT NOT NULL DEFAULT ''")
+        if "outbound_links_json" not in version_columns:
+            connection.execute("ALTER TABLE source_versions ADD COLUMN outbound_links_json TEXT NOT NULL DEFAULT '[]'")
         selection_columns = {row[1] for row in connection.execute("PRAGMA table_info(reading_selections)")}
         if "refill_pending" not in selection_columns:
             # Set when a dismissal frees time in today's selection; the next view fills it (#72).
@@ -756,6 +765,8 @@ def initialize_connection(connection):
         analysis_columns = {row[1] for row in connection.execute("PRAGMA table_info(analyses)")}
         if "explanation_depth" not in analysis_columns:
             connection.execute("ALTER TABLE analyses ADD COLUMN explanation_depth TEXT")
+        if "primary_source_json" not in analysis_columns:
+            connection.execute("ALTER TABLE analyses ADD COLUMN primary_source_json TEXT")
         review_columns = {row[1] for row in connection.execute("PRAGMA table_info(review_decisions)")}
         if "citations" not in review_columns:
             connection.execute("ALTER TABLE review_decisions ADD COLUMN citations TEXT NOT NULL DEFAULT '[]'")

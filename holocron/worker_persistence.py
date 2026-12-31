@@ -138,11 +138,12 @@ def commit_exercise(database, attempt, validated, observation, clock):
 
 
 def commit_analysis(database, attempt, *, version_id, result, passage_count,
-                    requested_depth, created_at, observation, clock):
+                    requested_depth, created_at, observation, clock, primary_source=None):
     """Commit validated output only while this attempt still owns its lease."""
     job_id, item_id, attempt_id = attempt.job_id, attempt.item_id, attempt.attempt_id
     inferred_provider, model, inferred_billing = attempt.provider, attempt.model, attempt.billing_mode
     now = created_at
+    primary_source_json = json.dumps(primary_source, ensure_ascii=False) if primary_source else None
     with connect(database) as connection:
         connection.execute("BEGIN IMMEDIATE")
         if not owns_lease(connection, attempt, clock()):
@@ -156,10 +157,10 @@ def commit_analysis(database, attempt, *, version_id, result, passage_count,
             return "superseded"
         observed_model = (observation or {}).get("model") or model
         inserted = connection.execute("INSERT OR IGNORE INTO analyses "
-                           "(version_id, brief_summary, detailed_summary, model, prompt_version, created_at, explanation_depth) "
-                           "VALUES (?, ?, ?, ?, 'analysis-v4', ?, ?)",
+                           "(version_id, brief_summary, detailed_summary, model, prompt_version, created_at, explanation_depth, primary_source_json) "
+                           "VALUES (?, ?, ?, ?, 'analysis-v4', ?, ?, ?)",
                            (version_id, result["brief_summary"], result["detailed_summary"],
-                            observed_model, now, requested_depth)).rowcount
+                            observed_model, now, requested_depth, primary_source_json)).rowcount
         analysis_id = connection.execute("SELECT id FROM analyses WHERE version_id = ?", (version_id,)).fetchone()[0]
         if inserted:
             for ordinal, takeaway in enumerate(result["takeaways"], 1):

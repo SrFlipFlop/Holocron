@@ -13,7 +13,7 @@ from . import activity_usage as activity, chatgpt_auth, explanation_depth
 # takeaways/citations. Avoid optional string-length keywords in provider schemas.
 ANALYSIS_OUTPUT_SCHEMA = {
     "type": "object", "additionalProperties": False,
-    "required": ["brief_summary", "detailed_summary", "takeaways", "claims", "topic", "page_change"],
+    "required": ["brief_summary", "detailed_summary", "takeaways", "claims", "topic", "page_change", "primary_source"],
     "properties": {
         "brief_summary": {"type": "string", "pattern": r"\S"},
         "detailed_summary": {"type": "string", "pattern": r"\S"},
@@ -39,6 +39,21 @@ ANALYSIS_OUTPUT_SCHEMA = {
         },
         "topic": {"type": "string", "pattern": r"\S"},
         "page_change": {"type": "string", "pattern": r"\S"},
+        "primary_source": {
+            "anyOf": [
+                {
+                    "type": "object", "additionalProperties": False,
+                    "required": ["is_secondary_summary", "url", "confidence", "reason"],
+                    "properties": {
+                        "is_secondary_summary": {"type": "boolean"},
+                        "url": {"type": ["string", "null"]},
+                        "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
+                        "reason": {"type": "string", "pattern": r"\S"},
+                    },
+                },
+                {"type": "null"},
+            ],
+        },
     },
 }
 
@@ -137,7 +152,10 @@ def task_prompt_and_schema(payload):
               "Coverage describes the retained scope; when coverage is truncated (capped at 40,000 extracted characters), "
               "excerpt, or abstract-only, explicitly qualify the analysis as partial and never claim full-source coverage. "
               "Respect provenance; for owner-supplied text or standalone social posts do not invent publisher attribution or unstated external articles. "
-              "Do not assert claims beyond the passage. Mark uncertainty in wording. Never invent passage IDs.")
+              "Do not assert claims beyond the passage. Mark uncertainty in wording. Never invent passage IDs. "
+              "Set primary_source to null unless this page is primarily summarizing one specific linked original source "
+              "present in outbound_links; when it is, set is_secondary_summary=true, copy the exact URL from outbound_links "
+              "(never invent URLs), choose confidence (high, medium, or low), and give a brief reason.")
     schema = ANALYSIS_OUTPUT_SCHEMA
     task_type = payload.get("task_type")
     if task_type == "topic_compilation":
@@ -388,5 +406,19 @@ def _validate(result, passage_count):
     for claim in claims:
         if not isinstance(claim, dict) or not isinstance(claim.get("text"), str) or not claim["text"].strip() or type(claim.get("passage_id")) is not int:
             raise ValueError("Invalid claim.")
+    primary_source = result.get("primary_source")
+    if primary_source is not None:
+        if not isinstance(primary_source, dict):
+            raise ValueError("Invalid primary_source: expected object or null.")
+        if not isinstance(primary_source.get("is_secondary_summary"), bool):
+            raise ValueError("Invalid primary_source.is_secondary_summary: expected boolean.")
+        ps_url = primary_source.get("url")
+        if ps_url is not None and (not isinstance(ps_url, str) or len(ps_url) > 2048):
+            raise ValueError("Invalid primary_source.url: expected bounded string or null.")
+        if primary_source.get("confidence") not in ("high", "medium", "low"):
+            raise ValueError("Invalid primary_source.confidence: expected high, medium, or low.")
+        ps_reason = primary_source.get("reason")
+        if not isinstance(ps_reason, str) or not ps_reason.strip() or len(ps_reason) > 500:
+            raise ValueError("Invalid primary_source.reason: expected bounded nonempty string.")
 
 
