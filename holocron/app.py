@@ -564,6 +564,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
         select_source_post = re.fullmatch(r"/items/(\d+)/select-source", self.path)
         follow_primary_post = re.fullmatch(r"/items/(\d+)/follow-primary-source", self.path)
         undo_intermediary_post = re.fullmatch(r"/items/(\d+)/undo-intermediary", self.path)
+        item_note_post = re.fullmatch(r"/items/(\d+)/notes", self.path)
         duplicate_route = duplicates.match_post(self.path)
         capture_text_post = self.path == "/capture/text"
         priority_route = priorities.match_post(self.path)
@@ -592,6 +593,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
             and not select_source_post
             and not follow_primary_post
             and not undo_intermediary_post
+            and not item_note_post
             and duplicate_route is None
             and not capture_text_post
             and priority_route is None
@@ -705,10 +707,58 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     location = priorities.handle_post(connection, priority_route, fields)
                 self.respond(303, "", {"Location": location})
                 return
+            if item_note_post is not None:
+                raw_id = item_note_post[1]
+                if len(raw_id) > 19 or not (0 < int(raw_id) < 2**63):
+                    raise ValueError("Choose an existing source item.")
+                target_id = int(raw_id)
+                if set(fields) != {"note"} or len(fields["note"]) != 1:
+                    raise ValueError("Enter one personal note.")
+                note_text = fields["note"][0].strip()
+                if not note_text:
+                    raise ValueError("Enter a personal note before saving.")
+                if len(note_text) > 4096:
+                    raise ValueError("Keep the personal note under 4,096 characters.")
+                with connect(self.server.database) as connection:
+                    connection.execute("BEGIN IMMEDIATE")
+                    item_row = connection.execute(
+                        "SELECT original_url FROM source_items WHERE id=?",
+                        (target_id,),
+                    ).fetchone()
+                    if not item_row:
+                        raise ValueError("Choose an existing source item.")
+                    connection.execute(
+                        "INSERT INTO captures (item_id, original_url, note, provenance, captured_at) "
+                        "VALUES (?, ?, ?, 'personal note', ?)",
+                        (target_id, item_row[0], note_text, datetime.now(timezone.utc).isoformat()),
+                    )
+                if wants_json:
+                    self.respond(
+                        200,
+                        json.dumps({"ok": True, "item_id": target_id, "location": f"/items/{target_id}#personal-note"}),
+                        content_type="application/json; charset=utf-8",
+                        csp="default-src 'none'",
+                    )
+                    return
+                self.respond(303, "", {"Location": f"/items/{target_id}#personal-note"})
+                return
             if rating_route is not None:
                 with connect(self.server.database) as connection:
                     connection.execute("BEGIN IMMEDIATE")
                     location = ratings.handle_post(connection, rating_route, fields)
+                    payload = (
+                        ratings.json_payload(connection, rating_route[0], dimension=rating_route[1])
+                        if wants_json
+                        else None
+                    )
+                if wants_json:
+                    self.respond(
+                        200,
+                        json.dumps(payload),
+                        content_type="application/json; charset=utf-8",
+                        csp="default-src 'none'",
+                    )
+                    return
                 self.respond(303, "", {"Location": location})
                 return
             if reading_route is not None:
@@ -1140,10 +1190,41 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 self.respond(400, page(title, body, active="/priorities", shell=shell))
                 return
             if rating_route is not None:
+                if wants_json:
+                    self.respond(
+                        400,
+                        json.dumps({"error": str(error)}),
+                        content_type="application/json; charset=utf-8",
+                        csp="default-src 'none'",
+                    )
+                    return
                 with connect(self.server.database) as connection:
                     shell = workspace.shell_context(connection, "/inbox", credentials=self.server.credentials)
                     title, body = ratings.render_error(connection, rating_route, fields, error)
                 self.respond(400, page(title, body, active="/inbox", shell=shell))
+                return
+            if item_note_post is not None:
+                if wants_json:
+                    self.respond(
+                        400,
+                        json.dumps({"error": str(error)}),
+                        content_type="application/json; charset=utf-8",
+                        csp="default-src 'none'",
+                    )
+                    return
+                target_id = int(item_note_post[1])
+                with connect(self.server.database) as connection:
+                    shell = workspace.shell_context(connection, f"/items/{target_id}", credentials=self.server.credentials)
+                self.respond(
+                    400,
+                    page(
+                        "Personal note",
+                        f'<p class="warning" role="alert">{html.escape(str(error))}</p>'
+                        f'<p><a href="/items/{target_id}#personal-note">← Back to source item</a></p>',
+                        active="/inbox",
+                        shell=shell,
+                    ),
+                )
                 return
             if reading_route is not None:
                 with connect(self.server.database) as connection:

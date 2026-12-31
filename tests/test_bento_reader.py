@@ -542,10 +542,10 @@ class SlideOverReaderEndpointTest(unittest.TestCase):
         self.assertEqual(data["personal_notes"][0]["text"], "My private reflection <tag>")
         self.assertEqual(data["proposal_url"], "/proposals/1")
 
-        # Standalone /items/<id> continues rendering complete HTML without JS reader asset.
+        # Standalone /items/<id> renders complete HTML and loads the Wikipedia Reader enhancement script.
         st_html, hdrs_html, html_body = self._raw_get(f"/items/{item_id}")
         self.assertEqual(st_html, 200)
-        self.assertNotIn("/assets/workspace-reader.js", html_body)
+        self.assertIn('/assets/workspace-reader.js', html_body)
         self.assertIn("connect-src 'self'", hdrs_html.get("Content-Security-Policy", ""))
         for expected in (
             "Slide-Over Paper",
@@ -607,7 +607,7 @@ class SlideOverReaderEndpointTest(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertIn("application/javascript", hdrs.get("Content-Type", ""))
         self.assertEqual(hdrs.get("Content-Security-Policy"), "default-src 'none'")
-        self.assertIn("holocron:reader-width", js)
+        self.assertIn("data-wr-reader", js)
         self.assertNotIn("innerHTML", js)
 
         item_id = self._seed_analyzed("https://example.com/csp-reader", "CSP Reader Paper", note="/assets/workspace-reader.js")
@@ -630,12 +630,17 @@ class SlideOverReaderEndpointTest(unittest.TestCase):
                 self.assertNotRegex(r_body, r"\bon(?:click|submit|input|change|keydown|keyup|load)\s*=")
                 self.assertEqual(len(re.findall(r"<style\b", r_body, flags=re.IGNORECASE)), 1)
 
-        for route in ("/inbox", "/backlog", f"/items/{item_id}", "/engine", "/settings"):
+        for route in ("/inbox", "/backlog", "/engine", "/settings"):
             with self.subTest(route=route):
                 s_st, s_hdrs, s_body = self._raw_get(route)
                 self.assertEqual(s_st, 200)
                 self.assertEqual(s_hdrs.get("Content-Security-Policy"), reader_csp)
                 self.assertNotIn('src="/assets/workspace-reader.js"', s_body)
+
+        r_st, r_hdrs, r_body = self._raw_get(f"/items/{item_id}")
+        self.assertEqual(r_st, 200)
+        self.assertEqual(r_hdrs.get("Content-Security-Policy"), reader_csp)
+        self.assertIn('src="/assets/workspace-reader.js"', r_body)
 
         for route in ("/sources",):
             with self.subTest(route=route):
