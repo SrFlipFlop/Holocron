@@ -1,13 +1,15 @@
 """HTTP route matching, form parsing, and response mapping for guided recovery."""
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import html
 import json
 import re
 import sqlite3
+import uuid
 from urllib.parse import parse_qs
 
-from . import processing_actions, reader_ui, recovery, recovery_ui, workspace
+from . import capture, processing_actions, reader_ui, recovery, recovery_ui, source_links, source_versions, workspace
 from .db import connect
 from .workspace import page
 
@@ -27,6 +29,7 @@ _POST_ROUTES = (
 )
 
 _CONTENT_FIELDS = frozenset({"target_url", "title", "attribution", "coverage", "source_text", "note"})
+_VALID_RECOVERY_SCOPES = frozenset({"", "article", "post", "both"})
 _SMART_FIELDS = frozenset({
     "smart_input",
     "title",
@@ -35,11 +38,12 @@ _SMART_FIELDS = frozenset({
     "note",
     "draft_revision",
     "confirm_token",
+    "recovery_scope",
 })
 _POST_ALLOWLISTS = {
     "draft": _CONTENT_FIELDS | {"draft_revision", "client_token", "client_seq"},
-    "review": _CONTENT_FIELDS | {"draft_revision"},
-    "confirm": _CONTENT_FIELDS | {"confirm_token"},
+    "review": _CONTENT_FIELDS | {"draft_revision", "recovery_scope"},
+    "confirm": _CONTENT_FIELDS | {"confirm_token", "recovery_scope"},
     "discard": frozenset(),
     "smart": _SMART_FIELDS,
     "larger_download": frozenset({"expected_attempts"}),
@@ -140,6 +144,128 @@ def _parse_content_fields(fields):
         "source_text": fields.get("source_text", [""])[0],
         "note": fields.get("note", [""])[0],
     }
+
+
+def _parse_recovery_scope(fields):
+    raw = fields.get("recovery_scope", [""])[0].strip()
+    if raw not in _VALID_RECOVERY_SCOPES:
+        raise ValueError("Choose a valid scope: Article only, Post only, or Both items.")
+    return raw
+
+
+def _commit_both_items(
+    database,
+    origin_item_id,
+    *,
+    destination,
+    source_text,
+    title="",
+    attribution="",
+    coverage="excerpt",
+    note="",
+    confirm_token=None,
+    client_revision=None,
+):
+    """Atomically keep both a linked article and the standalone post item with separate evidence."""
+    now = datetime.now(timezone.utc).isoformat()
+    clean_confirm_token = (confirm_token or "").strip()
+    if len(clean_confirm_token) > recovery.MAX_TOKEN_LENGTH:
+        raise ValueError("Invalid recovery confirmation token.")
+    if not destination:
+        raise ValueError("For Both items, include an article URL alongside the post text.")
+    if not isinstance(note, str) or len(note) > recovery.MAX_NOTE_LENGTH:
+        raise ValueError("Note must be 4096 characters or fewer.")
+    prepared = source_versions.prepare_supplied_text(
+        source_text,
+        coverage=coverage,
+        title=title,
+        attribution=attribution,
+    )
+    with connect(database) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        origin = connection.execute(
+            "SELECT id, canonical_url, original_url, status FROM source_items WHERE id = ?",
+            (origin_item_id,),
+        ).fetchone()
+        if not origin:
+            raise ValueError("Source item not found.")
+        if clean_confirm_token:
+            prior = connection.execute(
+                "SELECT origin_item_id, target_item_id FROM recovery_confirmations WHERE confirm_token = ?",
+                (clean_confirm_token,),
+            ).fetchone()
+            if prior is not None:
+                if prior[0] != origin_item_id:
+                    raise ValueError("Invalid recovery confirmation token for this capture.")
+                return prior[1]
+        if client_revision is not None:
+            current = recovery.get_draft_state(connection, origin_item_id)["revision"]
+            if current != client_revision:
+                raise recovery.StaleDraftError(
+                    "Draft changed in another view. Reload to see the latest state.",
+                    current_revision=current,
+                )
+        if origin[3] == "resolved" or source_links.is_resolved(connection, origin_item_id):
+            raise ValueError("This capture is already linked to a direct source item.")
+        job = connection.execute(
+            "SELECT status, lease_until FROM jobs WHERE item_id = ?",
+            (origin_item_id,),
+        ).fetchone()
+        if job and job[0] == "running" and job[1] and job[1] > now:
+            raise ValueError("Source is currently processing; wait for the active worker attempt to finish.")
+
+        origin_url = origin[2] or ""
+        article_id, _ = capture._capture_one(connection, destination, note, now)
+        target_id = source_links.terminal_item(connection, article_id, forbidden=(origin_item_id,))
+        source_links.check_article_target(connection, article_id, target_id, origin_url)
+        post_id = capture._retain_text(
+            connection, prepared, note, now, item_id=origin_item_id, standalone_post=True
+        )
+        connection.execute(
+            "INSERT INTO pasted_posts(post_id, article_id, permalink, title, attribution, "
+            "commentary, coverage, captured_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (post_id, target_id, origin_url, title, attribution, prepared.normalized_text, prepared.coverage, now),
+        )
+        connection.execute(
+            "UPDATE social_post_contexts SET resolution_state = 'standalone_post', candidates_json = '[]' "
+            "WHERE item_id = ? AND resolution_state = 'needs_selection'",
+            (origin_item_id,),
+        )
+        effective_token = clean_confirm_token or uuid.uuid4().hex
+        connection.execute(
+            "INSERT OR IGNORE INTO recovery_confirmations "
+            "(confirm_token, origin_item_id, target_item_id, created_at) VALUES (?, ?, ?, ?)",
+            (effective_token, origin_item_id, target_id, now),
+        )
+        recovery._deactivate_draft_in_tx(connection, origin_item_id, now=now)
+        return target_id
+
+
+def _apply_scope_to_fields(scope, content_fields, *, raw_text=""):
+    """Normalize URL/text fields according to the explicit 3-way social scope picker."""
+    if not scope:
+        return content_fields
+    if scope == "post":
+        pasted = (raw_text if raw_text else content_fields.get("source_text", "")).strip()
+        if not pasted:
+            raise ValueError("Paste the post text you want Holocron to save.")
+        return {**content_fields, "target_url": "", "source_text": pasted}
+    combined = raw_text if raw_text else "\n".join(
+        part for part in (content_fields.get("target_url", ""), content_fields.get("source_text", "")) if part
+    )
+    links = capture.detected_links(combined)
+    chosen_url = (content_fields.get("target_url", "").strip()) or (links[0] if links else "")
+    if scope == "article":
+        if not chosen_url:
+            raise ValueError("Include a direct article URL to save Article only.")
+        return {**content_fields, "target_url": chosen_url, "source_text": ""}
+    # scope == "both"
+    if not chosen_url:
+        raise ValueError("For Both items, include an article URL alongside the post text.")
+    post_text = (raw_text if raw_text else content_fields.get("source_text", "")).strip()
+    if len(post_text) < 20:
+        raise ValueError("For Both items, paste both the article link and at least 20 characters of post text.")
+    return {**content_fields, "target_url": chosen_url, "source_text": post_text}
 
 
 def _parse_nonneg_int(fields, name, error_message, *, default=None, max_value=_MAX_ITEM_ID):
@@ -317,16 +443,22 @@ def _render_storage_error(
 
 def handle_get(route, query, *, database, credentials, request_path):
     """Render guided recovery guide or final review page."""
+    qs = parse_qs(query)
     with connect(database) as connection:
         if route.action == "guide":
-            qs = parse_qs(query)
             rendered = recovery_ui.render_guide(
                 connection,
                 route.item_id,
                 saved_notice=bool(qs.get("saved")),
             )
         else:
-            rendered = recovery_ui.render_review(connection, route.item_id)
+            raw_scope = qs.get("scope", [""])[0].strip()
+            scope = raw_scope if raw_scope in ("article", "post", "both") else ""
+            rendered = recovery_ui.render_review(
+                connection,
+                route.item_id,
+                recovery_scope=scope,
+            )
         shell = workspace.shell_context(connection, request_path, credentials=credentials)
     if rendered is None:
         return HttpResponse(404, page("Not found", "<p>Page not found.</p>", shell=shell))
@@ -374,21 +506,41 @@ def handle_post(route, fields, *, database, credentials, request_path, wants_jso
             return _redirect(f"/items/{route.item_id}/recover?saved=1")
 
         if route.action == "review":
-            submitted_draft_fields = _parse_content_fields(fields)
+            recovery_scope = _parse_recovery_scope(fields)
+            raw_fields = _parse_content_fields(fields)
+            submitted_draft_fields = {**raw_fields, "recovery_scope": recovery_scope}
             submitted_client_revision = _parse_nonneg_int(
                 fields, "draft_revision", "Invalid draft revision."
             )
+            scoped_fields = _apply_scope_to_fields(recovery_scope, raw_fields)
             recovery.save_validated_review_draft(
                 database,
                 route.item_id,
                 client_revision=submitted_client_revision,
-                **submitted_draft_fields,
+                **scoped_fields,
             )
-            return _redirect(f"/items/{route.item_id}/recover/review")
+            location = f"/items/{route.item_id}/recover/review"
+            if recovery_scope == "both":
+                location += "?scope=both"
+            return _redirect(location)
 
         if route.action == "confirm":
             confirm_token = fields.get("confirm_token", [None])[0]
-            if set(fields) & _CONTENT_FIELDS:
+            recovery_scope = _parse_recovery_scope(fields)
+            if recovery_scope == "both":
+                parsed_fields = _parse_content_fields(fields)
+                target_id = _commit_both_items(
+                    database,
+                    route.item_id,
+                    destination=parsed_fields["target_url"].strip(),
+                    source_text=parsed_fields["source_text"],
+                    title=parsed_fields["title"],
+                    attribution=parsed_fields["attribution"],
+                    coverage=parsed_fields["coverage"],
+                    note=parsed_fields["note"],
+                    confirm_token=confirm_token,
+                )
+            elif set(fields) & _CONTENT_FIELDS:
                 target_id = recovery.commit_recovery(
                     database,
                     route.item_id,
@@ -439,6 +591,7 @@ def handle_post(route, fields, *, database, credentials, request_path, wants_jso
             return _redirect(location)
 
         smart_input = fields.get("smart_input", [""])[0]
+        recovery_scope = _parse_recovery_scope(fields)
         submitted_client_revision = _parse_nonneg_int(
             fields, "draft_revision", "Invalid draft revision."
         )
@@ -451,20 +604,52 @@ def handle_post(route, fields, *, database, credentials, request_path, wants_jso
             "coverage": content_fields["coverage"],
             "note": content_fields["note"],
             "confirm_token": confirm_token or "",
+            "recovery_scope": recovery_scope,
         }
         parsed = recovery.parse_smart_input(smart_input)
         submitted_draft_fields = {
             **content_fields,
             "target_url": parsed["target_url"],
             "source_text": parsed["source_text"],
+            "recovery_scope": recovery_scope,
         }
-        target_id = recovery.commit_recovery(
-            database,
-            route.item_id,
-            client_revision=submitted_client_revision,
-            confirm_token=confirm_token,
-            **submitted_draft_fields,
-        )
+        if recovery_scope == "both":
+            scoped = _apply_scope_to_fields(
+                "both",
+                {**content_fields, "target_url": parsed["target_url"], "source_text": parsed["source_text"]},
+                raw_text=smart_input,
+            )
+            target_id = _commit_both_items(
+                database,
+                route.item_id,
+                destination=scoped["target_url"],
+                source_text=scoped["source_text"],
+                title=content_fields["title"],
+                attribution=content_fields["attribution"],
+                coverage=content_fields["coverage"],
+                note=content_fields["note"],
+                confirm_token=confirm_token,
+                client_revision=submitted_client_revision,
+            )
+        else:
+            commit_fields = {
+                **content_fields,
+                "target_url": parsed["target_url"],
+                "source_text": parsed["source_text"],
+            }
+            if recovery_scope in ("article", "post"):
+                commit_fields = _apply_scope_to_fields(
+                    recovery_scope,
+                    commit_fields,
+                    raw_text=smart_input,
+                )
+            target_id = recovery.commit_recovery(
+                database,
+                route.item_id,
+                client_revision=submitted_client_revision,
+                confirm_token=confirm_token,
+                **commit_fields,
+            )
         location = f"/items/{target_id}"
         if wants_json:
             return _json_response(
