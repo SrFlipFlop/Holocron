@@ -1144,6 +1144,12 @@
       } else if (liveRoute === "item") {
         reconcileItemPage(nextDoc);
       } else if (liveRoute === "library") {
+        reconcileRegionSimple("library-breadcrumb", nextDoc);
+        reconcileRegionSimple("library-count", nextDoc);
+        reconcileRegionSimple("library-map-link", nextDoc);
+        reconcileRegionSimple("library-tree", nextDoc);
+        reconcileRegionSimple("library-mob-folders", nextDoc);
+        reconcileRegionSimple("library-results", nextDoc, { skipIfDirty: true });
         reconcileHomeItems(nextDoc);
       } else if (liveRoute === "engine") {
         reconcileRegionSimple("engine-chatgpt-accounting", nextDoc);

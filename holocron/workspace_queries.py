@@ -289,6 +289,39 @@ def live_state_version(connection, *, item_id=None, status_data=None):
         connection.execute("SELECT COUNT(*), COUNT(DISTINCT topic) FROM topic_memberships").fetchone(),
     )
     feed(
+        "topic_choices",
+        connection.execute(
+            "SELECT item_id, topic FROM topic_choices ORDER BY item_id"
+        ).fetchall(),
+    )
+    feed(
+        "topic_aliases",
+        connection.execute(
+            "SELECT original, topic FROM topic_aliases ORDER BY original"
+        ).fetchall(),
+    )
+    feed(
+        "priorities",
+        connection.execute(
+            "SELECT id, kind, title, description, updated_at, archived_at "
+            "FROM priorities ORDER BY id"
+        ).fetchall(),
+    )
+    feed(
+        "rating_corrections",
+        connection.execute(
+            "SELECT COUNT(*), COALESCE(MAX(corrected_at), ''), "
+            "COALESCE(SUM(item_id * 31 + score), 0) FROM rating_corrections"
+        ).fetchone(),
+    )
+    feed(
+        "rating_assessments",
+        connection.execute(
+            "SELECT COUNT(*), COALESCE(MAX(computed_at), ''), "
+            "COALESCE(SUM(item_id * 31 + COALESCE(score, 0)), 0) FROM rating_assessments"
+        ).fetchone(),
+    )
+    feed(
         "social_select",
         connection.execute(
             "SELECT COUNT(*) FROM social_post_contexts WHERE resolution_state='needs_selection'"

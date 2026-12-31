@@ -5,7 +5,7 @@ from pathlib import Path
 from functools import lru_cache
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from . import capture_ui, compilation, draft_review, duplicates, explanation_depth, learning, reading, recovery_ui, relationships, retrieval, runtime, scheduling, social, topics
+from . import capture_ui, compilation, draft_review, duplicates, explanation_depth, learning, library_ui, reading, recovery_ui, relationships, retrieval, runtime, scheduling, social, topics
 from .redaction import redact_text
 from .pagination import PAGE_SIZE, page_number, navigation
 from .workspace_queries import (
@@ -1092,138 +1092,39 @@ def render(connection, path, *, credentials=None, shell=None, agy_config=None):
     if location.path not in ('/', '/inbox', '/topics', '/library', '/search'):
         return None
     fields = parse_qs(location.query)
+    if location.path in ('/library', '/search'):
+        return library_ui.render_library(connection, location.path, fields, topic_url_fn=_topic_url)
     current_page = page_number(fields)
     query = fields.get('q', [''])[0].strip()
     status_filter = fields.get('status', [''])[0].strip() if location.path == '/' else ''
     if status_filter not in ('blocked', 'ready', 'working'):
         status_filter = ''
     topic_filter = fields.get('topic', [''])[0].strip() if location.path == '/' else ''
-    library = location.path in ('/library', '/search')
-    scope = fields.get('scope', ['all'])[0].strip().lower() if library else 'all'
-    if scope not in retrieval.SCOPES:
-        scope = 'all'
-    query_too_long = library and len(query) > retrieval.MAX_QUERY
-    want_sources = (not library) or scope in ('all', 'sources')
-    want_pages = (not library) or scope in ('all', 'pages')
-    want_passages = library and scope in ('all', 'passages')
-    bounded = location.path in ('/', '/inbox', '/library', '/search')
+    bounded = location.path in ('/', '/inbox')
     start = (current_page - 1) * PAGE_SIZE
-    matching = None
-    page_ids = None
-    passages = []
     has_more_sources = False
-    has_more_pages = False
-    has_more_passages = False
-    if library and not query_too_long:
-        if query:
-            search_hits = retrieval.search(connection, query, scope=scope, limit=PAGE_SIZE + 1, offset=start)
-            if want_sources:
-                source_ids = [hit['item_id'] for hit in search_hits['sources']]
-                has_more_sources = len(source_ids) > PAGE_SIZE
-                matching = source_ids[:PAGE_SIZE]
-            if want_pages:
-                page_hits = search_hits['pages']
-                has_more_pages = len(page_hits) > PAGE_SIZE
-                page_ids = [hit['page_id'] for hit in page_hits[:PAGE_SIZE]]
-            if want_passages:
-                passage_hits = search_hits['passages']
-                has_more_passages = len(passage_hits) > PAGE_SIZE
-                passages = passage_hits[:PAGE_SIZE]
-        elif want_passages:
-            passage_hits = retrieval.search(connection, '', scope='passages', limit=PAGE_SIZE + 1, offset=start)['passages']
-            has_more_passages = len(passage_hits) > PAGE_SIZE
-            passages = passage_hits[:PAGE_SIZE]
     proposals = [] if bounded and location.path != '/' else _proposals(connection)
-    if location.path == '/inbox' or not want_pages or query_too_long:
-        pages = []
-    elif library and query:
-        pages = _pages(connection, page_ids=page_ids)
-    else:
-        pages = _pages(connection, limit=PAGE_SIZE + 1 if library else None, offset=start if library else 0)
-        if library:
-            has_more_pages = len(pages) > PAGE_SIZE
-            pages = pages[:PAGE_SIZE]
+    pages = [] if location.path == '/inbox' else _pages(connection)
     is_home = location.path == '/'
-    if not want_sources or query_too_long:
-        items = []
-    else:
-        items = _items(
-            connection,
-            item_ids=matching,
-            status_filter=status_filter or None,
-            topic_filter=topic_filter or None,
-            limit=PAGE_SIZE + 1 if (bounded and matching is None) else None,
-            offset=start if (bounded and matching is None) else 0,
-            include_card_metadata=(is_home or library),
-            include_takeaway_counts=(is_home or library),
-            exclude_converged_duplicates=(is_home or library),
-        )
-        if bounded and matching is None:
-            has_more_sources = len(items) > PAGE_SIZE
-            items = items[:PAGE_SIZE]
-    reader_items = [item for item in items if _card_status(item)[0] == "blocked"] if (is_home or (library and want_sources)) else []
+    items = _items(
+        connection,
+        status_filter=status_filter or None,
+        topic_filter=topic_filter or None,
+        limit=PAGE_SIZE + 1 if bounded else None,
+        offset=start if bounded else 0,
+        include_card_metadata=is_home,
+        include_takeaway_counts=is_home,
+        exclude_converged_duplicates=is_home,
+    )
+    if bounded:
+        has_more_sources = len(items) > PAGE_SIZE
+        items = items[:PAGE_SIZE]
+    reader_items = [item for item in items if _card_status(item)[0] == "blocked"] if is_home else []
     if location.path == '/topics':
         name = fields.get('name', [''])[0].strip()
         if name:
             return _topic(connection, name, proposals, pages, items)
         return 'Topic index', '<p class="eyebrow">CONNECTED BY SUBJECT</p><h1>Topic index</h1>' + _topic_cards(proposals, pages)
-    if location.path in ('/library', '/search'):
-        selected = list(pages)
-        source_results = list(items)
-        scope_input = f'<input type="hidden" name="scope" value="{_esc(scope)}">' if scope != 'all' else ''
-        search = (
-            '<form method="get" action="/library" class="library-search">'
-            + scope_input +
-            '<label for="library-query">Topic, source title, retained explanation, claim, or passage</label>'
-            '<div class="library-search-row">'
-            f'<input id="library-query" type="search" name="q" value="{_esc(query)}" maxlength="{retrieval.MAX_QUERY}">'
-            '<button class="btn primary sm" type="submit">Search library</button>'
-            '</div></form>'
-            + _library_scope_nav(location.path, '' if query_too_long else query, scope)
-        )
-        notice = (
-            f'<p class="warning">Search queries are limited to {retrieval.MAX_QUERY} characters.</p>'
-            if query_too_long else ''
-        )
-        pager_fields = dict(fields)
-        if 'scope' in pager_fields:
-            pager_fields['scope'] = [scope]
-        if query_too_long:
-            pager_fields.pop('q', None)
-        has_next = has_more_sources or has_more_pages or has_more_passages
-        pager = navigation(location.path, pager_fields, current_page, has_next)
-        sections = []
-        if want_sources:
-            if source_results or not query:
-                source_html = _bento_grid(source_results, learn=True)
-            else:
-                clear_sources = '/library?scope=sources' if scope == 'sources' else '/library'
-                source_html = (
-                    '<div class="empty"><h3>No matching source items.</h3>'
-                    f'<p>No retained source items matched your query.</p><a href="{clear_sources}">Show all sources</a></div>'
-                )
-            sections.append(
-                '<h2>Source library</h2><p>Retained sources and explanations; no page publication required.</p>'
-                + source_html
-                + recovery_ui.render_home_unblock_strip(connection, limit=0, reader_items=reader_items)
-            )
-        if want_pages:
-            clear_pages = '/library?scope=pages' if scope == 'pages' else '/library'
-            pages_html = (_page_cards(selected) if selected or not query else
-                          '<div class="empty"><h3>No matching knowledge pages.</h3>'
-                          f'<p>No published pages found. Try a topic, or source title.</p><a href="{clear_pages}">Show all pages</a></div>')
-            sections.append('<h2>Knowledge pages</h2>' + pages_html)
-        if want_passages:
-            sections.append(
-                '<h2>Retained passages</h2>'
-                '<p>Direct excerpts from retained source versions, including historical revisions.</p>'
-                + _passage_cards(passages, '' if query_too_long else query)
-            )
-        return 'Knowledge library', ('<p class="eyebrow">SOURCES AND REVIEWED KNOWLEDGE</p><h1>Your library</h1>'
-                                     '<p class="lead">Sources, retained explanations and reviewed knowledge, organized by topic.</p>'
-                                     '<p><a class="btn sm" href="/consult">Ask a question</a> '
-                                     '<span class="meta">Get a cited answer from matching reviewed knowledge and retained passages (separate from publication).</span></p>'
-                                     + search + notice + ''.join(sections) + pager)
     if location.path in ("/", "/inbox"):
         pager = navigation(location.path, fields, current_page, has_more_sources)
     else:
