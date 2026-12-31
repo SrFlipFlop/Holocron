@@ -1144,6 +1144,10 @@
       } else if (liveRoute === "item") {
         reconcileItemPage(nextDoc);
       } else if (liveRoute === "library") {
+        reconcileRegionSimple("library-count", nextDoc);
+        reconcileRegionSimple("library-tree", nextDoc);
+        reconcileRegionSimple("library-mob-folders", nextDoc);
+        reconcileRegionSimple("library-results", nextDoc, { skipIfDirty: true });
         reconcileHomeItems(nextDoc);
       }
     });
