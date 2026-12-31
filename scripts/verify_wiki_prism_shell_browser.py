@@ -39,6 +39,8 @@ def _verify_viewport(browser, base_url, auth_header, viewport, is_mobile=False):
     if is_mobile:
         mob_nav = page.locator(".wp-mob-nav")
         assert mob_nav.is_visible(), "Mobile bottom nav must be visible"
+        header_h = page.locator(".wp-top").evaluate("el => el.getBoundingClientRect().height")
+        assert header_h <= 60, f"Mobile header must fit on one row (got {header_h}px)"
         page.click("#wp-mob-more-toggle")
         assert page.locator("#wp-mob-more-sheet").is_visible(), "Mobile More sheet should open"
         page.keyboard.press("Escape")

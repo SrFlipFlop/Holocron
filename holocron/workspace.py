@@ -521,19 +521,25 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
     more_active = inbox_active or backlog_active or review_active or src_active or prio_active
     blocked_count = int(ctx['blocked_count'] or 0)
     more_items = (
-        ('/inbox', 'Inbox', inbox_active),
-        ('/backlog', 'Backlog', backlog_active),
-        ('/review', 'Review', review_active),
-        ('/sources', 'Sources', src_active),
-        ('/priorities', 'Priorities', prio_active),
+        ('/inbox', 'Inbox', inbox_active, 'total_items', ctx['total_items']),
+        ('/backlog', 'Backlog', backlog_active, 'working_count', ctx['working_count']),
+        ('/review', 'Review', review_active, '', None),
+        ('/sources', 'Sources', src_active, 'sources_count', ctx['sources_count']),
+        ('/priorities', 'Priorities', prio_active, 'priorities_count', ctx['priorities_count']),
     )
     more_links_html = ''.join(
-        f'<a class="wp-more-link{" is-active" if is_act else ""}" href="{href}" role="menuitem"{_current_attr(is_act)}>{label}</a>'
-        for href, label, is_act in more_items
+        f'<a class="wp-more-link{" is-active" if is_act else ""}" href="{href}" role="menuitem"{_current_attr(is_act)}>'
+        f'<span>{label}</span>'
+        + (f'<span class="wp-nav-count" data-live-count="{cnt_key}">{cnt}</span>' if cnt_key else '')
+        + '</a>'
+        for href, label, is_act, cnt_key, cnt in more_items
     )
     mob_more_links_html = ''.join(
-        f'<a class="wp-mob-more-link{" is-active" if is_act else ""}" href="{href}"{_current_attr(is_act)}>{label}</a>'
-        for href, label, is_act in more_items
+        f'<a class="wp-mob-more-link{" is-active" if is_act else ""}" href="{href}"{_current_attr(is_act)}>'
+        f'<span>{label}</span>'
+        + (f'<span class="wp-nav-count" data-live-count="{cnt_key}">{cnt}</span>' if cnt_key else '')
+        + '</a>'
+        for href, label, is_act, cnt_key, cnt in more_items
     )
 
     capture_bar = (
@@ -561,8 +567,10 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
         f'<a class="wp-brand" href="/">{_holocron_mark(is_live and bool(ctx["running_count"] or ctx["waiting_count"]), slot="desktop")}'
         '<span class="wp-brand-name">Holocron</span></a>'
         '<nav class="wp-nav" aria-label="Primary">'
-        f'<a class="wp-nav-link{" is-active" if today_active else ""}" href="/"{_current_attr(today_active)}>Today</a>'
-        f'<a class="wp-nav-link{" is-active" if lib_active else ""}" href="/library"{_current_attr(lib_active)}>Library</a>'
+        f'<a class="wp-nav-link{" is-active" if today_active else ""}" href="/"{_current_attr(today_active)}>Today'
+        f'<span class="wp-nav-count{" is-alert" if blocked_count else ""}" data-live-count="blocked_count" title="Needs 5s fix">{blocked_count}</span></a>'
+        f'<a class="wp-nav-link{" is-active" if lib_active else ""}" href="/library"{_current_attr(lib_active)}>Library'
+        f'<span class="wp-nav-count" data-live-count="ready_count" title="Ready">{ctx["ready_count"]}</span></a>'
         f'<a class="wp-nav-link{" is-active" if map_active else ""}" href="/map"{_current_attr(map_active)}>Map</a>'
         f'<a class="wp-nav-link{" is-active" if eng_active else ""}" href="/engine"{_current_attr(eng_active)}>Engine</a>'
         '<div class="wp-more" id="wp-more">'
@@ -662,22 +670,12 @@ def page(title, body, active='', *, shell=None, include_script=True, include_rea
         if live_route
         else ''
     )
-    hidden_counts = (
-        '<span class="visually-hidden" aria-hidden="true">'
-        f'<span data-live-count="total_items">{ctx["total_items"]}</span>'
-        f'<span data-live-count="ready_count">{ctx["ready_count"]}</span>'
-        f'<span data-live-count="working_count">{ctx["working_count"]}</span>'
-        f'<span data-live-count="blocked_count">{ctx["blocked_count"]}</span>'
-        f'<span data-live-count="sources_count">{ctx["sources_count"]}</span>'
-        f'<span data-live-count="priorities_count">{ctx["priorities_count"]}</span>'
-        '</span>'
-    )
     return (
         f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">'
         f'<title>{_esc(title)} · Holocron</title><style>{css}</style></head><body>'
         '<a class="skip-link" href="#content">Skip to content</a>'
-        f'<div class="wp-shell" id="app-layout"{live_attrs}>{top_header}{hidden_counts}'
+        f'<div class="wp-shell" id="app-layout"{live_attrs}>{top_header}'
         f'<div class="wp-main-wrap">{stale_banner}'
         f'<main id="content" class="wp-main">{body}</main></div></div>'
         f'{mob_nav}{capture_sheet}{script_tag}</body></html>'
@@ -1078,7 +1076,18 @@ def shell_search_json(connection, query, *, limit=8):
 def render(connection, path, *, credentials=None, shell=None, agy_config=None):
     """Return (title, body) for workspace routes; other readers return None."""
     location = urlsplit(path)
-    if location.path not in ('/', '/map', '/inbox', '/topics', '/library', '/search'):
+    if location.path == '/map':
+        map_proposals = _proposals(connection)
+        map_pages = _pages(connection)
+        return (
+            'Knowledge map',
+            '<p class="eyebrow">KNOWLEDGE MAP</p><h1>Knowledge map</h1>'
+            '<p class="lead">Topics and retained sources connected by membership.</p>'
+            '<p><a class="btn sm" href="/library">Open Library</a> '
+            '<a class="btn ghost sm" href="/topics">All topics</a></p>'
+            + _topic_cards(map_proposals, map_pages, overview=True),
+        )
+    if location.path not in ('/', '/inbox', '/topics', '/library', '/search'):
         return None
     fields = parse_qs(location.query)
     current_page = page_number(fields)
@@ -1151,17 +1160,6 @@ def render(connection, path, *, credentials=None, shell=None, agy_config=None):
             has_more_sources = len(items) > PAGE_SIZE
             items = items[:PAGE_SIZE]
     reader_items = [item for item in items if _card_status(item)[0] == "blocked"] if (is_home or (library and want_sources)) else []
-    if location.path == '/map':
-        map_proposals = _proposals(connection)
-        map_pages = _pages(connection)
-        return (
-            'Knowledge map',
-            '<p class="eyebrow">KNOWLEDGE MAP</p><h1>Knowledge map</h1>'
-            '<p class="lead">Topics and retained sources connected by membership.</p>'
-            '<p><a class="btn sm" href="/library">Open Library</a> '
-            '<a class="btn ghost sm" href="/topics">All topics</a></p>'
-            + _topic_cards(map_proposals, map_pages, overview=True),
-        )
     if location.path == '/topics':
         name = fields.get('name', [''])[0].strip()
         if name:

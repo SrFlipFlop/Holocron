@@ -91,7 +91,7 @@ class WikiPrismShellTest(unittest.TestCase):
         self.assertNotIn('id="reader-sheet"', body)
         self.assertNotIn("data-open-reader=", body)
         for href, label in (("/", "Today"), ("/library", "Library"), ("/map", "Map"), ("/engine", "Engine")):
-            self.assertRegex(body, rf'<a class="wp-nav-link[^"]*" href="{re.escape(href)}"[^>]*>{label}</a>')
+            self.assertRegex(body, rf'<a class="wp-nav-link[^"]*" href="{re.escape(href)}"[^>]*>{label}(?:<span class="wp-nav-count[^"]*"[^>]*>\d+</span>)?</a>')
         self.assertIn('id="wp-more-toggle"', body)
         self.assertIn('id="wp-more-menu"', body)
         for href in ("/inbox", "/backlog", "/review", "/sources", "/priorities"):

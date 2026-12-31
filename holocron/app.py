@@ -465,6 +465,8 @@ class CaptureHandler(BaseHTTPRequestHandler):
             live_item_id = None
             if route == "/":
                 live_route = "home"
+            elif route == "/map":
+                live_route = "map"
             elif route == "/inbox":
                 live_route = "inbox"
             elif route in ("/library", "/search"):
@@ -540,7 +542,10 @@ class CaptureHandler(BaseHTTPRequestHandler):
             if review_body is None:
                 review_body = review.render(connection, self.path)
         if review_body is not None:
-            self.respond(200, page("Sources", review_body, active="/sources", shell=shell))
+            route = urlsplit(self.path).path
+            sec_active = "/review" if route.startswith("/review") else "/sources"
+            sec_title = "Review proposals" if sec_active == "/review" else "Sources"
+            self.respond(200, page(sec_title, review_body, active=sec_active, shell=shell))
             return
         self.respond(404, page("Not found", "<p>Page not found.</p>", shell=shell))
 

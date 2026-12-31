@@ -96,6 +96,20 @@
     return Boolean(captureSheet && !captureSheet.hidden);
   }
 
+  function setModalBackgroundInert(isInert) {
+    if (!layout) {
+      return;
+    }
+    if ("inert" in layout) {
+      layout.inert = Boolean(isInert);
+    }
+    if (isInert) {
+      layout.setAttribute("aria-hidden", "true");
+    } else {
+      layout.removeAttribute("aria-hidden");
+    }
+  }
+
   function openCaptureSheet(prefill) {
     if (!captureSheet) {
       return;
@@ -105,6 +119,7 @@
     hideCapturePopover();
     captureSheet.hidden = false;
     document.body.classList.add("sheet-open");
+    setModalBackgroundInert(true);
     if (advancedBtn) {
       advancedBtn.setAttribute("aria-expanded", "true");
     }
@@ -124,6 +139,7 @@
     }
     captureSheet.hidden = true;
     document.body.classList.remove("sheet-open");
+    setModalBackgroundInert(false);
     if (advancedBtn) {
       advancedBtn.setAttribute("aria-expanded", "false");
       if (typeof advancedBtn.focus === "function") {
@@ -139,6 +155,14 @@
   }
 
   function hideCapturePopover() {
+    if (searchTimer !== null) {
+      clearTimeout(searchTimer);
+      searchTimer = null;
+    }
+    if (searchAbort) {
+      searchAbort.abort();
+      searchAbort = null;
+    }
     if (capturePopover) {
       capturePopover.hidden = true;
       clearEl(capturePopover);
@@ -489,7 +513,9 @@
     });
     var trigger = document.getElementById("sidebar-engine-trigger");
     if (trigger) {
-      trigger.title = "Engine & Settings (" + status.admissions_text + ")";
+      var label = status.sidebar_label || status.status_label || "Engine";
+      trigger.title = label + " · Engine & Settings (" + status.admissions_text + ")";
+      trigger.setAttribute("aria-label", label + " (" + status.admissions_text + ")");
     }
     document.querySelectorAll("[data-live-count]").forEach(function (node) {
       var mapped = LIVE_COUNT_KEYS[node.dataset.liveCount];
@@ -502,21 +528,7 @@
         node.textContent = text;
       }
       if (node.dataset.liveCount === "blocked_count") {
-        node.className = count > 0 ? "pill blocked side-count" : "muted side-count";
-        var parentLink = typeof node.closest === "function" ? node.closest("a") : null;
-        if (parentLink) {
-          parentLink.title = "Needs 5s fix (" + text + ")";
-        }
-      } else if (node.dataset.liveCount === "ready_count") {
-        var readyLink = typeof node.closest === "function" ? node.closest("a") : null;
-        if (readyLink && readyLink.getAttribute("href") === "/?status=ready") {
-          readyLink.title = "Ready (" + text + ")";
-        }
-      } else if (node.dataset.liveCount === "working_count") {
-        var workLink = typeof node.closest === "function" ? node.closest("a") : null;
-        if (workLink) {
-          workLink.title = "Working (" + text + ")";
-        }
+        node.className = count > 0 ? "wp-nav-count is-alert" : "wp-nav-count";
       }
     });
     document.querySelectorAll("[data-live-filter-count]").forEach(function (node) {
@@ -559,10 +571,14 @@
     }
     if (captureSheet && !captureSheet.hidden) {
       captureSheet.hidden = true;
-      if (captureFab) {
-        captureFab.setAttribute("aria-expanded", "false");
+      setModalBackgroundInert(false);
+      if (advancedBtn) {
+        advancedBtn.setAttribute("aria-expanded", "false");
       }
     }
+    hideCapturePopover();
+    closeMoreMenu(false);
+    closeMobMore(false);
     document.body.classList.remove("sheet-open");
     document.body.classList.remove("reader-open");
     document.body.classList.remove("resizing-sheet");
@@ -1509,6 +1525,10 @@
     return Boolean(layout && layout.dataset.allowConnect === "1");
   }
 
+  function containsHttpUrl(raw) {
+    return /\bhttps?:\/\/\S+/i.test(raw || "");
+  }
+
   if (dropUrl) {
     dropUrl.addEventListener("input", function () {
       if (searchTimer !== null) {
@@ -1529,6 +1549,10 @@
         openCaptureSheet(val);
         return;
       }
+      if (containsHttpUrl(val)) {
+        hideCapturePopover();
+        return;
+      }
       if (!canUseConnect()) {
         hideCapturePopover();
         return;
@@ -1545,12 +1569,16 @@
           credentials: "same-origin",
           signal: controller ? controller.signal : undefined,
         }).then(function (resp) {
+          if (resp.status === 401 || resp.status === 403 || resp.redirected) {
+            handleSessionLoss();
+            return null;
+          }
           if (!resp.ok) {
             return null;
           }
           return resp.json();
         }).then(function (data) {
-          if (data && dropUrl.value.trim() === trimmed) {
+          if (!sessionLost && data && dropUrl.value.trim() === trimmed) {
             renderSearchHits(trimmed, Array.isArray(data.items) ? data.items : []);
           }
         }).catch(function () {
@@ -1614,10 +1642,17 @@
           credentials: "same-origin",
           body: body.toString(),
         }).then(function (resp) {
+          if (resp.status === 401 || resp.status === 403 || resp.redirected) {
+            handleSessionLoss();
+            return null;
+          }
           return resp.json().then(function (data) {
             return { ok: resp.ok, status: resp.status, data: data };
           });
         }).then(function (res) {
+          if (!res || sessionLost) {
+            return;
+          }
           if (!res.ok) {
             showCaptureNotice((res.data && res.data.error) || "Could not capture URL.");
             return;
@@ -1625,14 +1660,18 @@
           if (res.data && res.data.outcome === "duplicate") {
             showCaptureNotice("Already saved", res.data.url, "Open page");
           } else if (res.data && res.data.outcome === "saved") {
-            dropUrl.value = "";
+            if (dropUrl && dropUrl.value.trim() === trimmed) {
+              dropUrl.value = "";
+            }
             showCaptureNotice("Saved & queued", res.data.url, "Open page");
             if (liveRoute && !document.hidden) {
               pollLiveState(false);
             }
           }
         }).catch(function () {
-          showCaptureNotice("Connection lost — try again.");
+          if (!sessionLost) {
+            showCaptureNotice("Connection lost — try again.");
+          }
         });
       });
       return;
@@ -1684,6 +1723,21 @@
 
   document.addEventListener("keydown", function (event) {
     if (event.isComposing) {
+      return;
+    }
+    if (event.key === "Tab" && isCaptureOpen() && captureSheet) {
+      var focusables = captureSheet.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])');
+      if (focusables.length > 0) {
+        var first = focusables[0];
+        var last = focusables[focusables.length - 1];
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
       return;
     }
     if (event.key === "Escape") {
