@@ -340,14 +340,14 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                         )
                         return "superseded"
                     return finish_acquisition(connection, attempt, version_id, clock=clock)
+            visible_outbound = list(source.get("outbound_links") or ())[:30]
             payload = {"explanation_depth": requested_depth, "url": url, "title": source["title"], "publisher": source["publisher"],
                        "source_version": version_id,
                        "coverage": source.get("coverage", "abstract-only" if source.get("extraction_version") == "arxiv-abstract-v1" else "excerpt"),
                        "provenance": source.get("provenance", "fetched"),
                        "passages": [{"id": i, "text": p} for i, p in enumerate(passages, 1)]}
-            outbound_links = source.get("outbound_links") or ()
-            if outbound_links:
-                payload["outbound_links"] = list(outbound_links)[:30]
+            if visible_outbound:
+                payload["outbound_links"] = visible_outbound
         outcome, admission_id = admit_inference(
             database, attempt, version_id=version_id, payload=payload,
             app_managed=app_managed, clock=clock, inputs=claimed.inputs,
@@ -373,7 +373,7 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
         validated_primary = intermediary_document.validate_primary_source_signal(
             result.get("primary_source"),
             page_url=url,
-            outbound_links=source.get("outbound_links") or (),
+            outbound_links=payload.get("outbound_links") or (),
         )
         return commit_analysis(
             database, attempt, version_id=version_id, result=result, passage_count=len(passages),

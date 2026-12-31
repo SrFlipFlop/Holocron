@@ -53,11 +53,24 @@ class IntermediaryDocumentUnitTest(unittest.TestCase):
         html = (
             "<html><head><title>HF Paper Summary</title></head><body><main>"
             "<p>Community discussion and concise summary of the paper results and ablations.</p>"
+            '<aside><a href="https://arxiv.org/abs/2503.99999">Related paper</a></aside>'
             "</main></body></html>"
         )
         result = intermediary_document.inspect_intermediary_document(url, url, html)
         self.assertEqual(result["resolution"], "intermediary_resolved")
         self.assertEqual(result["target_url"], "https://arxiv.org/abs/2503.11111")
+
+    def test_opengraph_sameas_and_isbasedon_meta_resolve(self):
+        url = "https://digest.example/og-paper"
+        html = (
+            '<html><head><title>OG Digest</title>'
+            '<meta property="og:see_also" content="https://arxiv.org/abs/2504.77777"></head>'
+            "<body><p>Summary entry with OpenGraph reference metadata.</p></body></html>"
+        )
+        result = intermediary_document.inspect_intermediary_document(url, url, html)
+        self.assertIsNotNone(result)
+        self.assertEqual(result["resolution"], "intermediary_resolved")
+        self.assertEqual(result["target_url"], "https://arxiv.org/abs/2504.77777")
 
     def test_known_adapter_alphaxiv_ar5iv_arxiv_vanity_and_paperswithcode(self):
         cases = [
@@ -623,6 +636,40 @@ class IntermediaryWorkerAndGraphTest(unittest.TestCase):
             raw_ps = conn.execute(
                 "SELECT a.primary_source_json FROM analyses a JOIN source_versions v ON v.id = a.version_id WHERE v.item_id = ?",
                 (item_bad,),
+            ).fetchone()[0]
+            self.assertIsNone(raw_ps)
+
+        # Outbound link beyond the first 30 sent to the model is not accepted
+        many_links = "".join(
+            f'<a href="https://arxiv.org/abs/2507.{10000 + i}">Link {i}</a>'
+            for i in range(35)
+        )
+        blog3 = "https://unknown-blog.example/many-links"
+        item_many = capture.capture(self.database, blog3, "")
+        html_many = (
+            "<html><head><title>Many Links</title></head><body><article>"
+            "<p>A long summary post with many outbound paper links where link 34 was omitted from payload.</p>"
+            f"{many_links}</article></body></html>"
+        )
+        with self._mock_pages({blog3: html_many}):
+            outcome = worker.process_next(
+                self.database,
+                fetcher=fetcher,
+                analyzer=self._basic_analyzer(
+                    [],
+                    primary_source={
+                        "is_secondary_summary": True,
+                        "url": "https://arxiv.org/abs/2507.10034",
+                        "confidence": "high",
+                        "reason": "Link outside the 30 links sent to model.",
+                    },
+                ),
+            )
+        self.assertEqual(outcome, "proposed")
+        with db.connect(self.database) as conn:
+            raw_ps = conn.execute(
+                "SELECT a.primary_source_json FROM analyses a JOIN source_versions v ON v.id = a.version_id WHERE v.item_id = ?",
+                (item_many,),
             ).fetchone()[0]
             self.assertIsNone(raw_ps)
 

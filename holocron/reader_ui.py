@@ -78,6 +78,22 @@ def _analysis(connection, aid, version_id, coverage=None):
     return body
 
 
+def _primary_source_suggestion(connection, analysis_id):
+    """Return validated primary-source metadata dict for an analysis, or None."""
+    if analysis_id is None:
+        return None
+    row = connection.execute('SELECT primary_source_json FROM analyses WHERE id=?', (analysis_id,)).fetchone()
+    if not row or not row[0]:
+        return None
+    try:
+        parsed = json.loads(row[0])
+    except ValueError:
+        return None
+    if isinstance(parsed, dict) and parsed.get('url'):
+        return parsed
+    return None
+
+
 def _reader(
     connection,
     item_id,
@@ -190,22 +206,17 @@ def _reader(
     if aid:
         body += _analysis(connection, aid, version[0], coverage=latest_coverage)
         if analysis_id is None and not resolved_target:
-            ps_row = connection.execute('SELECT primary_source_json FROM analyses WHERE id=?', (aid,)).fetchone()
-            if ps_row and ps_row[0]:
-                try:
-                    ps_info = json.loads(ps_row[0])
-                except ValueError:
-                    ps_info = None
-                if isinstance(ps_info, dict) and ps_info.get('url'):
-                    conf_label = str(ps_info.get('confidence') or 'medium').capitalize()
-                    body += (
-                        '<section id="primary-source-suggestion" class="hr-notice" aria-label="Original source detected">'
-                        '<h2>Original source detected</h2>'
-                        f'<p>This page appears to summarize <a href="{esc(ps_info["url"])}">{esc(ps_info["url"])}</a> '
-                        f'(confidence: {esc(conf_label)}). {esc(ps_info.get("reason") or "")}</p>'
-                        f'<form method="post" action="/items/{item_id}/follow-primary-source">'
-                        '<button type="submit">Follow original source &amp; converge</button></form></section>'
-                    )
+            ps_info = _primary_source_suggestion(connection, aid)
+            if ps_info:
+                conf_label = str(ps_info.get('confidence') or 'medium').capitalize()
+                body += (
+                    '<section id="primary-source-suggestion" class="hr-notice" aria-label="Original source detected">'
+                    '<h2>Original source detected</h2>'
+                    f'<p>This page appears to summarize <a href="{esc(ps_info["url"])}">{esc(ps_info["url"])}</a> '
+                    f'(confidence: {esc(conf_label)}). {esc(ps_info.get("reason") or "")}</p>'
+                    f'<form method="post" action="/items/{item_id}/follow-primary-source">'
+                    '<button type="submit">Follow original source &amp; converge</button></form></section>'
+                )
     elif not resolved_target and not (social_context and social_context['resolution_state'] == 'needs_selection'):
         body += '<div class="hr-notice"><h2>Waiting for analysis</h2><p>No summary or takeaways have been generated for this retained item.</p></div>'
     if live_item:
@@ -824,19 +835,14 @@ def reader_payload(connection, item_id):
     )
     primary_source_suggestion = None
     if aid is not None and resolved_target is None:
-        ps_row = connection.execute('SELECT primary_source_json FROM analyses WHERE id=?', (aid,)).fetchone()
-        if ps_row and ps_row[0]:
-            try:
-                parsed_ps = json.loads(ps_row[0])
-            except ValueError:
-                parsed_ps = None
-            if isinstance(parsed_ps, dict) and parsed_ps.get('url'):
-                primary_source_suggestion = {
-                    'url': parsed_ps['url'],
-                    'confidence': parsed_ps.get('confidence') or 'medium',
-                    'reason': parsed_ps.get('reason') or '',
-                    'follow_url': f'/items/{item_id}/follow-primary-source',
-                }
+        parsed_ps = _primary_source_suggestion(connection, aid)
+        if parsed_ps:
+            primary_source_suggestion = {
+                'url': parsed_ps['url'],
+                'confidence': parsed_ps.get('confidence') or 'medium',
+                'reason': parsed_ps.get('reason') or '',
+                'follow_url': f'/items/{item_id}/follow-primary-source',
+            }
 
     return {
         'id': item_id,

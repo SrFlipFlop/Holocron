@@ -1,10 +1,12 @@
 """Durable owner capture and recovery operations, independent of HTTP rendering."""
 import hashlib
+import json
 import re
 import uuid
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
 from .db import connect
-from .urls import canonical_url, work_dedup_key
+from .urls import canonical_url, same_work_url, work_dedup_key
 from . import social, source_links, source_versions
 
 
@@ -151,6 +153,51 @@ def recover_direct_link(database, origin_item_id, target_url, note=""):
     return target_item_id
 
 
+def _retain_context_text_version(connection, item_id, ctx, *, original_url, now, is_intermediary):
+    """Retain social or intermediary discovery text as a source_versions row."""
+    commentary = (ctx.get("commentary") or "").strip()
+    passages = [part.strip() for part in commentary.split("\n") if part.strip()]
+    if len(passages) > 80:
+        passages = passages[:79] + ["\n".join(passages[79:])]
+    normalized = "\n".join(passages)
+    fingerprint = hashlib.sha256(normalized.encode()).hexdigest()
+    stored_coverage = ctx.get("commentary_coverage")
+    if stored_coverage == "truncated" or len(normalized) > 40_000:
+        coverage = "truncated"
+    elif stored_coverage in ("full", "excerpt", "abstract-only"):
+        coverage = stored_coverage
+    else:
+        coverage = "excerpt"
+    if is_intermediary:
+        host = (urlsplit(original_url).hostname or "").lower().rstrip(".")
+        publisher = (ctx.get("platform") or "").strip() or host
+        title = (ctx.get("title") or "").strip() or host
+        extraction_ver = "html-v1"
+        prov = "fetched"
+    else:
+        platform = ctx.get("platform") or social.platform_name(original_url)
+        author = (ctx.get("author") or "").strip()
+        publisher = f"{author} on {platform}" if author else f"{platform} post"
+        title = (ctx.get("title") or "").strip() or (
+            f"Post by {author} on {platform}" if author else f"{platform} post"
+        )
+        extraction_ver = "social-post-v1"
+        prov = "fetched-social-post"
+    return source_versions.retain_or_reuse_version(
+        connection,
+        item_id,
+        content_fingerprint=fingerprint,
+        title=title,
+        publisher=publisher,
+        published_at=None,
+        observed_at=now,
+        extraction_version=extraction_ver,
+        coverage=coverage,
+        provenance=prov,
+        passages=passages,
+    )
+
+
 def select_social_source(database, item_id, *, selected_url="", mode="link", note=""):
 
     if mode not in ("link", "standalone"):
@@ -188,47 +235,16 @@ def select_social_source(database, item_id, *, selected_url="", mode="link", not
                     else "Retained post text is too short to analyze as a standalone source; "
                          "select a candidate link or paste source text instead."
                 )
-            passages = [part.strip() for part in commentary.split("\n") if part.strip()]
-            if len(passages) > 80:
-                passages = passages[:79] + ["\n".join(passages[79:])]
-            normalized = "\n".join(passages)
-            fingerprint = hashlib.sha256(normalized.encode()).hexdigest()
-            stored_coverage = ctx.get("commentary_coverage")
-            if stored_coverage == "truncated" or len(normalized) > 40_000:
-                coverage = "truncated"
-            elif stored_coverage in ("full", "excerpt", "abstract-only"):
-                coverage = stored_coverage
-            else:
-                coverage = "excerpt"
-            if is_intermediary:
-                from urllib.parse import urlsplit
-                host = (urlsplit(item[1]).hostname or "").lower().rstrip(".")
-                publisher = ctx["platform"].strip() or host
-                title = ctx["title"].strip() or host
-                extraction_ver = "html-v1"
-                prov = "fetched"
-                cap_prov = "owner-selected standalone page"
-                new_res_state = "standalone_page"
-            else:
-                platform = ctx["platform"] or social.platform_name(item[1])
-                author = ctx["author"].strip()
-                publisher = f"{author} on {platform}" if author else f"{platform} post"
-                title = ctx["title"].strip() or (f"Post by {author} on {platform}" if author else f"{platform} post")
-                extraction_ver = "social-post-v1"
-                prov = "fetched-social-post"
-                cap_prov = "owner-selected standalone post"
-                new_res_state = "standalone_post"
+            cap_prov = "owner-selected standalone page" if is_intermediary else "owner-selected standalone post"
+            new_res_state = "standalone_page" if is_intermediary else "standalone_post"
             if note:
                 connection.execute(
                     "INSERT INTO captures (item_id, original_url, note, provenance, captured_at) "
                     "VALUES (?, ?, ?, ?, ?)",
                     (item_id, item[1], note, cap_prov, now),
                 )
-            version_id = source_versions.retain_or_reuse_version(
-                connection, item_id, content_fingerprint=fingerprint,
-                title=title, publisher=publisher, published_at=None,
-                observed_at=now, extraction_version=extraction_ver, coverage=coverage,
-                provenance=prov, passages=passages,
+            version_id = _retain_context_text_version(
+                connection, item_id, ctx, original_url=item[1], now=now, is_intermediary=is_intermediary
             )
             connection.execute(
                 "UPDATE social_post_contexts SET resolution_state = ?, candidates_json = '[]' "
@@ -305,10 +321,6 @@ def select_social_source(database, item_id, *, selected_url="", mode="link", not
 
 def follow_primary_source(database, item_id, *, note=""):
     """Follow a validated analysis-detected primary_source link and retain this page as Discovery context."""
-    import json
-    from urllib.parse import urlsplit
-    from .urls import same_work_url
-
     if len(note) > 4096:
         raise ValueError("Note must be 4096 characters or fewer.")
     now = datetime.now(timezone.utc).isoformat()
@@ -377,8 +389,6 @@ def follow_primary_source(database, item_id, *, note=""):
 
 def undo_intermediary_resolution(database, item_id):
     """Undo an intermediary convergence without deleting captures, provenance, or the target item."""
-    from urllib.parse import urlsplit
-
     now = datetime.now(timezone.utc).isoformat()
     with connect(database) as connection:
         connection.execute("BEGIN IMMEDIATE")
@@ -428,30 +438,8 @@ def undo_intermediary_resolution(database, item_id):
         if existing_version:
             source_versions.sync_post_retention_job(connection, item_id, existing_version[0], now=now)
         elif ctx and len((ctx.get("commentary") or "").strip()) >= 80:
-            passages = [part.strip() for part in ctx["commentary"].split("\n") if part.strip()]
-            if len(passages) > 80:
-                passages = passages[:79] + ["\n".join(passages[79:])]
-            normalized = "\n".join(passages)
-            fp = hashlib.sha256(normalized.encode()).hexdigest()
-            host = (urlsplit(item[1]).hostname or "").lower().rstrip(".")
-            stored_cov = ctx.get("commentary_coverage")
-            cov = (
-                "truncated" if (stored_cov == "truncated" or len(normalized) > 40_000)
-                else stored_cov if stored_cov in ("full", "excerpt", "abstract-only")
-                else "excerpt"
-            )
-            vid = source_versions.retain_or_reuse_version(
-                connection,
-                item_id,
-                content_fingerprint=fp,
-                title=ctx.get("title") or host,
-                publisher=ctx.get("platform") or host,
-                published_at=None,
-                observed_at=now,
-                extraction_version="html-v1",
-                coverage=cov,
-                provenance="fetched",
-                passages=passages,
+            vid = _retain_context_text_version(
+                connection, item_id, ctx, original_url=item[1], now=now, is_intermediary=True
             )
             source_versions.sync_post_retention_job(connection, item_id, vid, now=now)
         else:

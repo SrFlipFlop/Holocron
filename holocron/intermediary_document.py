@@ -309,6 +309,7 @@ class _IntermediaryParser(html.parser.HTMLParser):
         self.canonical_links = []
         self.citation_arxiv_ids = []
         self.citation_dois = []
+        self.meta_work_urls = []
         self.jsonld_blocks = []
         self.parts = []
         self.links = []
@@ -405,6 +406,8 @@ class _IntermediaryParser(html.parser.HTMLParser):
                     self.citation_arxiv_ids.append(content)
                 elif name == "citation_doi":
                     self.citation_dois.append(content)
+                elif name in ("sameas", "isbasedon", "og:same_as", "og:is_based_on", "og:see_also"):
+                    self.meta_work_urls.append(content)
         elif tag == "link":
             rel_tokens = set(fields.get("rel", "").lower().split())
             href = fields.get("href", "").strip()
@@ -542,21 +545,20 @@ def extract_public_outbound_links(final_url, raw_html, *, max_links=MAX_OUTBOUND
     return links
 
 
-def _adapter_candidates(final_canon: str, parser: _IntermediaryParser, source_urls, record, record_private):
+def _adapter_candidates(final_canon: str, parser: _IntermediaryParser, record, record_private):
     parts = urlsplit(final_canon)
     host = (parts.hostname or "").lower().rstrip(".")
     path = parts.path or "/"
-    method = None
 
     def _add_arxiv_from_match(match, adapter_name):
-        nonlocal method
         if match:
             parsed = parse_arxiv_id(match.group("id"))
             if parsed:
                 base_id, version = parsed
                 suffix = f"{base_id}{version}" if version else base_id
                 record(f"https://arxiv.org/abs/{suffix}", f"arXiv:{suffix}")
-                method = adapter_name
+                return adapter_name
+        return None
 
     def _matched_cta(label: str, alt_label: str, phrases) -> str | None:
         for candidate in (label, alt_label):
@@ -565,105 +567,51 @@ def _adapter_candidates(final_canon: str, parser: _IntermediaryParser, source_ur
                 return norm
         return None
 
-    if host in ("huggingface.co", "www.huggingface.co"):
-        match = _HF_PAPERS_RE.fullmatch(path)
-        if not match:
-            return None
-        method = "adapter:huggingface_papers"
-        _add_arxiv_from_match(match, method)
-        for raw_href, label, _in_chrome, alt_label in parser.links:
-            if raw_href.startswith("#"):
+    def _scan_body_paper_links(cta_phrases, *, flag_arxiv_doi=False):
+        for raw_href, label, in_chrome, alt_label in parser.links:
+            if in_chrome or raw_href.startswith("#"):
                 continue
             joined = urljoin(final_canon, raw_href)
-            if urlsplit(joined).scheme.lower() in ("http", "https"):
-                try:
-                    canon = canonical_url(joined)
-                except ValueError:
-                    if _matched_cta(label, alt_label, _PWC_CTA_PHRASES):
-                        record_private(joined)
-                    continue
-                if _is_paper_host(canon):
-                    record(canon, label)
-        return method
+            if urlsplit(joined).scheme.lower() not in ("http", "https"):
+                continue
+            matched = _matched_cta(label, alt_label, cta_phrases)
+            try:
+                canon = canonical_url(joined)
+            except ValueError:
+                if matched or (
+                    flag_arxiv_doi
+                    and (_matched_cta(label, alt_label, _PWC_CTA_PHRASES) or "arxiv" in joined.lower() or "doi" in joined.lower())
+                ):
+                    record_private(joined)
+                continue
+            if _is_paper_host(canon) or matched:
+                record(canon, label)
+
+    if host in ("huggingface.co", "www.huggingface.co"):
+        # The /papers/<arxiv_id> route directly names the primary paper; avoid
+        # scanning sidebar/related-paper links that would force needs_selection.
+        return _add_arxiv_from_match(_HF_PAPERS_RE.fullmatch(path), "adapter:huggingface_papers")
 
     if host in ("alphaxiv.org", "www.alphaxiv.org"):
-        match = _ALPHAXIV_RE.fullmatch(path)
-        if not match:
-            return None
-        method = "adapter:alphaxiv"
-        _add_arxiv_from_match(match, method)
-        for raw_href, label, _in_chrome, alt_label in parser.links:
-            if raw_href.startswith("#"):
-                continue
-            joined = urljoin(final_canon, raw_href)
-            if urlsplit(joined).scheme.lower() in ("http", "https"):
-                try:
-                    canon = canonical_url(joined)
-                except ValueError:
-                    if _matched_cta(label, alt_label, _PWC_CTA_PHRASES):
-                        record_private(joined)
-                    continue
-                if _is_paper_host(canon):
-                    record(canon, label)
-        return method
+        return _add_arxiv_from_match(_ALPHAXIV_RE.fullmatch(path), "adapter:alphaxiv")
 
     if host in ("ar5iv.labs.arxiv.org", "ar5iv.org"):
-        match = _AR5IV_RE.fullmatch(path)
-        if not match:
-            return None
-        method = "adapter:ar5iv"
-        _add_arxiv_from_match(match, method)
-        return method
+        return _add_arxiv_from_match(_AR5IV_RE.fullmatch(path), "adapter:ar5iv")
 
     if host in ("arxiv-vanity.com", "www.arxiv-vanity.com"):
-        match = _ARXIV_VANITY_RE.fullmatch(path)
-        if not match:
-            return None
-        method = "adapter:arxiv_vanity"
-        _add_arxiv_from_match(match, method)
-        return method
+        return _add_arxiv_from_match(_ARXIV_VANITY_RE.fullmatch(path), "adapter:arxiv_vanity")
 
     if host == "academy.dair.ai":
         if path in ("", "/"):
             return None
-        method = "adapter:dair_ai_academy"
-        for raw_href, label, in_chrome, alt_label in parser.links:
-            if in_chrome or raw_href.startswith("#"):
-                continue
-            joined = urljoin(final_canon, raw_href)
-            matched = _matched_cta(label, alt_label, _PAPER_CTA_PHRASES)
-            if urlsplit(joined).scheme.lower() not in ("http", "https"):
-                continue
-            try:
-                canon = canonical_url(joined)
-            except ValueError:
-                if matched or _matched_cta(label, alt_label, _PWC_CTA_PHRASES) or "arxiv" in joined.lower() or "doi" in joined.lower():
-                    record_private(joined)
-                continue
-            if _is_paper_host(canon) or matched:
-                record(canon, label)
-        return method
+        _scan_body_paper_links(_PAPER_CTA_PHRASES, flag_arxiv_doi=True)
+        return "adapter:dair_ai_academy"
 
     if host in ("paperswithcode.com", "www.paperswithcode.com"):
         if not path.startswith("/paper/"):
             return None
-        method = "adapter:paperswithcode"
-        for raw_href, label, in_chrome, alt_label in parser.links:
-            if in_chrome or raw_href.startswith("#"):
-                continue
-            joined = urljoin(final_canon, raw_href)
-            matched = _matched_cta(label, alt_label, _PWC_CTA_PHRASES)
-            if urlsplit(joined).scheme.lower() not in ("http", "https"):
-                continue
-            try:
-                canon = canonical_url(joined)
-            except ValueError:
-                if matched:
-                    record_private(joined)
-                continue
-            if _is_paper_host(canon) or matched:
-                record(canon, label)
-        return method
+        _scan_body_paper_links(_PWC_CTA_PHRASES)
+        return "adapter:paperswithcode"
 
     return None
 
@@ -720,7 +668,7 @@ def inspect_intermediary_document(original_url, final_url, raw_html) -> dict | N
     known_host = is_known_intermediary_host(final_canon)
 
     # Layer 1: Known summary/aggregator adapters.
-    adapter_method = _adapter_candidates(final_canon, parser, source_urls, _record, _record_private)
+    adapter_method = _adapter_candidates(final_canon, parser, _record, _record_private)
     if adapter_method:
         discovery_method = adapter_method
 
@@ -763,6 +711,12 @@ def inspect_intermediary_document(original_url, final_url, raw_html) -> dict | N
             if len(candidates) > before:
                 meta_method = meta_method or "metadata:canonical_link"
 
+        for raw_meta_url in parser.meta_work_urls:
+            before = len(candidates)
+            _record(raw_meta_url, "OpenGraph metadata source")
+            if len(candidates) > before:
+                meta_method = meta_method or "metadata:opengraph"
+
         for raw_ld_url in _extract_jsonld_work_urls(parser.jsonld_blocks):
             before = len(candidates)
             _record(raw_ld_url, "Structured metadata source")
@@ -770,8 +724,6 @@ def inspect_intermediary_document(original_url, final_url, raw_html) -> dict | N
                 meta_method = meta_method or "metadata:jsonld"
 
         if candidates and not discovery_method:
-            discovery_method = meta_method
-        elif candidates and meta_method and adapter_method is None:
             discovery_method = meta_method
 
     # Layer 3: Conservative generic secondary-page CTA heuristic.
