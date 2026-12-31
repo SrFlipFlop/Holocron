@@ -3,7 +3,7 @@
 import json
 from dataclasses import dataclass
 
-from . import activity_usage as activity, compilation, exercises
+from . import activity_usage as activity, compilation, duplicates, exercises
 from .db import connect
 from .review import propose
 
@@ -176,6 +176,12 @@ def commit_analysis(database, attempt, *, version_id, result, passage_count,
         connection.execute("DELETE FROM automatic_failures WHERE job_id=?", (job_id,))
         connection.execute("UPDATE jobs SET status = 'proposed', refresh_requested = 0, lease_until = NULL, claim_token = NULL, last_error = NULL, retry_at = NULL, blocked_host = NULL, blocked_host_reason = NULL, blocked_host_approvable = 0, blocked_size_limit = NULL, blocked_size_declared = NULL WHERE id = ?", (job_id,))
         connection.execute("UPDATE source_items SET status = 'proposed' WHERE id = ?", (item_id,))
+        duplicates.evaluate_duplicates(
+            connection,
+            item_id,
+            now=now,
+            exempt_item_id=item_id,
+        )
         activity.finish_attempt(
             connection, attempt_id, status="proposed",
             outcome="Analysis committed and proposal queued.",

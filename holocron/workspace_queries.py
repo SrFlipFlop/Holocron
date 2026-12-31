@@ -269,6 +269,22 @@ def live_state_version(connection, *, item_id=None, status_data=None):
         ).fetchone(),
     )
     feed(
+        "duplicate_candidates",
+        connection.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0), "
+            "COALESCE(SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END), 0) "
+            "FROM duplicate_candidates"
+        ).fetchone(),
+    )
+    feed(
+        "duplicate_convergences",
+        connection.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0), "
+            "COALESCE(SUM(CASE WHEN reverted_at IS NULL THEN 1 ELSE 0 END), 0) "
+            "FROM duplicate_convergences"
+        ).fetchone(),
+    )
+    feed(
         "topics",
         connection.execute("SELECT COUNT(*), COUNT(DISTINCT topic) FROM topic_memberships").fetchone(),
     )
@@ -333,6 +349,14 @@ def live_state_version(connection, *, item_id=None, status_data=None):
                 (item_id,),
             ).fetchall(),
         )
+        feed(
+            "item_duplicates",
+            connection.execute(
+                "SELECT id, status, primary_item_id FROM duplicate_candidates "
+                "WHERE item_a_id=? OR item_b_id=? ORDER BY id DESC LIMIT 20",
+                (item_id, item_id),
+            ).fetchall(),
+        )
     return digest.hexdigest()[:24]
 
 
@@ -353,8 +377,11 @@ def matching_source_ids(connection, query, *, limit=None, offset=0):
         tail = ' LIMIT ? OFFSET ?'
         params.extend((limit, offset))
     return [row[0] for row in connection.execute(
-        ANCESTORS + 'SELECT i.id FROM source_items i WHERE ' +
-        ' OR '.join('instr(casefold(' + term + '),?)>0' for term in terms) + ' ORDER BY i.id DESC' + tail,
+        ANCESTORS + 'SELECT i.id FROM source_items i WHERE (' +
+        ' OR '.join('instr(casefold(' + term + '),?)>0' for term in terms) +
+        ") AND NOT EXISTS (SELECT 1 FROM source_associations sa "
+        "WHERE sa.origin_item_id=i.id AND sa.relation='duplicate_convergence')"
+        ' ORDER BY i.id DESC' + tail,
         params,
     )]
 
@@ -502,8 +529,14 @@ def source_items(
     offset=0,
     include_card_metadata=False,
     include_takeaway_counts=False,
+    exclude_converged_duplicates=False,
 ):
     clauses, params = [], []
+    if exclude_converged_duplicates:
+        clauses.append(
+            "NOT EXISTS (SELECT 1 FROM source_associations sa "
+            "WHERE sa.origin_item_id = i.id AND sa.relation = 'duplicate_convergence')"
+        )
     if item_ids is not None:
         if not item_ids:
             return []

@@ -3,14 +3,18 @@ from datetime import datetime, timezone
 from html import escape
 import json
 from urllib.parse import urlencode
-from . import comparison
+from . import comparison, source_links
 
 
 def _versions(connection, topic):
     return connection.execute(
         "SELECT m.item_id, MAX(v.id) FROM topic_memberships m "
+        "JOIN source_items i ON i.id=m.item_id "
         "JOIN source_versions v ON v.item_id=m.item_id JOIN analyses a ON a.version_id=v.id "
-        "WHERE m.topic=? GROUP BY m.item_id ORDER BY m.item_id LIMIT 30", (topic,)
+        "WHERE m.topic=? AND i.status<>'resolved' "
+        "AND NOT EXISTS (SELECT 1 FROM source_associations sa "
+        f"WHERE sa.origin_item_id=m.item_id AND sa.relation IN {source_links.RELATIONS_SQL}) "
+        "GROUP BY m.item_id ORDER BY m.item_id LIMIT 30", (topic,)
     ).fetchall()
 
 

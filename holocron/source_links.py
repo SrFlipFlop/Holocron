@@ -1,25 +1,31 @@
 """Read retained direct-source recovery, social-resolution, and redirect chains without rewriting their history."""
 
-from .urls import canonical_url, work_identity_for_url
+from .urls import canonical_url, normalize_doi, parse_arxiv_id, work_identity_for_url
 
 LINK_RELATIONS = (
     "direct_source_recovery",
     "social_post_resolution",
     "redirect_resolution",
     "intermediary_source_resolution",
+    "duplicate_convergence",
 )
 RELATIONS_SQL = (
     "('direct_source_recovery', 'social_post_resolution', "
-    "'redirect_resolution', 'intermediary_source_resolution')"
+    "'redirect_resolution', 'intermediary_source_resolution', 'duplicate_convergence')"
 )
 UNDONE_INTERMEDIARY_RELATION = "intermediary_resolution_undone"
+UNDONE_DUPLICATE_RELATION = "duplicate_convergence_undone"
 MAX_RESOLUTION_HOPS = 3
 _REL_SQL = RELATIONS_SQL
 
 
 def record_source_identifiers(connection, item_id, *, arxiv_id=None, arxiv_version=None, doi=None):
     """Fill missing normalized arXiv/DOI identifiers without overwriting existing values."""
-    if not (arxiv_id or arxiv_version or doi):
+    parsed_arxiv = parse_arxiv_id(arxiv_id) if arxiv_id else None
+    norm_arxiv_id = parsed_arxiv[0] if parsed_arxiv else arxiv_id
+    norm_arxiv_version = (parsed_arxiv[1] or arxiv_version) if parsed_arxiv else arxiv_version
+    norm_doi = (normalize_doi(doi) or doi.strip().lower()) if isinstance(doi, str) and doi.strip() else None
+    if not (norm_arxiv_id or norm_arxiv_version or norm_doi):
         return
     connection.execute(
         "UPDATE source_items SET "
@@ -27,7 +33,7 @@ def record_source_identifiers(connection, item_id, *, arxiv_id=None, arxiv_versi
         "arxiv_version = COALESCE(arxiv_version, ?), "
         "doi = COALESCE(doi, ?) "
         "WHERE id = ?",
-        (arxiv_id, arxiv_version, doi, item_id),
+        (norm_arxiv_id, norm_arxiv_version, norm_doi, item_id),
     )
 
 

@@ -37,7 +37,7 @@ import threading
 from urllib.parse import urlsplit
 import zlib
 
-from . import priorities
+from . import priorities, source_links
 
 DIMENSIONS = ('quality', 'novelty', 'alignment', 'usefulness')
 LABELS = {'quality': 'Quality', 'novelty': 'Library novelty', 'alignment': 'Alignment',
@@ -168,7 +168,7 @@ def fingerprint(connection):
         'SELECT COUNT(*), COALESCE(MAX(id), 0) FROM source_versions',
         'SELECT COUNT(*), COALESCE(MAX(id), 0) FROM passages',
         'SELECT COUNT(*), COALESCE(MAX(id), 0) FROM analyses',
-        'SELECT COUNT(*), COALESCE(MAX(id), 0) FROM source_associations',
+        f'SELECT COUNT(*), COALESCE(MAX(id), 0) FROM source_associations WHERE relation IN {source_links.RELATIONS_SQL}',
         "SELECT COUNT(*), COALESCE(SUM(id), 0) FROM source_items WHERE status='resolved'",
     ):
         parts.append(list(connection.execute(sql).fetchone()))
@@ -210,7 +210,9 @@ class _Library:
                 if record['content']:
                     self.by_content.setdefault(record['content'], []).append(record)
         self.links = {}
-        for origin, target in connection.execute('SELECT origin_item_id, target_item_id FROM source_associations'):
+        for origin, target in connection.execute(
+            f'SELECT origin_item_id, target_item_id FROM source_associations WHERE relation IN {source_links.RELATIONS_SQL}'
+        ):
             self.links.setdefault(origin, set()).add(target)
             self.links.setdefault(target, set()).add(origin)
         self.priorities = [
