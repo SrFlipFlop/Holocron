@@ -285,8 +285,8 @@ def _render_attempt_detail(connection, attempt_id, *, now=None):
 
     body = (
         _CSS
-        + '<section class="pu-wrap"><p><a href="/processing">← Processing &amp; usage</a> · '
-        '<a href="/backlog">Work backlog</a></p>'
+        + '<section class="pu-wrap we-wrap"><p><a href="/processing">← Processing &amp; usage</a> · '
+        '<a href="/backlog">Work backlog</a> · <a href="/engine">Engine</a></p>'
         + f'<div class="pu-card"><p class="eyebrow">TASK ATTEMPT #{attempt["id"]}</p>'
         + f'<h1>{_esc(attempt["task_type"])} · {_esc(eff_status)}</h1>'
         + '<dl class="pu-kv">'
@@ -379,18 +379,22 @@ def render(connection, path, *, now=None):
     ).fetchone()
     oldest_age = _format_duration(oldest_queued, now_iso, now_dt) if oldest_queued else "None queued"
 
-    body = _CSS + '<section class="pu-wrap">'
+    body = _CSS + '<section class="pu-wrap we-wrap">'
     body += (
-        '<p><a href="/inbox">← Inbox</a> · <a href="/settings">Runtime settings</a></p>'
-        '<p class="eyebrow">SHARED PROCESSING &amp; USAGE MONITOR</p>'
+        '<header class="we-hero"><div class="we-hero-copy">'
+        '<p class="we-eyebrow">Shared Processing &amp; Usage Monitor</p>'
         "<h1>Processing &amp; usage</h1>"
-        '<p class="lead">Durable activity, work backlog controls, and honest observed consumption across task types, providers, models, and periods.</p>'
+        '<p class="we-lead">Durable activity, work backlog controls, and honest observed consumption across task types, providers, models, and periods.</p>'
+        '</div><div class="we-hero-links">'
+        '<a class="btn sm" href="/engine">Engine settings</a>'
+        '<a class="btn ghost sm" href="/inbox">Inbox</a>'
+        '</div></header>'
     )
 
     admitted = connection.execute("SELECT COUNT(*) FROM analysis_admissions WHERE admitted_at > ?", ((now_dt - timedelta(hours=24)).isoformat(),)).fetchone()[0]
     body += '<div data-live-region="backlog-activity">'
     body += ('<div class="pu-banner">Allowed analysis hours: ' + _esc(rt['hours_start']) + '–' + _esc(rt['hours_end']) + ' ' + _esc(rt['timezone']) +
-             ' (equal times: all day). Workload cap: ' + _esc(str(rt['workload_cap']) if rt['workload_cap'] else 'uncapped') +
+             ' (equal times: all day). Rolling 24h workload cap (local operational brake, not a provider balance or quota): ' + _esc(str(rt['workload_cap']) if rt['workload_cap'] else 'uncapped') +
              ' · ' + str(admitted) + ' analysis admissions in the last rolling 24 hours, including retries. Acquisition and eligibility waits are not inference attempts. '
              'Process now bypasses hours once; other waits still apply.</div>')
     if auth_pause:
@@ -576,21 +580,37 @@ def render(connection, path, *, now=None):
                 "local_no_inference": "Local",
                 "fixture": "Fixture",
             }.get(attempt["billing_mode"], attempt["billing_mode"])
-            outcome_text = attempt["outcome"] or (
-                _default_interrupted_outcome(attempt)
-                if eff_status == "interrupted"
-                else "In progress" if eff_status == "running" else "Completed"
+            outcome_text = redact_text(
+                attempt["outcome"] or (
+                    _default_interrupted_outcome(attempt)
+                    if eff_status == "interrupted"
+                    else "In progress" if eff_status == "running" else "Completed"
+                ),
+                max_len=240,
             )
+            is_problem = eff_status in ("interrupted", "failed")
+            status_cls = eff_status if eff_status in ("succeeded", "running", "interrupted", "failed") else "other"
+            origin = attempt.get("effective_usage_origin") or attempt["usage_origin"]
+            usage_cls = {
+                "provider_reported": "measured",
+                "local_estimate": "estimated",
+                "not_applicable": "local",
+            }.get(origin, "unavailable")
+            usage_tag = {
+                "provider_reported": "Measured",
+                "local_estimate": "Estimated",
+                "not_applicable": "Local",
+            }.get(origin, "Unavailable")
             body += (
-                f'<tr><td><a href="/processing/attempts/{attempt["id"]}">#{attempt["id"]}</a></td>'
+                f'<tr{" class=\"is-problem\"" if is_problem else ""}><td><a href="/processing/attempts/{attempt["id"]}">#{attempt["id"]}</a></td>'
                 f'<td>{_esc(attempt["started_at"])}<br><small>{_esc(_format_duration(attempt["started_at"], attempt["ended_at"], now_dt))}</small></td>'
                 f'<td>{_esc(attempt["task_type"])}</td>'
                 f"<td>{src_cell}</td>"
                 f'<td>{_esc(attempt["provider"] or "local")} / {_esc(attempt["model"] or "none")}</td>'
                 f"<td>{_esc(bill_short)}</td>"
-                f"<td>{_esc(eff_status)}</td>"
-                f"<td>{_esc(_usage_summary_text(attempt, eff_status))}</td>"
-                f"<td>{_esc(outcome_text)}</td></tr>"
+                f'<td><span class="we-status-pill is-{status_cls}">{_esc(eff_status)}</span></td>'
+                f'<td><span class="we-usage-pill is-{usage_cls}">{usage_tag}</span> {_esc(_usage_summary_text(attempt, eff_status))}</td>'
+                f'<td{" class=\"we-error-text\"" if is_problem else ""}>{_esc(outcome_text)}</td></tr>'
             )
         body += "</tbody></table></div>"
     else:

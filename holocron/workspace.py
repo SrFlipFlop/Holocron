@@ -339,20 +339,22 @@ def engine_status(ctx):
         provider_label = 'ChatGPT plan'
         auth_heading = 'ChatGPT credentials'
     if ctx['workload_cap']:
-        usage_line = f"{ctx['admitted_24h']} / {ctx['workload_cap']} today"
+        usage_line = f"{ctx['admitted_24h']} / {ctx['workload_cap']} in 24h"
     elif ctx['admitted_24h']:
-        usage_line = f"{ctx['admitted_24h']} today"
+        usage_line = f"{ctx['admitted_24h']} in 24h"
     elif ctx['waiting_count']:
         usage_line = f"{ctx['waiting_count']} queued"
     else:
         usage_line = 'Idle'
 
+    pause_msgs = runtime.pause_messages(ctx)
     waiting = ctx["waiting_count"]
     running = ctx["running_count"]
     payload = {
         **info,
         "usage_line": usage_line,
-        **runtime.pause_messages(ctx),
+        "auth": pause_msgs["auth"],
+        "provider_pause": pause_msgs["provider"],
         "error": f"Last analysis issue: {error}" if error else "",
         "paused": "" if ctx["analysis_enabled"] else (
             "Background analysis is paused. Links and notes are saved. Queued background work "
@@ -390,7 +392,7 @@ def engine_summary(ctx):
     working = status_info["working"]
 
     return (
-        '<section class="rt-card" id="engine-summary">'
+        '<section class="rt-card we-card we-summary-card" id="engine-summary">'
         '<div class="sheet-head"><h2>Processing &amp; queue</h2>'
         f'<span class="pill {status_info["pill_cls"]}">'
         f'<span class="dot {status_info["dot_cls"]}" aria-hidden="true"></span>'
@@ -405,18 +407,18 @@ def engine_summary(ctx):
         f'<a class="stat-tile" href="/?status=blocked"><small>Needs 5s fix</small>'
         f'<strong class="{"stat-gold" if blocked else ""}" data-engine-value="blocked">{blocked}</strong></a>'
         '</div>'
-        f'<p class="eng-admissions muted">Daily admissions (24h): '
+        f'<p class="eng-admissions muted">Rolling 24h admissions (local operational brake): '
         f'<strong data-engine-value="admissions_text">{_esc(status_info["admissions_text"])}</strong> · '
         f'<span data-engine-value="jobs">{_esc(status_info["jobs"])}</span></p>'
         '<section class="eng-section eng-usage-card" aria-label="Usage and provider summary">'
         '<h3>Usage &amp; limits</h3>'
         f'{alert("error", "eng-alert")}'
         '<dl class="eng-usage-list">'
-        f'<div class="eng-usage-row"><dt>Provider</dt><dd data-engine-value="provider">{_esc(status_info["provider_label"])}</dd></div>'
+        f'<div class="eng-usage-row"><dt>Provider</dt><dd data-engine-value="provider_label">{_esc(status_info["provider_label"])}</dd></div>'
         f'<div class="eng-usage-row"><dt>Model</dt><dd data-engine-value="model">{_esc(status_info["model"])}</dd></div>'
         f'<div class="eng-usage-row"><dt>{_esc(status_info["auth_heading"])}</dt><dd data-engine-value="credentials">{_esc(status_info["credentials"])}</dd></div>'
-        f'<div class="eng-usage-row"><dt>Daily admissions (24h)</dt>'
-        f'<dd><span data-engine-value="admissions_text">{_esc(status_info["admissions_text"])}</span> (workload cap, not provider allowance)</dd></div>'
+        f'<div class="eng-usage-row"><dt>Rolling 24h cap</dt>'
+        f'<dd><span data-engine-value="admissions_text">{_esc(status_info["admissions_text"])}</span> (local operational brake, not provider balance / quota)</dd></div>'
         f'<div class="eng-usage-row"><dt>Measured (provider-reported)</dt><dd data-engine-value="measured">{_esc(status_info["measured"])}</dd></div>'
         f'<div class="eng-usage-row"><dt>Local estimate (unmeasured)</dt><dd data-engine-value="estimated">{_esc(status_info["estimated"])}</dd></div>'
         f'<div class="eng-usage-row"><dt>Unavailable / unknown</dt><dd data-engine-value="unavailable">{_esc(status_info["unavailable"])}</dd></div>'

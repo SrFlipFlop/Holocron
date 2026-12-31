@@ -63,32 +63,207 @@ def _host_approval_html(item_id, host_approval):
     )
 
 
+def _format_bytes_human(num_bytes):
+    if num_bytes is None:
+        return "Unknown size"
+    value = int(num_bytes)
+    if value >= 1_000_000:
+        return f"{value / 1_048_576:.2f} MiB"
+    if value >= 1_000:
+        return f"{round(value / 1_000)} KB"
+    return f"{value} B"
+
+
+def _gauge_width_class(declared_bytes, hard_max_bytes):
+    """Map observed byte size onto a discrete CSS width class (zero inline styles)."""
+    hard = max(1, int(hard_max_bytes))
+    if declared_bytes is None:
+        return "wr-w-50 is-unknown"
+    val = int(declared_bytes)
+    if val > hard:
+        return "wr-w-100 is-over-hard"
+    if val <= acquisition_policy.GENERIC_MAX_BYTES:
+        return "wr-w-12"
+    pct = int(round((val / hard) * 20.0)) * 5
+    pct = max(15, min(100, pct))
+    return f"wr-w-{pct}"
+
+
+def _social_open_label(original_url, *, card=True):
+    if card:
+        return "1. Open ↗"
+    if social.is_social_host(original_url):
+        platform = social.platform_name(original_url)
+        if platform and platform not in ("Social", "social"):
+            return f"Open {platform} post ↗"
+        return "Open post in browser ↗"
+    return "Open original page ↗"
+
+
+def _is_social_recovery(original_url, failure):
+    if social.is_social_host(original_url):
+        return True
+    return bool(failure and failure.get("category") == "Social post discovery")
+
+
+def _plain_url_row_html(original_url, *, open_label, has_external_link):
+    """Render plain-text copy-friendly URL alongside at most one external link button."""
+    if not original_url:
+        return ""
+    open_btn = ""
+    if has_external_link and acquisition_policy.is_download_url(original_url):
+        open_btn = (
+            f'<a class="btn sm su-open-btn wr-open-btn" href="{_esc(original_url)}" '
+            f'target="_blank" rel="noopener noreferrer">{_esc(open_label)}</a>'
+        )
+    return (
+        '<div class="wr-url-row" data-wr-url-row>'
+        f'<code class="wr-url-text" data-wr-url>{_esc(original_url)}</code>'
+        f'{open_btn}'
+        '</div>'
+    )
+
+
+def _social_scope_picker_html(item_id, selected_scope="", *, required=False):
+    """Render the inline 3-way scope picker for social post recovery (#89)."""
+    choices = (
+        ("article", "Article only", "Analyze only the linked article; keep commentary as context."),
+        ("post", "Post only", "Analyze pasted post text; don't fetch links."),
+        ("both", "Both items", "Keep two linked items with separate evidence."),
+    )
+    req_attr = " required" if required else ""
+    pills = "".join(
+        f'<label class="wr-scope-pill" for="wr-scope-{item_id}-{value}">'
+        f'<input id="wr-scope-{item_id}-{value}" type="radio" name="recovery_scope" '
+        f'value="{value}"{" checked" if selected_scope == value else ""}{req_attr}>'
+        f'<span class="wr-scope-label"><strong>{_esc(title)}</strong>'
+        f'<small>{_esc(desc)}</small></span>'
+        '</label>'
+        for value, title, desc in choices
+    )
+    return (
+        f'<fieldset class="wr-scope-fieldset" data-su-scope-picker data-item-id="{item_id}">'
+        '<legend>What should Holocron save? (Required when post includes links)</legend>'
+        f'<div class="wr-scope-options">{pills}</div>'
+        '</fieldset>'
+    )
+
+
+def _social_steps_html(*, card=True):
+    """Render the 2-step guided social recovery flow without scraping or cookie import."""
+    step1_action = "Use the Open button above to view the post in your browser" if card else "Open the post in your browser"
+    step2_action = (
+        "Paste the link and/or post text below, then pick Article only, Post only, or Both items."
+    )
+    return (
+        '<div class="wr-social-flow" data-wr-social-steps aria-label="2-step social post recovery">'
+        '<div class="wr-step-grid">'
+        '<div class="wr-step">'
+        '<span class="wr-step-num" aria-hidden="true">1</span>'
+        '<div class="wr-step-copy">'
+        '<strong>Open &amp; copy</strong>'
+        f'{_esc(step1_action)} and copy the link or post text you want to keep.'
+        '</div>'
+        '</div>'
+        '<div class="wr-step">'
+        '<span class="wr-step-num" aria-hidden="true">2</span>'
+        '<div class="wr-step-copy">'
+        '<strong>Paste &amp; pick scope</strong>'
+        f'{_esc(step2_action)}'
+        '</div>'
+        '</div>'
+        '</div>'
+        '<p class="wr-no-scrape-note">Manual browser copy only &mdash; no scraping, no cookie import, no automated sign-in.</p>'
+        '</div>'
+    )
+
+
 def _larger_download_html(item_id, larger_download):
     if not larger_download:
         return ""
     limit_bytes = int(larger_download["limit_bytes"])
+    hard_max = int(larger_download.get("hard_max_bytes") or acquisition_policy.HARD_MAX_DOWNLOAD_BYTES)
     declared_bytes = larger_download.get("declared_bytes")
-    length_note = (
-        f"Server declared {declared_bytes:,} bytes."
-        if declared_bytes is not None
-        else "Response length was unknown or exceeded the limit while streaming."
+    default_limit = int(acquisition_policy.GENERIC_MAX_BYTES)
+    at_hard_bound = bool(larger_download.get("already_at_hard_bound"))
+    is_eligible = bool(larger_download.get("eligible"))
+    proposed = int(larger_download.get("proposed_max_bytes") or hard_max)
+    width_cls = _gauge_width_class(declared_bytes, hard_max)
+    is_over_hard = declared_bytes is not None and declared_bytes > hard_max
+
+    if declared_bytes is not None:
+        size_badge = f"{declared_bytes:,} B ({_format_bytes_human(declared_bytes)})"
+        length_note = f"Server declared {declared_bytes:,} bytes."
+        if at_hard_bound:
+            gauge_label = (
+                f"HTML download size gauge: {declared_bytes:,} bytes observed; "
+                f"exceeded 4 MB hard download limit ({hard_max:,} bytes). No larger automatic override is available."
+            )
+        else:
+            gauge_label = (
+                f"HTML download size gauge: {declared_bytes:,} bytes observed against "
+                f"512 KB default ({default_limit:,} bytes) and 4 MB override ({hard_max:,} bytes)."
+            )
+    else:
+        size_badge = "Size unknown (> 4 MB)" if at_hard_bound else "Size unknown (> 512 KB)"
+        length_note = "Response length was unknown or exceeded the limit while streaming."
+        if at_hard_bound:
+            gauge_label = (
+                f"HTML download size gauge: response size unknown, exceeded 4 MB hard download limit "
+                f"({hard_max:,} bytes); no larger automatic override is available."
+            )
+        else:
+            gauge_label = (
+                f"HTML download size gauge: response size unknown, exceeded 512 KB default "
+                f"({default_limit:,} bytes); 4 MB override ({hard_max:,} bytes) available."
+            )
+
+    ceiling_note = (
+        '<div class="wr-ceiling-note" data-wr-extraction-ceiling>'
+        '<span class="wr-ceiling-tag">Separate limit</span>'
+        '<span>Extracted text is capped separately at the <strong>40,000-character</strong> extraction '
+        'limit (distinct from the HTML download byte limit). Longer pages are saved with truncated coverage.</span>'
+        '</div>'
     )
-    if larger_download.get("eligible"):
-        proposed = int(larger_download["proposed_max_bytes"])
+
+    end_tick_label = (
+        f"4 MB hard limit ({hard_max:,} B)"
+        if at_hard_bound
+        else f"4 MB override ({hard_max:,} B)"
+    )
+    gauge_html = (
+        f'<div class="wr-gauge-wrap" role="img" aria-label="{_esc(gauge_label)}" data-wr-size-gauge>'
+        '<div class="wr-gauge-track">'
+        f'<div class="wr-gauge-fill {width_cls}"></div>'
+        '<span class="wr-gauge-marker" aria-hidden="true"></span>'
+        '</div>'
+        '<div class="wr-gauge-ticks">'
+        '<span>0</span>'
+        f'<span class="wr-gauge-tick-default">512 KB default ({default_limit:,} B)</span>'
+        f'<span>{_esc(end_tick_label)}</span>'
+        '</div>'
+        '</div>'
+    )
+
+    if is_eligible:
         warn_too_big = (
             f" Note: {declared_bytes:,} bytes also exceeds the {proposed:,}-byte (4 MiB) hard limit."
-            if declared_bytes is not None and declared_bytes > proposed
+            if is_over_hard
             else ""
         )
         expected_attempts = int(larger_download.get("expected_attempts") or 0)
         return (
             '<div class="su-approve-banner su-larger-download-banner">'
+            '<div class="wr-gauge-head">'
+            f'<strong class="wr-gauge-title">HTML download limit reached ({limit_bytes:,} bytes)</strong>'
+            f'<span class="wr-gauge-size{" is-over" if is_over_hard else ""}">{_esc(size_badge)}</span>'
+            '</div>'
+            f'{gauge_html}'
+            '<div class="wr-gauge-actions">'
             '<div class="su-approve-copy">'
-            f'<strong>HTML download limit reached ({limit_bytes:,} bytes)</strong>'
             f'<span class="su-approve-reason">{_esc(length_note)}{_esc(warn_too_big)} '
             f'Retry once with a larger limit up to {proposed:,} bytes (4 MiB) for this item only. '
-            'Ordinary limits still apply to future attempts and other items; extracted text remains '
-            'capped separately at the 40,000-character extraction limit.</span>'
+            'Ordinary limits still apply to future attempts and other items; or paste the text below.</span>'
             '</div>'
             f'<form class="su-approve-form su-larger-download-form" method="post" '
             f'action="/items/{item_id}/recover/larger-download" data-larger-download-form>'
@@ -96,16 +271,23 @@ def _larger_download_html(item_id, larger_download):
             '<button type="submit" class="btn primary sm">Retry with larger limit</button>'
             '</form>'
             '</div>'
+            f'{ceiling_note}'
+            '</div>'
         )
     if larger_download.get("already_at_hard_bound"):
         return (
             '<div class="su-approve-banner su-larger-download-banner su-hard-limit-banner">'
+            '<div class="wr-gauge-head">'
+            f'<strong class="wr-gauge-title">Hard download limit reached ({limit_bytes:,} bytes / 4 MiB)</strong>'
+            f'<span class="wr-gauge-size is-over">{_esc(size_badge)}</span>'
+            '</div>'
+            f'{gauge_html}'
             '<div class="su-approve-copy">'
-            f'<strong>Hard download limit reached ({limit_bytes:,} bytes / 4 MiB)</strong>'
             f'<span class="su-approve-reason">{_esc(length_note)} '
             'Holocron will not automatically download more than 4,194,304 bytes. '
             'Open the original page in your browser and paste the text or link a lighter HTML page below.</span>'
             '</div>'
+            f'{ceiling_note}'
             '</div>'
         )
     return ""
@@ -186,23 +368,29 @@ def render_smart_unblock_card(
         attr_val = form_values.get("attribution", "")
         cov_val = form_values.get("coverage", "excerpt")
         note_val = form_values.get("note", "")
+        scope_val = form_values.get("recovery_scope", "")
     elif draft:
         smart_value = recovery.compose_smart_input(draft["target_url"], draft["source_text"])
         title_val = draft["title"]
         attr_val = draft["attribution"]
         cov_val = draft["coverage"]
         note_val = draft["note"]
+        scope_val = ""
     else:
         smart_value = ""
         title_val = ""
         attr_val = ""
         cov_val = "excerpt"
         note_val = ""
+        scope_val = ""
 
     cov_val = cov_val if cov_val in recovery.VALID_COVERAGES else "excerpt"
+    scope_val = scope_val if scope_val in ("", "article", "post", "both") else ""
     parsed = recovery.parse_smart_input(smart_value)
     detect_label = _smart_detect_label(parsed["kind"], len(parsed["source_text"]))
     is_unsaved = bool(not stale_conflict and error and form_values is not None)
+    is_social = _is_social_recovery(original_url, failure)
+    is_oversized = bool(larger_download and (larger_download.get("eligible") or larger_download.get("already_at_hard_bound")))
 
     if stale_conflict:
         status_text = "Draft out of date — reload before editing."
@@ -225,12 +413,11 @@ def render_smart_unblock_card(
         status_cls = "su-draft-status"
         status_role = 'role="status" aria-live="polite"'
 
-    open_btn = ""
-    if acquisition_policy.is_download_url(original_url):
-        open_btn = (
-            f'<a class="btn sm su-open-btn" href="{_esc(original_url)}" '
-            'target="_blank" rel="noopener noreferrer">1. Open ↗</a>'
-        )
+    url_row_html = _plain_url_row_html(
+        original_url,
+        open_label=_social_open_label(original_url, card=True),
+        has_external_link=True,
+    )
 
     cov_options = "".join(
         f'<option value="{opt}"{" selected" if cov_val == opt else ""}>{label}</option>'
@@ -260,12 +447,37 @@ def render_smart_unblock_card(
     expanded_cls = " expanded" if parsed["kind"] != "empty" else ""
     summary_text = (failure or {}).get("plain_summary") or "Holocron couldn't read this page automatically."
     script_tag = '<script src="/assets/smart-unblock.js" defer></script>' if include_script else ""
+    if is_oversized:
+        badge_html = '<span class="wr-badge is-oversized">Size limit</span>'
+    elif is_social:
+        badge_html = '<span class="wr-badge is-social">Sign-in blocked</span>'
+    else:
+        badge_html = '<span class="pill blocked wr-badge is-blocked"><span class="dot blocked" aria-hidden="true"></span>5s unblock</span>'
+
+    social_steps_html = _social_steps_html(card=True) if is_social else ""
+    dest_val = (form_values or {}).get("destination", "") if is_social else ""
+    scope_picker_html = _social_scope_picker_html(item_id, scope_val) if is_social else ""
+    dest_picker_html = ""
+    if is_social:
+        from . import capture as _capture
+        found_links = _capture.detected_links(smart_value)
+        if len(found_links) > 1:
+            opts = "".join(
+                f'<option value="{_esc(u)}"{" selected" if dest_val == u else ""}>{_esc(u)}</option>'
+                for u in found_links
+            )
+            dest_picker_html = (
+                f'<div class="wr-dest-picker" data-wr-dest-picker>'
+                f'<label for="su-dest-{item_id}">Choose linked article URL</label>'
+                f'<select id="su-dest-{item_id}" name="destination" class="field-input">'
+                f'<option value="">Select one link…</option>{opts}</select></div>'
+            )
 
     header = (
         f'<section class="inline-unblock" id="{section_id}" data-su-card="{item_id}" aria-label="5-second smart unblock">'
         '<div class="inline-unblock-top">'
         '<div class="su-headline">'
-        '<span class="pill blocked"><span class="dot blocked" aria-hidden="true"></span>5s unblock</span>'
+        f'{badge_html}'
         f'<strong class="su-summary">{_esc(summary_text)}</strong>'
         '</div>'
         '<div class="su-top-meta">'
@@ -273,9 +485,11 @@ def render_smart_unblock_card(
         f'<span class="{status_cls}" data-su-status {status_role} data-draft-state="{status_state}">{_esc(status_text)}</span>'
         '</div>'
         '</div>'
+        f'{url_row_html}'
         f'{error_html}'
         f'{_host_approval_html(item_id, host_approval)}'
         f'{_larger_download_html(item_id, larger_download)}'
+        f'{social_steps_html}'
     )
     # A guided draft may quote a URL on its first line without linking a new source.
     if draft and form_values is None and parsed["target_url"] != draft["target_url"].strip():
@@ -293,8 +507,9 @@ def render_smart_unblock_card(
         f'data-draft-client-seq="{draft_client_seq}"{dirty_attr}>'
         f'<input type="hidden" name="draft_revision" value="{draft_revision}">'
         f'<input type="hidden" name="confirm_token" value="{_esc(confirm_token)}">'
+        f'{scope_picker_html}'
+        f'{dest_picker_html}'
         '<div class="inline-unblock-row">'
-        f'{open_btn}'
         f'<textarea id="su-input-{item_id}" class="inline-unblock-input{expanded_cls}" '
         'name="smart_input" data-su-input rows="2" maxlength="42050" '
         'aria-label="Direct article URL or pasted source text" '
@@ -562,11 +777,13 @@ def render_guide(
         "coverage": draft["coverage"] if draft else "excerpt",
         "source_text": draft["source_text"] if draft else "",
         "note": draft["note"] if draft else "",
+        "recovery_scope": "",
     }
     if form_values is not None:
         for key in values:
             if key in form_values:
                 values[key] = form_values[key]
+    values["recovery_scope"] = values["recovery_scope"] if values["recovery_scope"] in ("", "article", "post", "both") else ""
 
     error_html = f'<div class="hr-recover-error" role="alert">{_esc(error)}</div>' if error else ""
     is_unsaved = bool(not stale_conflict and (unsaved_edits or (error and form_values is not None)))
@@ -611,19 +828,26 @@ def render_guide(
         draft_status_class = "hr-draft-status hr-draft-ok"
         draft_status_role = 'role="status" aria-live="polite"'
 
-    open_link_html = ""
-    if acquisition_policy.is_download_url(original_url):
-        open_link_html = (
-            f'<p><a class="hr-recover-link-btn hr-recover-secondary" href="{_esc(original_url)}" '
-            'target="_blank" rel="noopener noreferrer">Open original page in browser ↗</a></p>'
+    is_social = _is_social_recovery(original_url, failure)
+    host_approval = failure.get("host_approval") if failure else None
+    larger_download = failure.get("larger_download") if failure else None
+    is_oversized = bool(larger_download and (larger_download.get("eligible") or larger_download.get("already_at_hard_bound")))
+
+    wb_url_row = _plain_url_row_html(
+        original_url,
+        open_label=_social_open_label(original_url, card=False),
+        has_external_link=True,
+    )
+    if not acquisition_policy.is_download_url(original_url):
+        open_help_html = (
+            '<p class="hr-recover-help">This capture has no external URL. Supply updated source text or '
+            'link a direct public source URL below.</p>'
+        )
+    else:
+        open_help_html = (
             '<p class="hr-recover-help">Open the original page in a new browser tab, locate the article or paper '
             'you want (including a link in comments if needed), copy its URL and/or source text, and return to '
             f'this tab (<code>/items/{item_id}/recover</code>). Holocron does not crawl comments or guess destinations.</p>'
-        )
-    else:
-        open_link_html = (
-            '<p class="hr-recover-help">This capture has no external URL. Supply updated source text or '
-            'link a direct public source URL below.</p>'
         )
 
     retry_html = (
@@ -647,41 +871,52 @@ def render_guide(
         )
     )
 
-    host_approval = failure.get("host_approval") if failure else None
-    larger_download = failure.get("larger_download") if failure else None
-    plain_summary_html = (
-        f'<p class="su-guide-summary"><strong>{_esc(failure["plain_summary"])}</strong></p>'
-        if failure and failure.get("plain_summary")
-        else ""
-    )
+    plain_summary = (failure or {}).get("plain_summary") or "Holocron couldn't read this page automatically."
+    if is_oversized:
+        wb_badge = '<span class="wr-badge is-oversized">Size limit</span>'
+    elif is_social:
+        wb_badge = '<span class="wr-badge is-social">Sign-in blocked</span>'
+    else:
+        wb_badge = '<span class="wr-badge is-blocked">Needs fix</span>'
+
+    social_steps_html = _social_steps_html(card=False) if is_social else ""
+    scope_picker_html = _social_scope_picker_html(item_id, values["recovery_scope"]) if is_social else ""
+    smart_script_tag = '<script src="/assets/smart-unblock.js" defer></script>' if is_social else ""
 
     body = (
         CSS
-        + '<div class="hr-recover"><article class="hr-recover-card">'
-        f'<div class="hr-recover-kicker">Guided manual recovery · Source item #{item_id}</div>'
-        f'<h1>Recover: {_esc(display_title)}</h1>'
-        f'<p><a href="/items/{item_id}">← Back to source item #{item_id}</a> · Captured {_esc(captured_at)}</p>'
+        + f'<div class="hr-recover" data-recovery-workbench="{item_id}"><article class="hr-recover-card">'
+        '<header class="wr-wb-header">'
+        '<div class="wr-wb-meta">'
+        f'<div class="hr-recover-kicker">Recovery workbench · Source item #{item_id}</div>'
+        f'{wb_badge}'
+        '</div>'
+        f'<h1>{_esc(display_title)}</h1>'
+        f'<p class="wr-wb-summary">{_esc(plain_summary)}</p>'
+        f'{wb_url_row}'
+        f'<p class="hr-recover-help"><a href="/items/{item_id}">← Back to source item #{item_id}</a> · Captured {_esc(captured_at)}</p>'
+        '</header>'
         + error_html
         + _host_approval_html(item_id, host_approval)
         + _larger_download_html(item_id, larger_download)
+        + social_steps_html
         + '<section class="hr-recover-box" aria-label="Acquisition failure details">'
-        '<h2>1. Why acquisition stopped</h2>'
-        + plain_summary_html
-        + '<dl class="hr-recover-dl">'
+        '<p class="wr-wb-step-head">Why acquisition stopped</p>'
+        f'<p>{_esc(failure["action_summary"])}</p>'
+        '<details class="wr-tech-details">'
+        '<summary>Technical details</summary>'
+        '<dl class="hr-recover-dl">'
         f'<dt>Failed stage</dt><dd>{_esc(failure["stage"])}</dd>'
         f'<dt>Failure type</dt><dd>{_esc(failure["category"])}</dd>'
         + detail_html
         + retry_html
         + '</dl>'
-        f'<p>{_esc(failure["action_summary"])}</p>'
-        '</section>'
-        '<section class="hr-recover-box" aria-label="Open original page">'
-        '<h2>2. Open the original page and return here</h2>'
-        + open_link_html
+        '</details>'
+        + open_help_html
         + _origin_context_html(connection, item_id, original_url)
         + '</section>'
         '<section aria-label="Guided recovery draft form">'
-        '<h2>3. Choose source destination and optional pasted text</h2>'
+        '<h2>Choose source destination and optional pasted text</h2>'
         '<p class="hr-recover-help">Supply a direct source URL alone, a chosen source URL plus pasted source text, '
         'or pasted source text for this captured source itself. Supplied text does not require another fetch to fail first.</p>'
         f'<p id="draft-status" class="{draft_status_class}" {draft_status_role} '
@@ -692,7 +927,8 @@ def render_guide(
         f'data-draft-client-token="{_esc(draft_client_token)}" data-draft-client-seq="{draft_client_seq}"'
         f'{" data-draft-dirty=\"1\"" if is_unsaved else ""}>'
         f'<input type="hidden" name="draft_revision" value="{draft_revision}">'
-        '<label for="draft-target-url">Chosen source URL (optional when pasting text for this capture itself)</label>'
+        + scope_picker_html
+        + '<label for="draft-target-url">Chosen source URL (optional when pasting text for this capture itself)</label>'
         '<p class="hr-recover-help">Paste the direct public article or paper URL (for example, a link found in comments). '
         'Leave blank — or keep this capture\'s URL — to keep the original source identity.</p>'
         f'<input id="draft-target-url" name="target_url" type="text" inputmode="url" maxlength="2048" '
@@ -731,6 +967,7 @@ def render_guide(
         '</section>'
         '</article></div>'
         '<script src="/assets/recovery-draft.js" defer></script>'
+        + smart_script_tag
     )
     return f"Guided recovery: {display_title}", body
 
@@ -807,7 +1044,7 @@ def render_storage_fallback(item_id, message, *, form_values=None, draft_revisio
     return title, body
 
 
-def render_review(connection, item_id, *, error=None):
+def render_review(connection, item_id, *, error=None, recovery_scope=""):
     """Render the explicit final review before retaining material or queuing analysis."""
     item = connection.execute(
         "SELECT id, original_url, status FROM source_items WHERE id = ?",
@@ -897,8 +1134,42 @@ def render_review(connection, item_id, *, error=None):
             f'<blockquote>{_esc(social_ctx["commentary"])}</blockquote></div>'
         )
 
-    if plan["has_text"]:
-        vplan = plan["version_plan"]
+    scope_value = recovery_scope if recovery_scope in ("", "article", "post", "both") else ""
+    if plan["has_text"] and scope_value == "article":
+        material_html = (
+            '<section class="hr-recover-box" aria-label="Discovery context review" data-wr-article-context-review>'
+            '<h2>Article only · Discovery context preserved separately</h2>'
+            '<p>No pasted post commentary will be attributed as article evidence. '
+            'The linked article URL will be fetched and analyzed on its own, while the pasted commentary below '
+            'is preserved separately as discovery context.</p>'
+            f'<blockquote>{_esc(plan["normalized_text"])}</blockquote>'
+            '</section>'
+        )
+    elif plan["has_text"]:
+        if scope_value == "both":
+            from . import source_versions as _source_versions
+            prepared_post = _source_versions.prepare_supplied_text(
+                draft["source_text"],
+                coverage=draft["coverage"],
+                title=draft["title"],
+                attribution=draft["attribution"],
+            )
+            post_plan = _source_versions.plan_supplied_text_retention(
+                connection,
+                item_id,
+                prepared_post,
+                reuse_policy="compatible_fetched",
+            )
+            vplan = {
+                "reused_version_id": post_plan.reused_version_id,
+                "reused_analysis": post_plan.reused_analysis,
+                "resolved_title": post_plan.resolved_title,
+                "resolved_publisher": post_plan.resolved_publisher,
+            }
+            section_heading = f"Standalone post text to retain on Source item #{item_id}"
+        else:
+            vplan = plan["version_plan"]
+            section_heading = "Supplied source text to retain"
         if vplan["reused_version_id"] is not None and vplan["reused_analysis"]:
             version_outcome = (
                 f'Matches existing retained Source version #{vplan["reused_version_id"]} with identical text and '
@@ -917,7 +1188,7 @@ def render_review(connection, item_id, *, error=None):
             )
         material_html = (
             '<section class="hr-recover-box" aria-label="Supplied source material review">'
-            '<h2>Supplied source text to retain</h2>'
+            f'<h2>{_esc(section_heading)}</h2>'
             '<dl class="hr-recover-dl">'
             f'<dt>Title</dt><dd>{_esc(vplan["resolved_title"])}</dd>'
             f'<dt>Attribution / publisher</dt><dd>{_esc(vplan["resolved_publisher"])}</dd>'
@@ -963,17 +1234,32 @@ def render_review(connection, item_id, *, error=None):
         + '</section>'
     )
 
+    scope_value = recovery_scope if recovery_scope in ("", "article", "post", "both") else ""
+    if scope_value == "both":
+        mode_banner = (
+            '<div class="hr-recover-box" data-wr-both-review>'
+            '<h2>Both items · Two separate evidence records</h2>'
+            '<p>Confirming keeps the linked article and the standalone pasted post as <strong>two separate items</strong> '
+            'with distinct evidence and citations.</p>'
+            '</div>'
+        )
+    else:
+        mode_banner = ""
+
     hidden_fields = "".join(
         f'<input type="hidden" name="{name}" value="{_esc(val)}">'
         for name, val in (
             ("confirm_token", draft["confirm_token"]),
+            ("draft_revision", str(draft["revision"])),
             ("target_url", draft["target_url"]),
             ("title", draft["title"]),
             ("attribution", draft["attribution"]),
             ("coverage", draft["coverage"]),
             ("source_text", draft["source_text"]),
             ("note", draft["note"]),
+            ("recovery_scope", scope_value),
         )
+        if name != "recovery_scope" or val
     )
 
     body = (
@@ -984,6 +1270,7 @@ def render_review(connection, item_id, *, error=None):
         f'<p><a href="/items/{item_id}/recover">← Back to edit draft</a> · '
         f'<a href="/items/{item_id}">Source item #{item_id}</a></p>'
         + error_html
+        + mode_banner
         + '<section class="hr-recover-box" aria-label="Target identity and discovery">'
         '<h2>Target source identity &amp; discovery</h2>'
         + identity_html

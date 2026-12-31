@@ -604,7 +604,7 @@
         var keysToRemove = [];
         for (var i = 0; i < window.localStorage.length; i += 1) {
           var k = window.localStorage.key(i);
-          if (k && k.indexOf("holocron:recovery-draft:") === 0) {
+          if (k && (k.indexOf("holocron:recovery-draft:") === 0 || k.indexOf("holocron:recovery-scope:") === 0)) {
             keysToRemove.push(k);
           }
         }
@@ -1151,6 +1151,11 @@
         reconcileRegionSimple("library-mob-folders", nextDoc);
         reconcileRegionSimple("library-results", nextDoc, { skipIfDirty: true });
         reconcileHomeItems(nextDoc);
+      } else if (liveRoute === "engine") {
+        reconcileRegionSimple("engine-chatgpt-accounting", nextDoc);
+        reconcileRegionSimple("engine-agy-accounting", nextDoc);
+        reconcileRegionSimple("engine-ledger", nextDoc);
+        reconcileRegionSimple("engine-cap", nextDoc);
       }
     });
   }
