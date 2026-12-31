@@ -47,14 +47,19 @@ def _capture_one(connection, url, note, now):
     return item_id, created
 
 
-def capture(database, url, note):
+def capture_with_outcome(database, url, note):
     if len(note) > 4096:
         raise ValueError("Note must be 4096 characters or fewer.")
     canonical_url(url)
     now = datetime.now(timezone.utc).isoformat()
     with connect(database) as connection:
         connection.execute("BEGIN IMMEDIATE")
-        item_id, _ = _capture_one(connection, url, note, now)
+        item_id, created = _capture_one(connection, url, note, now)
+    return item_id, bool(created)
+
+
+def capture(database, url, note):
+    item_id, _ = capture_with_outcome(database, url, note)
     return item_id
 
 

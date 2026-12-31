@@ -256,35 +256,37 @@ class WorkspaceShellHTTPTest(unittest.TestCase):
         self.assertIn("<title>Home · Holocron</title>", body)
         self.assertIn("Your archive", body)
         self.assertIn('id="app-layout"', body)
-        self.assertIn('id="sidebar-toggle"', body)
-        self.assertIn("«", body)
-        for href in ("/", "/library", "/sources", "/?status=blocked", "/?status=ready", "/?status=working", "/engine"):
+        self.assertNotIn('id="sidebar-toggle"', body)
+        self.assertNotIn('class="sidebar', body)
+        self.assertNotIn('id="reader-overlay"', body)
+        for href in ("/", "/library", "/map", "/engine", "/inbox", "/backlog", "/review", "/sources", "/priorities"):
             self.assertIn(f'href="{href}"', body)
         self.assertIn("AI Systems", body)
 
-        # Sticky top drop bar + search box (CSRF on POST only, never on GET search).
+        # Sticky top capture/search bar (CSRF on POST only, never on GET search).
         token = self.server.csrf_token
         csrf_input = f'<input type="hidden" name="csrf_token" value="{token}">'
-        self.assertIn('class="drop-header desktop-only"', body)
+        self.assertIn('class="wp-top"', body)
         self.assertIn('id="drop-url"', body)
-        self.assertIn(f'<form method="post" action="/capture">{csrf_input}', body)
-        self.assertNotIn(f'<form method="get" action="/library" role="search">{csrf_input}', body)
+        self.assertIn('id="wp-cap-submit"', body)
+        self.assertIn('id="wp-cap-advanced"', body)
+        self.assertIn(f'<form class="wp-cap-bar" id="wp-cap-form" method="post" action="/capture">{csrf_input}', body)
 
-        # Mobile shell markup: slim header, bottom tabbar, FAB, capture sheet modal.
-        self.assertIn('class="mob-header mobile-only"', body)
-        self.assertIn('class="mob-tabbar mobile-only"', body)
-        self.assertIn('id="mob-capture-fab"', body)
-        self.assertIn('href="/inbox#url"', body)
+        # Mobile shell markup: compact header chip, fixed bottom nav with More menu, capture sheet modal.
+        self.assertIn('id="mob-engine-pill"', body)
+        self.assertIn('class="wp-mob-nav"', body)
+        self.assertIn('id="wp-mob-more-toggle"', body)
+        self.assertIn('id="wp-mob-more-sheet"', body)
         self.assertIn('id="capture-sheet"', body)
         self.assertIn('id="mobile-capture-url"', body)
         self.assertIn('id="mobile-capture-note"', body)
-        for label in ("Home", "Library", "Sources", "Engine"):
+        for label in ("Today", "Library", "Map", "Engine", "More"):
             self.assertIn(label, body)
 
         # No inline JS event handlers in rendered HTML.
         self.assertNotRegex(body, r"\bon(?:click|submit|input|change|keydown|keyup|load)\s*=")
         self.assertIn('src="/assets/workspace-shell.js"', body)
-        self.assertIn('src="/assets/workspace-reader.js"', body)
+        self.assertNotIn('src="/assets/workspace-reader.js"', body)
         self.assertEqual(
             headers.get("Content-Security-Policy"),
             "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'",
@@ -296,7 +298,7 @@ class WorkspaceShellHTTPTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("application/javascript", headers.get("Content-Type", ""))
         self.assertEqual(headers.get("Content-Security-Policy"), "default-src 'none'")
-        self.assertIn("holocron:sidebar-collapsed", js)
+        self.assertIn("wp-more-toggle", js)
         self.assertNotIn("innerHTML", js)
 
         item_id = self._seed_analyzed("https://example.com/csp", "CSP Check Paper")
@@ -394,8 +396,8 @@ class WorkspaceShellHTTPTest(unittest.TestCase):
                 )
                 main_part = body.split("<main", 1)[1] if "<main" in body else body
                 self.assertNotIn("<style", main_part.lower(), f"{route} has inline <style> in <main>")
-                for token in ("#090b10", "#4cc9f0", "#e6b84c"):
-                    self.assertIn(token, body, f"{route} missing obsidian token {token}")
+                for token in ("#070911", "#5ad2f4", "#e6c068"):
+                    self.assertIn(token, body, f"{route} missing Wiki Prism token {token}")
         self.assertIn("hr-paper", self._raw_get(f"/items/{item_id}")[2])
         self.assertIn("hr-paper", self._raw_get("/pages/1")[2])
         self.assertIn("rt-form", self._raw_get("/settings")[2])
