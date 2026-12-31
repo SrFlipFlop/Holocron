@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import compilation, consultation, exercises, priorities, ratings, reading, draft_review, learning, recall, revisits, acquisition_policy, mcp, processing_actions, topics, review, discovery, kev, source_links, activity, workspace, workspace_queries, reader_ui, runtime, recovery_http, recovery_ui
+from . import compilation, consultation, duplicates, exercises, priorities, ratings, reading, draft_review, learning, recall, revisits, acquisition_policy, mcp, processing_actions, topics, review, discovery, kev, source_links, activity, workspace, workspace_queries, reader_ui, runtime, recovery_http, recovery_ui
 from .workspace import page
 from . import capture_ui
 from .agy_provider import AgyConfig, DEFAULT_AGY_HOME
@@ -548,6 +548,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
         select_source_post = re.fullmatch(r"/items/(\d+)/select-source", self.path)
         follow_primary_post = re.fullmatch(r"/items/(\d+)/follow-primary-source", self.path)
         undo_intermediary_post = re.fullmatch(r"/items/(\d+)/undo-intermediary", self.path)
+        duplicate_route = duplicates.match_post(self.path)
         capture_text_post = self.path == "/capture/text"
         priority_route = priorities.match_post(self.path)
         exercise_route = exercises.match_post(self.path)
@@ -575,6 +576,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
             and not select_source_post
             and not follow_primary_post
             and not undo_intermediary_post
+            and duplicate_route is None
             and not capture_text_post
             and priority_route is None
             and exercise_route is None
@@ -697,6 +699,20 @@ class CaptureHandler(BaseHTTPRequestHandler):
                 with connect(self.server.database) as connection:
                     connection.execute("BEGIN IMMEDIATE")
                     location = reading.handle_post(connection, reading_route, fields)
+                self.respond(303, "", {"Location": location})
+                return
+            if duplicate_route is not None:
+                with connect(self.server.database) as connection:
+                    connection.execute("BEGIN IMMEDIATE")
+                    location = duplicates.handle_post(connection, duplicate_route, fields)
+                if wants_json:
+                    self.respond(
+                        200,
+                        json.dumps({"ok": True, "location": location}),
+                        content_type="application/json; charset=utf-8",
+                        csp="default-src 'none'",
+                    )
+                    return
                 self.respond(303, "", {"Location": location})
                 return
             if self.path in ("/topics/change", "/topics/compile", "/topics/review"):
@@ -1095,6 +1111,29 @@ class CaptureHandler(BaseHTTPRequestHandler):
                     shell = workspace.shell_context(connection, "/reading", credentials=self.server.credentials)
                     title, body = reading.render_error(connection, reading_route, fields, error)
                 self.respond(400, page(title, body, active="/reading", shell=shell))
+                return
+            if duplicate_route is not None:
+                if wants_json:
+                    self.respond(
+                        400,
+                        json.dumps({"error": str(error)}),
+                        content_type="application/json; charset=utf-8",
+                        csp="default-src 'none'",
+                    )
+                    return
+                back_href = f"/items/{duplicate_route[1]}" if duplicate_route[0] == "split" else "/review"
+                with connect(self.server.database) as connection:
+                    shell = workspace.shell_context(connection, "/review", credentials=self.server.credentials)
+                self.respond(
+                    400,
+                    page(
+                        "Duplicate action rejected",
+                        f'<p class="warning" role="alert">{html.escape(str(error))}</p>'
+                        f'<p><a href="{back_href}">Back</a></p>',
+                        active="/review",
+                        shell=shell,
+                    ),
+                )
                 return
             if self.path in ("/topics/change", "/topics/compile", "/topics/review"):
                 self.respond(400, page("Topic change", f'<p role="alert">{html.escape(str(error))}</p>'

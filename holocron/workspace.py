@@ -5,7 +5,7 @@ from pathlib import Path
 from functools import lru_cache
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from . import capture_ui, compilation, draft_review, explanation_depth, learning, reading, recovery_ui, relationships, retrieval, runtime, scheduling, social, topics
+from . import capture_ui, compilation, draft_review, duplicates, explanation_depth, learning, reading, recovery_ui, relationships, retrieval, runtime, scheduling, social, topics
 from .redaction import redact_text
 from .pagination import PAGE_SIZE, page_number, navigation
 from .workspace_queries import (
@@ -997,7 +997,11 @@ def _topic(connection, name, proposals, pages, items):
     related = [p for p in proposals if p['topic'] == name]
     published = [p for p in pages if p['topic'] == name]
     item_ids = {row[0] for row in connection.execute(
-        "SELECT item_id FROM topic_memberships WHERE topic=?", (name,))}
+        "SELECT m.item_id FROM topic_memberships m WHERE m.topic=? "
+        "AND NOT EXISTS (SELECT 1 FROM source_associations sa "
+        "WHERE sa.origin_item_id=m.item_id AND sa.relation='duplicate_convergence')",
+        (name,),
+    )}
     members = [i for i in items if i["id"] in item_ids]
     body = (f'<p class="eyebrow">TOPIC INDEX</p><h1>{_esc(name)}</h1>'
             '<p class="lead">Published knowledge, proposed changes, and their retained source evidence.</p>'
@@ -1104,6 +1108,7 @@ def render(connection, path, *, credentials=None, shell=None, agy_config=None):
             offset=start if (bounded and matching is None) else 0,
             include_card_metadata=(is_home or library),
             include_takeaway_counts=(is_home or library),
+            exclude_converged_duplicates=(is_home or library),
         )
         if bounded and matching is None:
             has_more_sources = len(items) > PAGE_SIZE
@@ -1244,7 +1249,13 @@ def render(connection, path, *, credentials=None, shell=None, agy_config=None):
         reading_html = reading.home_card(connection) if (not status_filter and not topic_filter) else ''
         body += f'<div data-live-region="home-reading">{reading_html}</div>'
         show_strip = not topic_filter and status_filter in ('', 'blocked')
-        unblock_html = recovery_ui.render_home_unblock_strip(
+        dup_return_to = location.path + (('?' + location.query) if location.query else '')
+        dup_html = (
+            duplicates.render_pending_section(connection, return_to=dup_return_to)
+            if show_strip
+            else ''
+        )
+        unblock_html = dup_html + recovery_ui.render_home_unblock_strip(
             connection,
             limit=(PAGE_SIZE if status_filter == 'blocked' else 5) if show_strip else 0,
             offset=start if status_filter == 'blocked' else 0,

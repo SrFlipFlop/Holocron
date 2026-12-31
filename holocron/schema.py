@@ -58,7 +58,11 @@ CREATE TABLE IF NOT EXISTS source_items (
     created_at TEXT NOT NULL,
     arxiv_id TEXT,
     arxiv_version TEXT,
-    doi TEXT
+    doi TEXT,
+    canonical_link TEXT,
+    title_fingerprint TEXT,
+    primary_outbound_url TEXT,
+    author TEXT
 );
 CREATE TABLE IF NOT EXISTS captures (
     id INTEGER PRIMARY KEY,
@@ -86,6 +90,10 @@ CREATE TABLE IF NOT EXISTS source_versions (
     observed_at TEXT NOT NULL,
     fingerprint TEXT NOT NULL,
     extraction_version TEXT NOT NULL,
+    canonical_link TEXT,
+    title_fingerprint TEXT,
+    primary_outbound_url TEXT,
+    author TEXT,
     UNIQUE(item_id, fingerprint)
 );
 CREATE TABLE IF NOT EXISTS passages (
@@ -725,9 +733,44 @@ CREATE INDEX IF NOT EXISTS idx_reading_feedback_events_item ON reading_feedback_
 """
 
 
+DUPLICATES_SCHEMA = """
+CREATE TABLE IF NOT EXISTS duplicate_candidates (
+    id INTEGER PRIMARY KEY,
+    item_a_id INTEGER NOT NULL REFERENCES source_items(id),
+    item_b_id INTEGER NOT NULL REFERENCES source_items(id),
+    primary_item_id INTEGER NOT NULL REFERENCES source_items(id),
+    confidence TEXT NOT NULL CHECK(confidence IN ('deterministic', 'high', 'medium')),
+    reason TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'merged', 'dismissed')),
+    created_at TEXT NOT NULL,
+    decided_at TEXT,
+    CHECK(item_a_id < item_b_id),
+    CHECK(primary_item_id = item_a_id OR primary_item_id = item_b_id),
+    UNIQUE(item_a_id, item_b_id)
+);
+CREATE INDEX IF NOT EXISTS idx_duplicate_candidates_status ON duplicate_candidates(status, id);
+CREATE INDEX IF NOT EXISTS idx_duplicate_candidates_a ON duplicate_candidates(item_a_id, status);
+CREATE INDEX IF NOT EXISTS idx_duplicate_candidates_b ON duplicate_candidates(item_b_id, status);
+CREATE TABLE IF NOT EXISTS duplicate_convergences (
+    id INTEGER PRIMARY KEY,
+    secondary_item_id INTEGER NOT NULL REFERENCES source_items(id),
+    primary_item_id INTEGER NOT NULL REFERENCES source_items(id),
+    mode TEXT NOT NULL CHECK(mode IN ('auto', 'manual')),
+    confidence TEXT NOT NULL CHECK(confidence IN ('deterministic', 'high', 'medium')),
+    reason TEXT NOT NULL,
+    prior_item_status TEXT NOT NULL,
+    prior_job_status TEXT,
+    converged_at TEXT NOT NULL,
+    reverted_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_duplicate_convergences_secondary ON duplicate_convergences(secondary_item_id, id);
+CREATE INDEX IF NOT EXISTS idx_duplicate_convergences_primary ON duplicate_convergences(primary_item_id, id);
+"""
+
+
 def initialize_connection(connection):
     connection.execute("PRAGMA journal_mode = WAL")
-    connection.executescript(CORE_SCHEMA + REVIEW_SCHEMA + DISCOVERY_SCHEMA + HN_SCHEMA + KEV_SCHEMA + LEARNING_SCHEMA + PRIORITIES_SCHEMA + EXERCISES_SCHEMA + REVISITS_SCHEMA + RATINGS_SCHEMA + READING_SCHEMA + READING_FEEDBACK_SCHEMA)
+    connection.executescript(CORE_SCHEMA + REVIEW_SCHEMA + DISCOVERY_SCHEMA + HN_SCHEMA + KEV_SCHEMA + LEARNING_SCHEMA + PRIORITIES_SCHEMA + EXERCISES_SCHEMA + REVISITS_SCHEMA + RATINGS_SCHEMA + READING_SCHEMA + READING_FEEDBACK_SCHEMA + DUPLICATES_SCHEMA)
     initialize_runtime(connection)
     initialize_activity(connection)
     initialize_social(connection)
@@ -756,6 +799,14 @@ def initialize_connection(connection):
             connection.execute("ALTER TABLE source_versions ADD COLUMN provenance TEXT NOT NULL DEFAULT 'fetched'")
         if "provenance_note" not in version_columns:
             connection.execute("ALTER TABLE source_versions ADD COLUMN provenance_note TEXT NOT NULL DEFAULT ''")
+        for name, declaration in (
+            ("canonical_link", "TEXT"),
+            ("title_fingerprint", "TEXT"),
+            ("primary_outbound_url", "TEXT"),
+            ("author", "TEXT"),
+        ):
+            if name not in version_columns:
+                connection.execute(f"ALTER TABLE source_versions ADD COLUMN {name} {declaration}")
         if "outbound_links_json" not in version_columns:
             connection.execute("ALTER TABLE source_versions ADD COLUMN outbound_links_json TEXT NOT NULL DEFAULT '[]'")
         selection_columns = {row[1] for row in connection.execute("PRAGMA table_info(reading_selections)")}
@@ -803,6 +854,10 @@ def initialize_connection(connection):
             ("arxiv_id", "TEXT"),
             ("arxiv_version", "TEXT"),
             ("doi", "TEXT"),
+            ("canonical_link", "TEXT"),
+            ("title_fingerprint", "TEXT"),
+            ("primary_outbound_url", "TEXT"),
+            ("author", "TEXT"),
         ):
             if name not in item_columns:
                 connection.execute(f"ALTER TABLE source_items ADD COLUMN {name} {declaration}")
@@ -813,6 +868,18 @@ def initialize_connection(connection):
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_source_items_doi "
             "ON source_items(doi) WHERE doi IS NOT NULL"
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_source_items_canonical_link "
+            "ON source_items(canonical_link) WHERE canonical_link IS NOT NULL"
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_source_items_title_fingerprint "
+            "ON source_items(title_fingerprint) WHERE title_fingerprint IS NOT NULL"
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_source_items_primary_outbound_url "
+            "ON source_items(primary_outbound_url) WHERE primary_outbound_url IS NOT NULL"
         )
         backfill_rows = connection.execute(
             "SELECT id, canonical_url, arxiv_id, arxiv_version, doi FROM source_items "

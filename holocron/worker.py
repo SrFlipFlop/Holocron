@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from functools import partial
 
-from . import activity_usage as activity, compilation, consultation, exercises, intermediary_document, public_fetch, social, source_links, source_versions
+from . import activity_usage as activity, compilation, consultation, duplicates, exercises, intermediary_document, public_fetch, social, source_links, source_versions
 from .db import connect, initialize
 from .preparation import prepare_source
 from .urls import parse_arxiv_url
@@ -316,13 +316,40 @@ def process_next(database, fetcher=fetch_public_source, analyzer=None, model="fi
                         provenance_note=source.get("provenance_note", ""),
                         outbound_links=source.get("outbound_links") or (),
                     )
-                    source_links.record_source_identifiers(
+                    duplicates.record_identity_keys(
                         connection,
                         item_id,
+                        version_id=version_id,
                         arxiv_id=source.get("arxiv_id"),
                         arxiv_version=source.get("arxiv_version"),
                         doi=source.get("doi"),
+                        canonical_link=source.get("canonical_link"),
+                        title=source.get("title"),
+                        title_fingerprint=source.get("title_fingerprint"),
+                        primary_outbound_url=source.get("primary_outbound_url"),
+                        author=source.get("author"),
                     )
+                    dup_outcome = duplicates.evaluate_duplicates(
+                        connection,
+                        item_id,
+                        now=now,
+                        exempt_item_id=item_id,
+                    )
+                    if dup_outcome is not None and dup_outcome.outcome == "auto_converged_self":
+                        activity.finish_attempt(
+                            connection, attempt_id, status="resolved",
+                            outcome=(
+                                f"Auto-converged duplicate onto source item #{dup_outcome.primary_id} "
+                                f"({dup_outcome.reason})."
+                            ),
+                            ended_at=clock(), task_type="source_acquisition", stage="prepare",
+                            source_version_id=version_id, provider=None, model=None, billing_mode="local_no_inference",
+                            observation={
+                                "usage_origin": "not_applicable",
+                                "usage_note": "Auto-converged duplicate after acquisition; redundant analysis skipped.",
+                            },
+                        )
+                        return "resolved"
                     if acquire_only:
                         return finish_acquisition(connection, attempt, version_id, clock=clock)
                     connection.execute("UPDATE jobs SET refresh_requested = 0 WHERE id = ?", (job_id,))

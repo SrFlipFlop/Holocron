@@ -617,7 +617,14 @@ class IntermediaryWorkerAndGraphTest(unittest.TestCase):
         # Hallucinated/private primary_source is ignored cleanly
         blog2 = "https://unknown-blog.example/hallucinated"
         item_bad = capture.capture(self.database, blog2, "")
-        with self._mock_pages({blog2: html}):
+        html_bad = (
+            "<html><head><title>Second Blog Hallucination Check</title></head><body><article>"
+            "<p>A distinct independent writeup verifying that hallucinated primary source links are rejected "
+            "safely without interfering with ordinary analysis.</p>"
+            '<p>See <a href="https://arxiv.org/abs/2507.55555">another paper</a> for context.</p>'
+            "</article></body></html>"
+        )
+        with self._mock_pages({blog2: html_bad}):
             outcome = worker.process_next(
                 self.database,
                 fetcher=fetcher,

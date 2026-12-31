@@ -1872,6 +1872,8 @@ body.resizing-sheet .sheet-resizer::after {
   .recall-actions .btn { flex: 1 1 100%; }
   .revisit-grid { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .revisit-actions .btn { flex: 1 1 100%; }
+  .dup-actions .dup-inline-form, .dup-actions .btn { width: 100%; }
+  .dup-converged-row .dup-inline-form, .dup-converged-row .btn { width: 100%; }
 }
 
 .live-stale-banner {
@@ -1901,3 +1903,44 @@ body.resizing-sheet .sheet-resizer::after {
   gap: 10px;
 }
 .live-signed-out h1, .live-signed-out p { margin: 0; }
+
+/* Duplicate detection banners & merge controls (#108) */
+.dup-section { display: grid; gap: 10px; margin: 16px 0; min-width: 0; }
+.dup-section h2 { margin: 0; font-size: 16px; }
+.dup-grid { display: grid; gap: 10px; min-width: 0; }
+.dup-banner {
+  border: 1px solid var(--gold-ring);
+  border-radius: 12px;
+  padding: 12px 14px;
+  background: var(--gold-soft);
+  display: grid;
+  gap: 8px;
+  margin: 12px 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.dup-banner h2, .dup-banner p { margin: 0; }
+.dup-converged-list { border-color: var(--kyber-ring); background: var(--kyber-soft); }
+.dup-converged-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  min-width: 0;
+}
+.dup-card {
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  padding: 12px 14px;
+  background: var(--surface);
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.dup-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.dup-reason, .dup-pair, .dup-meta { margin: 0; }
+.dup-meta { color: var(--ink-2); font-size: 12.5px; }
+.dup-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.dup-inline-form { margin: 0; display: inline-flex; max-width: 100%; }

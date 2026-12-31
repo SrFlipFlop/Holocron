@@ -4,7 +4,7 @@ import html
 import json
 from urllib.parse import urlencode, urlsplit
 
-from . import ratings, relationships
+from . import duplicates, ratings, relationships
 from . import activity, acquisition_policy, explanation_depth, discovery, kev, recovery, recovery_ui, review, social, source_links, source_versions, scheduling, workspace_queries
 from .redaction import redact_text
 
@@ -147,16 +147,32 @@ def _reader(
         tstate = {'captured': 'Saved', 'preparing': 'Acquiring', 'waiting_for_inference': 'Waiting for inference',
                   'analyzing': 'Analyzing', 'proposed': 'Analyzed', 'needs_owner_action': 'Blocked',
                   'retry_at': 'Blocked · waiting to retry'}.get(tstatus, tstatus.replace('_', ' ').capitalize())
-        undo_form = ''
-        if active_rel and active_rel[1] == 'intermediary_source_resolution':
-            undo_form = (
-                f'<form method="post" action="/items/{item_id}/undo-intermediary">'
-                '<button type="submit">Analyze this intermediary page separately</button></form>'
+        if active_rel and active_rel[1] == 'duplicate_convergence':
+            dup_conv = duplicates.convergence_for_secondary(connection, item_id)
+            reason = dup_conv['reason'] if dup_conv else 'Merged duplicate'
+            mode = dup_conv['mode'] if dup_conv else 'manual'
+            body += (
+                f'<div class="dup-banner" role="status">'
+                f'<h2>Converged with #{tid}</h2>'
+                f'<p>Converged ({esc(mode)}) with <a href="/items/{tid}">#{tid} {esc(ttitle)}</a> ({esc(tstate)}). '
+                f'{esc(reason)}. Your original captures, versions, and personal notes remain retained here and on the primary item.</p>'
+                f'<form class="dup-inline-form" method="post" action="/items/{item_id}/split">'
+                f'<input type="hidden" name="return_to" value="/items/{item_id}">'
+                '<button type="submit" class="btn sm">Undo / Split</button></form></div>'
             )
-        body += (f'<div class="hr-notice"><h2>Resolved to direct source</h2>'
-                 f'<p>This capture is linked to <a href="/items/{tid}">{esc(ttitle)}</a> ({esc(tstate)}). '
-                 'Your original encounter and personal notes remain retained here and on the linked source item.</p>'
-                 f'{undo_form}</div>')
+        else:
+            undo_form = ''
+            if active_rel and active_rel[1] == 'intermediary_source_resolution':
+                undo_form = (
+                    f'<form method="post" action="/items/{item_id}/undo-intermediary">'
+                    '<button type="submit">Analyze this intermediary page separately</button></form>'
+                )
+            body += (f'<div class="hr-notice"><h2>Resolved to direct source</h2>'
+                     f'<p>This capture is linked to <a href="/items/{tid}">{esc(ttitle)}</a> ({esc(tstate)}). '
+                     'Your original encounter and personal notes remain retained here and on the linked source item.</p>'
+                     f'{undo_form}</div>')
+    if analysis_id is None:
+        body += duplicates.render_item_banners(connection, item_id)
     if live_item:
         body += '</div><div data-live-region="item-content">'
     latest_coverage = None
@@ -363,7 +379,21 @@ def _reader(
                     body += f'<p>Recovery note: {esc(assoc_note)}</p>'
                 ctx = origin_social.get(origin_id)
                 origin_rel = origin_rels.get(origin_id)
-                if ctx and ctx.get('context_kind') == 'intermediary':
+                if origin_rel == 'duplicate_convergence':
+                    origin_ver = connection.execute(
+                        'SELECT title FROM source_versions WHERE item_id=? ORDER BY id DESC LIMIT 1',
+                        (origin_id,),
+                    ).fetchone()
+                    origin_title = (origin_ver[0] if origin_ver else '') or origin_labels[origin_id]
+                    body += (
+                        f'<p><strong>Converged duplicate</strong> · {esc(origin_title)} '
+                        f'· converged {esc(assoc_at)}<br>'
+                        '<small>Retained as discovery context; all captures, versions, and personal notes are preserved.</small></p>'
+                        f'<form class="dup-inline-form" method="post" action="/items/{origin_id}/split">'
+                        f'<input type="hidden" name="return_to" value="/items/{item_id}">'
+                        '<button type="submit" class="btn sm">Undo / Split</button></form>'
+                    )
+                elif ctx and ctx.get('context_kind') == 'intermediary':
                     site_label = ctx.get('platform') or origin_url
                     title_label = ctx.get('title') or link_label
                     body += (
@@ -578,6 +608,7 @@ def _knowledge_page(connection, parts):
 def _review_queue(connection):
     rows = connection.execute('SELECT p.id,COALESCE((SELECT topic FROM review_decisions WHERE proposal_id=p.id ORDER BY id DESC LIMIT 1),p.topic),p.status,v.title,v.publisher FROM proposals p JOIN analyses a ON a.id=p.analysis_id JOIN source_versions v ON v.id=a.version_id ORDER BY CASE WHEN p.status IN ("pending","defer") THEN 0 ELSE 1 END,p.id DESC').fetchall()
     body = '<div class="hr-kicker">Your workbench</div><h1>Review proposals</h1><p>Compare retained evidence before publishing a change to knowledge.</p>'
+    body += duplicates.render_pending_section(connection, return_to='/review')
     if not rows:
         body += '<p>No proposals yet. Capture a source or promote a discovered item for analysis.</p><p><a href="/inbox">Open inbox</a></p>'
     for pid, topic, status, title, publisher in rows:
@@ -886,6 +917,8 @@ def reader_payload(connection, item_id):
         'working_summary': workspace_queries.working_summary(item_summary) if status_key in ('working', 'analysis', 'discovered') else '',
         'has_recovery_draft': has_recovery_draft,
         'resolved_target': resolved_target,
+        'duplicate_candidates': duplicates.pending_for_item(connection, item_id),
+        'duplicate_convergence': duplicates.convergence_for_secondary(connection, item_id),
     }
 
 def render_item(
