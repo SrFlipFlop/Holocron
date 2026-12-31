@@ -215,7 +215,7 @@ def _render_see_also(connection, item_id):
             '<small class="muted">Shared membership alone implies no agreement.</small></li>'
         )
     return (
-        '<section class="wr-section" id="see-also" aria-label="See also and relationships">'
+        '<section class="wr-section" id="see-also" aria-label="Relationships">'
         '<h2>See also</h2>'
         '<ul class="wr-see-also-list">' + ''.join(items_html) + '</ul></section>'
     )
