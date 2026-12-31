@@ -749,6 +749,7 @@ def _reader(
         side += ratings.render_infobox_ratings(connection, item_id)
     side += '<div class="wr-workbench">'
     side += f'<div class="hr-kicker">Your workbench</div><h3>Source item #{item_id}</h3>'
+    side += f'<p class="wr-workbench-status">Status: {esc(state)} · Captured {esc(item[2])}</p>'
     if resolved_target:
         tid, ttitle, _ = resolved_target
         side += f'<p>Direct source: <a href="/items/{tid}">{esc(ttitle)}</a></p>'
