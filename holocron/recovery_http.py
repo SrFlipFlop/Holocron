@@ -699,17 +699,17 @@ def handle_post(route, fields, *, database, credentials, request_path, wants_jso
             submitted_client_revision = _parse_nonneg_int(
                 fields, "draft_revision", "Invalid draft revision."
             )
-            if submitted_client_revision is not None:
-                with connect(database) as connection:
-                    current_rev = recovery.get_draft_state(connection, route.item_id)["revision"]
-                if submitted_client_revision < current_rev:
-                    raise recovery.StaleDraftError(
-                        "A newer draft save, discard, or recovery already completed; reload to see the latest state.",
-                        current_revision=current_rev,
-                    )
             if not recovery_scope and _is_social_origin(database, route.item_id) and _has_url_and_non_url_text(
                 raw_text=raw_fields["source_text"],
             ):
+                if submitted_client_revision is not None:
+                    with connect(database) as connection:
+                        current_rev = recovery.get_draft_state(connection, route.item_id)["revision"]
+                    if submitted_client_revision < current_rev:
+                        raise recovery.StaleDraftError(
+                            "A newer draft save, discard, or recovery already completed; reload to see the latest state.",
+                            current_revision=current_rev,
+                        )
                 raise ValueError("Choose what Holocron should save: Article only, Post only, or Both items.")
             scoped_fields = _apply_scope_to_fields(recovery_scope, raw_fields, destination=destination)
             recovery.save_validated_review_draft(
